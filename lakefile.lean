@@ -107,6 +107,8 @@ lean_lib TvmLeanProofs where
     `TvmLean.Proofs.Exec.FramedStdAddr, `TvmLean.Proofs.Check.StackNorm, `TvmLean.Proofs.Check.MsgAddr,
     `TvmLean.Proofs.Check.BuilderNorm, `TvmLean.Proofs.Check.AppendMatch, `TvmLean.Proofs.Check.Layout,
     `TvmLean.Proofs.Layout.Field, `TvmLean.Proofs.Layout.MsgAddr, `TvmLean.Proofs.Layout.Pilot,
+    `TvmLean.Proofs.Check.MapsTo, `TvmLean.Proofs.Check.KnownErrors, `TvmLean.Proofs.Check.Map,
+    `TvmLean.Proofs.Check.MapTx, `TvmLean.Proofs.Check.MapReport, `TvmLean.Proofs.Check.MapCheck,
     `TvmLean.Proofs.Exec.FramedDictMinMax, `TvmLean.Proofs.Exec.FramedDictNear,
     `TvmLean.Proofs.Exec.FramedDictSet, `TvmLean.Proofs.Exec.FramedDictOptRef,
     `TvmLean.Proofs.Exec.FramedDictPfx, `TvmLean.Proofs.Exec.FramedDictSubdict,

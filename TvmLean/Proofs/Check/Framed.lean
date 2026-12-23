@@ -105,6 +105,15 @@ theorem keepsActs_of_not_committed {P : Option Cell → Prop} {A : Cell → Prop
   rw [h] at h'
   cases h'
 
+/-- `check_not_committed r h`: the goal about the run `r`, which commits nothing (`h`): `Keeps`,
+`KeepsActs` or `MapsTo` (TvmLean/Proofs/Check/MapsTo.lean). -/
+syntax "check_not_committed" ident ident : tactic
+macro_rules
+  | `(tactic| check_not_committed $r $h) => `(tactic| first
+      | exact keeps_of_not_committed $r $h
+      | exact keepsActs_of_not_committed $r $h
+      | exact mapsTo_of_not_committed $r $h)
+
 /-- The instruction the run of the goal `t` (`Keeps P (VmState.runWith exec fuel S)` or `KeepsActs P A
 (VmState.runWith exec fuel S)`, no `if` left around the run) is about to run, decoded from its code,
 which must be closed; with the state `S`. No proof made. -/
@@ -171,8 +180,7 @@ def ctosAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   if (← specialOf? top.appArg!).isSome || Exec.isClosed top.appArg! then
     throwError "check_ctos_any: a cell the run knows"
   evalTactic (← `(tactic| vm_ctos_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| (intro sl g lc ll fuel hfuel; simp only [Framed.after]; vm_clear_unused)))
 
 /-- `DICTIGET`/`DICTUGET` (`i`, not `REF`) from the state `S` on a dictionary the run does not know:
@@ -183,8 +191,7 @@ def dictGetAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   unless root.isAppOfArity ``Value.cell 1 do throwError "check_dict_get_any: no cell"
   if Exec.isClosed root.appArg! then throwError "check_dict_get_any: a dictionary the run knows"
   evalTactic (← `(tactic| vm_dict_get_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| all_goals (intros; simp only [Framed.after]; vm_clear_unused)))
 
 /-- `CONFIGPARAM`/`CONFIGOPTPARAM` (`i`) on a configuration the run does not know (`c7` any): by
@@ -192,8 +199,7 @@ def dictGetAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
 def configParamAny (i : Instr) : TacticM Unit := withMainContext do
   unless i matches .tonEnvOp (.configParam _) do throwError "check_framed: not CONFIGPARAM"
   evalTactic (← `(tactic| vm_config_param_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| simp only [Framed.ConfigOk] at h))
   -- `rfl` of a pattern by `mkIdent`: written in the quotation it is a hygienic name, which `rcases`
@@ -259,8 +265,7 @@ def rewriteVarAddrAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext d
   unless top.isAppOfArity ``Value.slice 1 do throwError "check_framed: no slice"
   if Exec.isClosed top.appArg! then throwError "check_framed: a slice the run knows"
   evalTactic (← `(tactic| vm_rewrite_var_addr_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| simp only [Framed.RewriteOk] at h))
   let rflI := mkIdent `rfl
@@ -278,8 +283,7 @@ def rewriteStdAddrAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext d
   if Exec.isClosed top.appArg! then throwError "check_framed: a slice the run knows"
   if ← exactStep? then return
   evalTactic (← `(tactic| vm_rewrite_std_addr_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| simp only [Framed.RewriteStdOk] at h))
   -- `rfl` by `mkIdent`, as in `rewriteVarAddrAny`: a hygienic `rfl` would name a hypothesis
@@ -313,8 +317,7 @@ def dictMinMaxAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
     if ← wfKnown root.appArg! then
       if ← exactStep? (left := true) then return
   evalTactic (← `(tactic| vm_dict_minmax_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| try simp only [Framed.MinMaxOk] at h))
   let rflI := mkIdent `rfl
@@ -333,8 +336,7 @@ def dictNearAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   unless root.isAppOfArity ``Value.cell 1 do throwError "check_framed: no cell"
   if Exec.isClosed root.appArg! then throwError "check_framed: a dictionary the run knows"
   evalTactic (← `(tactic| vm_dict_near_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| try simp only [Framed.NearOk] at h))
   let rflI := mkIdent `rfl
@@ -355,8 +357,7 @@ def dictSetAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
     if Exec.isClosed rc then throwError "check_framed: a dictionary the run knows"
     if ← wfKnown rc then throwError "check_framed: a dictionary known well formed"
   evalTactic (← `(tactic| vm_dict_set_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| try simp only [Framed.SetOk] at h))
   let rflI := mkIdent `rfl
@@ -377,8 +378,7 @@ def dictGetOptRefAny (S : Expr) : TacticM Unit := withMainContext do
   unless root.isAppOfArity ``Value.cell 1 do throwError "check_framed: no cell"
   if Exec.isClosed root.appArg! then throwError "check_framed: a dictionary the run knows"
   evalTactic (← `(tactic| vm_dict_getoptref_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| try simp only [Framed.OptRefOk] at h))
   let rflI := mkIdent `rfl
@@ -394,8 +394,7 @@ def dictSetGetOptRefAny (S : Expr) : TacticM Unit := withMainContext do
     unless root.isAppOfArity ``Value.cell 1 do throwError "check_framed: no cell"
     if Exec.isClosed root.appArg! then throwError "check_framed: a dictionary the run knows"
   evalTactic (← `(tactic| vm_dict_setgetoptref_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| try simp only [Framed.SetGetOptRefOk] at h))
   let rflI := mkIdent `rfl
@@ -412,8 +411,7 @@ def dictAny (S : Expr) (null : Bool) (tac : TSyntax `tactic) (ok : Name) : Tacti
     unless root.isAppOfArity ``Value.cell 1 do throwError "check_framed: no cell"
     if Exec.isClosed root.appArg! then throwError "check_framed: a dictionary the run knows"
   evalTactic tac
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   let okI := mkIdent ok
   evalTactic (← `(tactic| try simp only [$okI:ident] at h))
@@ -432,8 +430,7 @@ def dictAny (S : Expr) (null : Bool) (tac : TSyntax `tactic) (ok : Name) : Tacti
 counters of the cheap calls. -/
 def extraBalanceAny : TacticM Unit := withMainContext do
   evalTactic (← `(tactic| vm_extra_balance_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll ec fg fuel hfuel h))
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| rcases h with ⟨x, $rflI:ident⟩))
@@ -451,8 +448,7 @@ def blsAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   let some cnt ← stackEntry? S depth | throwError "check_framed: the stack"
   if Exec.isClosed cnt then throwError "check_framed: a count the run knows"
   evalTactic (← `(tactic| vm_bls_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| simp only [Framed.BlsSliceOk, Framed.BlsIntOk] at h))
   let rflI := mkIdent `rfl
@@ -646,7 +642,8 @@ elab "check_dead" : tactic => withMainContext do
   let t ← instantiateMVars (← g.getType)
   let some (_, r) ← keepsParts? t | throwError "check_dead: not a run from an exception"
   unless isDeadRun r do throwError "check_dead: not a run from an exception"
-  let lem := mkIdent (if t.isAppOf ``KeepsActs then ``keepsActs_of_not_committed else ``keeps_of_not_committed)
+  let lem := mkIdent (if t.isAppOf ``KeepsActs then ``keepsActs_of_not_committed
+    else if t.isAppOf ``MapsTo then ``mapsTo_of_not_committed else ``keeps_of_not_committed)
   evalTactic (← `(tactic|
     exact $lem _ (Framed.dead_stepFinish_raiseDead _ _ _ rfl rfl (by decide) rfl rfl _)))
 

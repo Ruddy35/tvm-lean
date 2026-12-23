@@ -185,6 +185,12 @@ import TvmLean.Proofs.Check.Contracts.UpgradableWallet
 import TvmLean.Proofs.Exec.Spec.SendMsg
 import TvmLean.Proofs.Exec.Spec.Runvm
 import TvmLean.Proofs.Check.Reruns
+import TvmLean.Proofs.Check.MapsTo
+import TvmLean.Proofs.Check.KnownErrors
+import TvmLean.Proofs.Check.Map
+import TvmLean.Proofs.Check.MapTx
+import TvmLean.Proofs.Check.MapReport
+import TvmLean.Proofs.Check.MapCheck
 import TvmLean.Proofs.Exec.FoldRun
 import TvmLean.Proofs.Exec.Spec.VarArgs
 import TvmLean.Proofs.Exec.Spec.RunvmX

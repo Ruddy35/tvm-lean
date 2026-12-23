@@ -66,8 +66,9 @@ there is no fold or nothing changes. -/
 elab "check_stack_unfold" : tactic => withMainContext do
   let t ← instantiateMVars (← (← getMainGoal).getType)
   -- only the stack of the state the run is about to step from is looked at (cheap: every step tries it)
-  -- `Keeps P r` or `KeepsActs P A r`: the run is the last argument
-  unless t.isAppOfArity ``Keeps 2 || t.isAppOfArity ``KeepsActs 3 do throwError "check_stack_unfold: not a run"
+  -- `Keeps P r`, `KeepsActs P A r` or `MapsTo κ Q r`: the run is the last argument
+  unless t.isAppOfArity ``Keeps 2 || t.isAppOfArity ``KeepsActs 3 || t.isAppOfArity ``MapsTo 3 do
+    throwError "check_stack_unfold: not a run"
   let r := t.appArg!
   unless r.isAppOfArity ``VmState.runWith 3 do throwError "check_stack_unfold: not a run"
   let S := r.getArg! 2
