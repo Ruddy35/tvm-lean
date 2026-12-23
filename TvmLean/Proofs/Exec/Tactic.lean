@@ -994,6 +994,7 @@ macro_rules
       VmState.consumeGas, GasLimits.consume, GasLimits.remaining, TvmLean.Exec.int64WrapEval, Int.reduceMod,
       instrGas, gasPerInstr, implicitRetGasPrice, implicitJmpRefGasPrice,
       exceptionGasPrice, VmState.gasExhaustedNow, VmState.outOfGasHalt, VmState.raiseException,
+      VmState.raiseInChain,
       VmState.excHandlerNeedsMoreArgs, Option.isNone_none, Array.isEmpty_empty,
       Array.size_push, Array.pop_push, Array.size_pop, if_true,
       if_false, dite_true, dite_false, Bool.false_eq_true, Bool.true_eq_false, decide_true, decide_false,

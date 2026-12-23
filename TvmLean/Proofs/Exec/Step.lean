@@ -46,11 +46,11 @@ def VmState.instrStep (exec : Instr → VM Unit) (i : Instr) (st : VmState) : St
 
 /-- The state of the step that enters an ordinary continuation with the saved registers `cregs`
 and no closure data from `st` (`VmState.stepOnceWith`): the registers applied (`applyCregsCdata`),
-the jump counted (`countJump`), the current continuation `cc`, the jump chain ended and the step
-counted. -/
+the jump counted (`countJump`), the current continuation `cc`, the jump chain ended (`chainJumps`,
+`handlingExc`) and the step counted. -/
 def VmState.enter (st : VmState) (cregs : OrdCregs) (cc : Continuation) : VmState :=
   let st2 := (st.applyCregsCdata cregs OrdCdata.empty).countJump
-  { st2 with cc := cc, chainJumps := 0, steps := st2.steps + 1 }
+  { st2 with cc := cc, chainJumps := 0, handlingExc := false, steps := st2.steps + 1 }
 
 /-- The plain continuation running `code` that `VmState.stepOnceWith` leaves after an instruction. -/
 abbrev Continuation.plain (code : Slice) : Continuation :=
@@ -230,7 +230,7 @@ theorem VmState.countJump_of_lt (st : VmState) (h : st.chainJumps < freeNestedCo
 /-- Entering a continuation with no saved registers in a chain of fewer than
 `freeNestedContJump` jumps changes nothing but the continuation, the chain and the steps. -/
 theorem VmState.enter_empty (st : VmState) (cc : Continuation) (h : st.chainJumps < freeNestedContJump) :
-    st.enter OrdCregs.empty cc = { st with cc := cc, chainJumps := 0, steps := st.steps + 1 } := by
+    st.enter OrdCregs.empty cc = { st with cc := cc, chainJumps := 0, handlingExc := false, steps := st.steps + 1 } := by
   simp only [VmState.enter, VmState.applyCregsCdata_empty, VmState.countJump_of_lt st h]
 
 /-- A jump in a chain of fewer than `freeNestedContJump` jumps is not charged, so it checks no gas. -/

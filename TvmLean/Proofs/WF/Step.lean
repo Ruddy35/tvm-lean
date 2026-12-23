@@ -167,10 +167,6 @@ theorem VmState.WF.withSteps {st : VmState} (h : st.WF) (n : Nat) :
     ({ st with steps := n } : VmState).WF :=
   h.of_eq rfl rfl rfl rfl rfl
 
-theorem VmState.WF.withChainJumps {st : VmState} (h : st.WF) (n : Nat) :
-    ({ st with chainJumps := n } : VmState).WF :=
-  h.of_eq rfl rfl rfl rfl rfl
-
 theorem OrdCdata.WF.entered {cdata : OrdCdata} (h : cdata.WF) (st : VmState) :
     (st.enteredCdata cdata).WF := by
   unfold VmState.enteredCdata
@@ -265,7 +261,15 @@ theorem VmState.WF.raiseException {st : VmState} (h : st.WF) (e : Int) :
     · exact hExc
     · split
       · exact hJ.outOfGasHalt
-      · exact hJ.withChainJumps 0
+      · exact hJ.of_eq rfl rfl rfl rfl rfl
+
+/-- An exception in a chain of jumps: handled, or the end of the VM. -/
+theorem VmState.WF.raiseInChain {st : VmState} (h : st.WF) (e : Int) :
+    (st.raiseInChain e).state.WF := by
+  unfold VmState.raiseInChain
+  split
+  · exact h
+  · exact h.raiseException e
 
 theorem VmState.WF.withC0Cc {st : VmState} (h : st.WF) {k c : Continuation} (hk : k.WF) (hc : c.WF) :
     ({ st with regs := { st.regs with c0 := k }, cc := c } : VmState).WF := by
@@ -325,7 +329,7 @@ theorem VmState.WF.stepOnceWith {exec : Instr → VM Unit} (hexec : ExecWF exec)
     obtain ⟨hc, hb, ha⟩ := hcc
     split
     · next e st' hm =>
-      exact (VM.run_state_of_spec VM.popBool_spec (fun _ _ h => h) h hm).raiseException _
+      exact (VM.run_state_of_spec VM.popBool_spec (fun _ _ h => h) h hm).raiseInChain _
     · next st' hm =>
       have h' := VM.run_state_of_spec VM.popBool_spec (fun _ _ h => h) h hm
       split
@@ -348,7 +352,7 @@ theorem VmState.WF.stepOnceWith {exec : Instr → VM Unit} (hexec : ExecWF exec)
     obtain ⟨hb, ha⟩ := hcc
     split
     · next e st' hm =>
-      exact (VM.run_state_of_spec VM.popBool_spec (fun _ _ h => h) h hm).raiseException _
+      exact (VM.run_state_of_spec VM.popBool_spec (fun _ _ h => h) h hm).raiseInChain _
     · next st' hm =>
       exact ((VM.run_state_of_spec VM.popBool_spec (fun _ _ h => h) h hm).withCc ha).jumped
     · next st' hm =>
@@ -389,7 +393,7 @@ theorem VmState.WF.stepOnceWith {exec : Instr → VM Unit} (hexec : ExecWF exec)
     have hcd' : cdata'.WF := hcd.entered st
     have h' : st'.WF := h.applyCregsCdata hcr hcd'
     split
-    · exact h.raiseException _
+    · exact h.raiseInChain _
     · split
       · exact h'.outOfGasHalt
       · exact (h'.withCc he).jumped
@@ -419,7 +423,7 @@ theorem VmState.WF.stepOnceWith {exec : Instr → VM Unit} (hexec : ExecWF exec)
       · cases hd
     clear_value decoded
     split
-    · exact h.raiseException _
+    · exact h.raiseInChain _
     · split
       · exact h2.outOfGasHalt
       · split

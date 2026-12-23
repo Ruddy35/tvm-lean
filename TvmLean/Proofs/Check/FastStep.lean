@@ -818,6 +818,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
     args := setField args `cc (mkApp (mkConst ``Continuation.plain) rest)
     args := setField args `gas xs[0]!
     args := setField args `chainJumps (mkNatLit 0)
+    args := setField args `handlingExc (mkConst ``Bool.false)
     args := setField args `steps (← mkAppM ``HAdd.hAdd #[← field `steps, mkNatLit 1])
     args := setField args `librariesRefused xs[1]!
     return mkAppN S.getAppFn args

@@ -162,13 +162,14 @@ stack `s'`, the gas `g`, the loaded cells and libraries `lc ll`, the step counte
 def after (st : VmState) (rest : Slice) (s' : Stack) (g : GasLimits) (lc : Array (Array UInt8))
     (ll : Array BitString) : VmState :=
   { st with stack := s', cc := .plain rest, gas := g, loadedCells := lc, loadedLibraries := ll,
-            chainJumps := 0, steps := st.steps + 1 }
+            chainJumps := 0, handlingExc := false, steps := st.steps + 1 }
 
 /-- `after` with the counters of the cheap `GETEXTRABALANCE` calls `ec fg`. -/
 def afterC (st : VmState) (rest : Slice) (s' : Stack) (g : GasLimits) (lc : Array (Array UInt8))
     (ll : Array BitString) (ec : Nat) (fg : Int) : VmState :=
   { st with stack := s', cc := .plain rest, gas := g, loadedCells := lc, loadedLibraries := ll,
-            getExtraBalanceCounter := ec, freeGasConsumed := fg, chainJumps := 0, steps := st.steps + 1 }
+            getExtraBalanceCounter := ec, freeGasConsumed := fg, chainJumps := 0,
+            handlingExc := false, steps := st.steps + 1 }
 
 theorem afterC_self (st : VmState) (rest : Slice) (s' : Stack) (g : GasLimits) (lc : Array (Array UInt8))
     (ll : Array BitString) :

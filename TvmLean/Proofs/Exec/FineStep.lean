@@ -79,7 +79,7 @@ theorem kept_raise {cs : CommittedState} {st : VmState} {x : Int} (hc2 : st.regs
 /-- The state an instruction runs from: the code after it `rest`, the gas `g` left, the step counted,
 the libraries `R` refused. -/
 def before (st : VmState) (rest : Slice) (g : GasLimits) (R : Array BitString) : VmState :=
-  { st with cc := .plain rest, gas := g, chainJumps := 0, steps := st.steps + 1,
+  { st with cc := .plain rest, gas := g, chainJumps := 0, handlingExc := false, steps := st.steps + 1,
             librariesRefused := R, librariesMissed := #[] }
 
 /-- The state `s` with other gas, loaded cells and libraries and count of signatures, the libraries of

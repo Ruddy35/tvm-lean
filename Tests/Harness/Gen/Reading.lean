@@ -1,0 +1,72 @@
+import Tests.Harness.Registry
+import Tests.Harness.Gen.Control
+import Tests.Harness.Gen.VmCore
+
+/-!
+Oracle cases for the differences found by reading the model next to C++ (`docs/audit/reading.md`,
+`docs/model-changes.md`): inputs no generator produced.
+
+* `exc-chain`: the handler `c2` is a loop continuation (`c0 PUSH; c2 POP` in a loop) whose body or
+  condition expects more arguments than an exception leaves: the jump `run_inner` makes to it fails
+  after its first continuation, and the VM ends with stk_und ("exception while handling exception",
+  vm.cpp:495-501; from version 9 `jump_to` checks every continuation, vm.h:394-399). In every version:
+  a chain of loops that pops more conditions than the exception leaves (`nestedConditions`).
+-/
+
+namespace Tests.Gen.Reading
+
+open TvmLean
+
+private def iv (n : Int) : Value := .int (.num n)
+private def pi (n : Int) : Instr := .pushInt (.num n)
+private def codeOf : Array Instr → Cell := Tests.Gen.Control.codeOf
+private def k (body : Array Instr) : Instr := .pushCont (Slice.ofCell (codeOf body))
+
+private def mk (suite name : String) (prog : Array Instr) (limit : Int := 100000) (stack : Array Value := #[]) :
+    OracleCase :=
+  { name := s!"oracle/reading/{name}", instr := { name := suite }, codeCell? := some (codeOf prog),
+    initStack := stack, gasLimits := { gasLimit := limit, gasMax := limit, gasCredit := 0 } }
+
+/-- What raises the exception: an error of an instruction, or a throwing instruction. -/
+private def fails : Array (String × Array Instr) :=
+  #[("type-chk", #[.newc, .inc]), ("throw", #[.throw 77]), ("throwarg", #[pi 1, .throwArg 77]),
+    ("throwany", #[pi 5, .throwAny false false false]), ("throw0", #[.throw 0])]
+
+/-- `c2 := c0` in a loop, then a failure. -/
+private def selfHandler (fail : Array Instr) : Instr := k (#[.pushCtr 0, .popCtr 2] ++ fail)
+
+/-- The loop `suite` with four values on the stack, the continuations expecting `n` arguments; its body
+(or condition) makes the loop continuation the exception handler and fails. -/
+private def excChain (suite : String) (loop : Array Instr → Int → Array Instr) : Array OracleCase := Id.run do
+  let mut out : Array OracleCase := #[]
+  for (fl, f) in fails do
+    for n in (#[-1, 1, 2, 3, 4] : Array Int) do
+      out := out.push (mk suite s!"exc-chain/{fl}/nargs{n}" (#[pi 1, pi 2, pi 3, pi 4] ++ loop f n) 5000)
+  return out
+
+/-- A handler whose chain pops three conditions, in every version: `UNTILEND` in `K` makes the loop
+`c2` whose end is the loop `UNTIL` made, whose body is the loop of the first `UNTILEND`. An exception
+leaves two values, `0` and its code: the first loop pops the code and ends, the second pops `0` and
+goes to its body, the third finds no condition. -/
+private def nestedConditions (suite : String) : Array OracleCase :=
+  fails.map fun (fl, f) =>
+    let loopEnd : Instr := .contExt (.untilEnd false)
+    let onK := k (#[.pushCtr 0, .popCtr 0, loopEnd, .pushCtr 0, .popCtr 2] ++ f)
+    mk suite s!"exc-chain/nested-conditions/{fl}"
+      #[onK, .popCtr 0, loopEnd, .pushCtr 0, pi (-1), .xchg0 1, .until] 5000
+
+private def closure (body : Instr) (n : Int) : Array Instr := #[body, .setContArgs 0 n]
+
+/-- The cases of the suite named `suite`. -/
+def casesFor (suite : String) : Array OracleCase :=
+  match suite with
+  | "REPEAT" => excChain suite fun f n => closure (selfHandler f) n ++ #[.contExt (.repeat false)]
+  | "AGAIN" => excChain suite fun f n => closure (selfHandler f) n ++ #[.contExt (.again false)]
+  | "UNTIL" => excChain suite (fun f n => closure (selfHandler f) n ++ #[.until]) ++ nestedConditions suite
+  | "WHILE" =>
+      excChain suite (fun f n => closure (selfHandler f) n ++ #[k #[pi (-1)], .while_]) ++
+      (excChain suite fun f n => #[k #[pi (-1)]] ++ closure (selfHandler f) n ++ #[.while_]).map
+        (fun c => { c with name := c.name ++ "/body" })
+  | _ => #[]
+
+end Tests.Gen.Reading
