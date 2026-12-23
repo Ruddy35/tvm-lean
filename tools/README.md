@@ -202,6 +202,32 @@ Run the extensive all-instruction multi-seed matrix:
 tools/run_oracle_validate_extensive.sh
 ```
 
+## Replay of mainnet transactions
+
+`tools/replay` takes real transactions of the TON mainnet with everything their execution depends on (the
+account before them, the message, the configuration, the libraries, the block's time, logical time and random
+seed, the previous blocks) and runs them through the reference C++ and through the model:
+
+```bash
+python3 -m venv venv && venv/bin/pip install pynacl pycryptodomex
+curl -o global.config.json https://ton.org/global.config.json
+venv/bin/python tools/replay/collect.py --servers global.config.json --out DIR --plan plan.json
+venv/bin/python tools/replay/cpp.py --data DIR          # C++ against the chain; TVMLEAN_EMULATOR_LIB
+lake build tvm-lean-replay
+.lake/build/bin/tvm-lean-replay --data DIR DIR/cases/*.jsonl > DIR/model.jsonl
+venv/bin/python tools/replay/report.py --cases DIR/cases --model DIR/model.jsonl
+```
+
+`collect.py` asks public servers only: the liteservers of the global configuration that keep all blocks and
+states (2019 to October 2026 and the last day) and, for what they do not hold, the liteserver queries of
+tonapi.io. The hash of every block and account state is checked: the transaction names the hash of the state
+before and after it. `sample.py` makes a small fixture; the one of the repository, one configuration for every
+global version from 0 to 16, is checked against the hashes of the chain by
+
+```bash
+.lake/build/bin/tvm-lean-replay --check --data fixtures/replay fixtures/replay/cases.jsonl
+```
+
 ## Path-complete check of C++ handlers (KLEE)
 
 KLEE runs the C++ handler of one instruction form of the reference (ton @ 3d478cb) on a symbolic

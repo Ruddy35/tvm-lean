@@ -61,15 +61,15 @@ ordinary (`emulate`) or tick-tock (`emulateTickTock`), the code and data taken f
 account `Tx.computeState` writes from the state `tf` the transaction ends in) with any hash and
 logical time of the last transaction. -/
 inductive Step (configRoot : Cell) (Init : Cell → Prop) : Cell → Cell → Prop
-  | ord {sa inMsg : Cell} {now lt : Nat} {seed : BitString} {libs : Option Cell} {tx acc : Cell} {tf t' : Tx}
-      {sl : SizeLimits} (hash : BitString) (lt' : Nat) :
-      emulate configRoot sa inMsg now lt seed libs = .ok tx acc →
+  | ord {sa inMsg : Cell} {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {tx acc : Cell}
+      {tf t' : Tx} {sl : SizeLimits} (hash : BitString) (lt' : Nat) :
+      emulate configRoot sa inMsg now lt seed libs prevBlocks = .ok tx acc →
       EmulateFinal configRoot sa inMsg now lt seed libs tf sl → tf.computeState sl = some (t', acc) →
       DeployOK Init tf → hash.size = 256 →
       Step configRoot Init sa (shardAccountCell acc hash lt')
-  | tickTock {sa : Cell} {isTock : Bool} {now lt : Nat} {seed : BitString} {libs : Option Cell} {tx acc : Cell}
-      {tf t' : Tx} {sl : SizeLimits} (hash : BitString) (lt' : Nat) :
-      emulateTickTock configRoot sa isTock now lt seed libs = .ok tx acc →
+  | tickTock {sa : Cell} {isTock : Bool} {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value}
+      {tx acc : Cell} {tf t' : Tx} {sl : SizeLimits} (hash : BitString) (lt' : Nat) :
+      emulateTickTock configRoot sa isTock now lt seed libs prevBlocks = .ok tx acc →
       TickTockFinal configRoot sa isTock now lt seed libs tf sl → tf.computeState sl = some (t', acc) →
       hash.size = 256 →
       Step configRoot Init sa (shardAccountCell acc hash lt')
@@ -83,9 +83,9 @@ inductive Reachable (configRoot : Cell) (Init : Cell → Prop) (Start : Cell →
 /-- Every ordinary transaction (`emulate`) the model returns ends in a state `tf` of `EmulateFinal`
 from which it writes its account. -/
 theorem emulate_step (configRoot sa inMsg : Cell) (now lt : Nat) (seed : BitString) (libs : Option Cell)
-    {tx acc : Cell} (h : emulate configRoot sa inMsg now lt seed libs = .ok tx acc) :
+    {prevBlocks : Value} {tx acc : Cell} (h : emulate configRoot sa inMsg now lt seed libs prevBlocks = .ok tx acc) :
     ∃ tf sl t', EmulateFinal configRoot sa inMsg now lt seed libs tf sl ∧ tf.computeState sl = some (t', acc) := by
-  have := emulate_final configRoot sa inMsg now lt seed libs
+  have := emulate_final configRoot sa inMsg now lt seed libs prevBlocks
   unfold OKp at this
   rw [h] at this
   obtain ⟨tf, sl, t', hacc, hf⟩ := this
@@ -93,9 +93,10 @@ theorem emulate_step (configRoot sa inMsg : Cell) (now lt : Nat) (seed : BitStri
 
 /-- The same for a tick-tock transaction (`emulateTickTock`). -/
 theorem emulateTickTock_step (configRoot sa : Cell) (isTock : Bool) (now lt : Nat) (seed : BitString)
-    (libs : Option Cell) {tx acc : Cell} (h : emulateTickTock configRoot sa isTock now lt seed libs = .ok tx acc) :
+    (libs : Option Cell) {prevBlocks : Value} {tx acc : Cell}
+    (h : emulateTickTock configRoot sa isTock now lt seed libs prevBlocks = .ok tx acc) :
     ∃ tf sl t', TickTockFinal configRoot sa isTock now lt seed libs tf sl ∧ tf.computeState sl = some (t', acc) := by
-  have := emulateTickTock_final configRoot sa isTock now lt seed libs
+  have := emulateTickTock_final configRoot sa isTock now lt seed libs prevBlocks
   unfold OKp at this
   rw [h] at this
   obtain ⟨tf, sl, t', hacc, hf⟩ := this
@@ -103,8 +104,8 @@ theorem emulateTickTock_step (configRoot sa : Cell) (isTock : Bool) (now lt : Na
 
 /-- Every ordinary transaction the model returns is a step, if it deploys only what `Init` allows. -/
 theorem Step.of_emulate {configRoot : Cell} {Init : Cell → Prop} {sa inMsg : Cell} {now lt : Nat}
-    {seed : BitString} {libs : Option Cell} {tx acc : Cell}
-    (h : emulate configRoot sa inMsg now lt seed libs = .ok tx acc)
+    {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {tx acc : Cell}
+    (h : emulate configRoot sa inMsg now lt seed libs prevBlocks = .ok tx acc)
     (hdep : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK Init tf)
     (hash : BitString) (hh : hash.size = 256) (lt' : Nat) :
     Step configRoot Init sa (shardAccountCell acc hash lt') := by
@@ -113,8 +114,8 @@ theorem Step.of_emulate {configRoot : Cell} {Init : Cell → Prop} {sa inMsg : C
 
 /-- Every tick-tock transaction the model returns is a step. -/
 theorem Step.of_emulateTickTock {configRoot : Cell} {Init : Cell → Prop} {sa : Cell} {isTock : Bool}
-    {now lt : Nat} {seed : BitString} {libs : Option Cell} {tx acc : Cell}
-    (h : emulateTickTock configRoot sa isTock now lt seed libs = .ok tx acc)
+    {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {tx acc : Cell}
+    (h : emulateTickTock configRoot sa isTock now lt seed libs prevBlocks = .ok tx acc)
     (hash : BitString) (hh : hash.size = 256) (lt' : Nat) :
     Step configRoot Init sa (shardAccountCell acc hash lt') := by
   obtain ⟨tf, sl, t', hf, hcs⟩ := emulateTickTock_step configRoot sa isTock now lt seed libs h

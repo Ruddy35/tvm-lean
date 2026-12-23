@@ -52,7 +52,7 @@ the compute phase succeeded, the bounce phase if any. -/
 def EmulateFinal (configRoot shardAccount inMsg : Cell) (now lt : Nat) (randSeed : BitString) (libs : Option Cell)
     (tf : Tx) (sl : SizeLimits) : Prop :=
   ∃ cfg wc addr addrBits t0 pricing gas fwd t1 t2 t3 t4,
-    Config.decode configRoot = some cfg ∧ stdAddressOf addrBits = some (wc, addr) ∧
+    (∃ c prevBlocks, Config.decode configRoot = some c ∧ cfg = { c with prevBlocks }) ∧ stdAddressOf addrBits = some (wc, addr) ∧
     newTx cfg shardAccount inMsg .ord wc addr addrBits lt now libs = .ok (t0, pricing, sl, gas, fwd) ∧
     t0.unpackInputMsg sl fwd = some (.ok t1) ∧
     (∃ needCredit, StorageCredit pricing gas needCredit t1 t2) ∧
@@ -65,10 +65,10 @@ set_option maxHeartbeats 2000000 in
 /-- **Decomposition of `emulate`.** Every transaction the model returns ends with a state `tf` of
 `EmulateFinal`, and the new account is the one `Tx.computeState` writes from it. -/
 theorem emulate_final (configRoot shardAccount inMsg : Cell) (now lt : Nat) (randSeed : BitString)
-    (libs : Option Cell) :
+    (libs : Option Cell) (prevBlocks : Value) :
     OKp (OKout fun _ acc => ∃ tf sl t', tf.computeState sl = some (t', acc) ∧
         EmulateFinal configRoot shardAccount inMsg now lt randSeed libs tf sl)
-      (emulate configRoot shardAccount inMsg now lt randSeed libs) := by
+      (emulate configRoot shardAccount inMsg now lt randSeed libs prevBlocks) := by
   unfold emulate
   tx_vcg
   all_goals try trivial
@@ -81,7 +81,7 @@ storage phase, the compute phase, the action phase if the compute phase succeede
 def TickTockFinal (configRoot shardAccount : Cell) (isTock : Bool) (now lt : Nat) (randSeed : BitString)
     (libs : Option Cell) (tf : Tx) (sl : SizeLimits) : Prop :=
   ∃ cfg kind wc addr addrBits t0 pricing gas fwd t2 t3,
-    Config.decode configRoot = some cfg ∧ stdAddressOf addrBits = some (wc, addr) ∧
+    (∃ c prevBlocks, Config.decode configRoot = some c ∧ cfg = { c with prevBlocks }) ∧ stdAddressOf addrBits = some (wc, addr) ∧
     newTx cfg shardAccount Cell.empty kind wc addr addrBits lt now libs = .ok (t0, pricing, sl, gas, fwd) ∧
     ((isTock = true ∧ kind = .tock) ∨ (¬isTock = true ∧ kind = .tick)) ∧
     t0.storagePhaseRun pricing gas false = some t2 ∧
@@ -92,10 +92,10 @@ def TickTockFinal (configRoot shardAccount : Cell) (isTock : Bool) (now lt : Nat
 set_option maxHeartbeats 2000000 in
 /-- **Decomposition of `emulateTickTock`.** -/
 theorem emulateTickTock_final (configRoot shardAccount : Cell) (isTock : Bool) (now lt : Nat)
-    (randSeed : BitString) (libs : Option Cell) :
+    (randSeed : BitString) (libs : Option Cell) (prevBlocks : Value) :
     OKp (OKout fun _ acc => ∃ tf sl t', tf.computeState sl = some (t', acc) ∧
         TickTockFinal configRoot shardAccount isTock now lt randSeed libs tf sl)
-      (emulateTickTock configRoot shardAccount isTock now lt randSeed libs) := by
+      (emulateTickTock configRoot shardAccount isTock now lt randSeed libs prevBlocks) := by
   unfold emulateTickTock
   tx_vcg
   all_goals try trivial
