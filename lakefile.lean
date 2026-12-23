@@ -109,7 +109,7 @@ lean_lib TvmLeanProofs where
     `TvmLean.Proofs.Tx.Rules,
     `TvmLean.Proofs.Layout.Change, `TvmLean.Proofs.Check.Rules,
     `TvmLean.Proofs.Exec.FramedStdAddr, `TvmLean.Proofs.Check.StackNorm, `TvmLean.Proofs.Check.MsgAddr,
-    `TvmLean.Proofs.Check.BuilderNorm, 
+    `TvmLean.Proofs.Check.BuilderNorm, `TvmLean.Proofs.Check.DataHolds,
         `TvmLean.Proofs.Exec.Spec.InMsgAny, `TvmLean.Proofs.Exec.Spec.ParamAny, `TvmLean.Proofs.Exec.Spec.TypeErrors,
     `TvmLean.Proofs.Check.AppendMatch, `TvmLean.Proofs.Check.Layout,
     `TvmLean.Proofs.Layout.Field, `TvmLean.Proofs.Layout.MsgAddr, `TvmLean.Proofs.Layout.Pilot,

@@ -232,6 +232,7 @@ import TvmLean.Proofs.Exec.FramedDictSlice
 import TvmLean.Proofs.Exec.Spec.InMsgAny
 import TvmLean.Proofs.Exec.Spec.ParamAny
 import TvmLean.Proofs.Exec.Spec.TypeErrors
+import TvmLean.Proofs.Check.DataHolds
 
 /-!
 # All proof modules together

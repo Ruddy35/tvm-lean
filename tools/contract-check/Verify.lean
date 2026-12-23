@@ -1,0 +1,217 @@
+import Lean
+
+/-!
+# What a module checked by `contract-check` proves
+
+    lake env lean --run tools/contract-check/Verify.lean [--recheck] <module> <namespace> <params> <theorem>...
+
+Run by `contract_check.py` on the compiled module (`.olean`, on `LEAN_PATH`), in a process of its own.
+Nothing of the module runs here: its constants are read as data, so no command of the `Inv.lean` it
+contains (`#eval`, a macro, an `info` message that looks like the one of `#print axioms`) can answer
+in its place. For each theorem, `<params>` the number of the invariant's parameters:
+
+* it is there and is a theorem; every axiom it rests on (all constants its proof uses, their proofs
+  too) is one of `propext`, `Classical.choice`, `Quot.sound`: no `sorry`, no axiom of the `Inv.lean`;
+* its statement is the one `contract-check` generates, whatever the names in the `Inv.lean` mean there
+  (a definition or a parameter that hides one of the project's): `reachable` states what
+  `Reachable.code_fixed`, `Reachable.code_self` or `ReachableWhile.good_codes` concludes, for the
+  constant `<namespace>.code` and one predicate of the data (of a contract with rules `Reachable.good_rule`, and
+  `obeys`, `obeys_tickTock` what `Reachable.emulate_obeys`, `Reachable.emulateTickTock_obeys` conclude, for one
+  rule); `runs_*` a `RunsKeep`/`RunsKeepActs` of `<namespace>.code` from the stack of its kind of transaction, or a
+  `RunsRule` in the environments of its kind;
+* `current_data`: the witnesses of its `∃` are printed (the values of the parameters).
+
+`--recheck`: every declaration of the module sent to the kernel again (`Lean.Environment.replay`): an
+`Inv.lean` can turn the kernel off (`debug.skipKernelTC`).
+
+Output, one line per fact: `ok <theorem> <axioms>`, `value <parameter> <term>`, `bad <theorem> <why>`; the exit
+status is 0 if every line is `ok`.
+-/
+
+open Lean Meta
+
+namespace TvmLean.ContractCheck
+
+def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
+
+/-- The axioms the constant rests on. -/
+def axiomsOf (env : Environment) (n : Name) : Array Name :=
+  (((CollectAxioms.collect n).run env).run {}).2.axioms
+
+/-- The statement of `reachable`, after the parameters, against the lemma it comes from: the binders of
+the lemma are those of the statement, but `C` (the constant `code`), those the statement does not
+have (`hrun`, ...) and the predicates, which unify. -/
+def matchLemma (lemmaName code : Name) (ty : Expr) : MetaM (Option String) := do
+  let some info := (← getEnv).find? lemmaName | return some s!"no {lemmaName}"
+  forallTelescope ty fun xs concl => do
+    let names ← xs.mapM fun x => return (← x.fvarId!.getDecl).type
+    let mut lem := info.type
+    let mut i := 0
+    let mut skipped := #[]
+    while lem.isForall do
+      let .forallE n d b _ := lem | break
+      if n == `C then
+        lem := b.instantiate1 (mkConst code)
+      else if [`P, `K, `Spec, `R].contains n then
+        lem := b.instantiate1 (← mkFreshExprMVar d)
+      else if [`hrun, `hkeep, `hset, `hself].contains n then
+        skipped := skipped.push n
+        if b.hasLooseBVar 0 then return some s!"{lemmaName}: {n}"
+        lem := b.lowerLooseBVars 1 1
+      else
+        let some x := xs[i]? | return some s!"it has {xs.size} binders, {lemmaName} more"
+        unless ← isDefEq names[i]! d do return some s!"its hypothesis {i + 1} is not that of {lemmaName}"
+        lem := b.instantiate1 x
+        i := i + 1
+    unless i == xs.size do return some s!"it has {xs.size} binders, {lemmaName} {i}"
+    unless ← isDefEq concl lem do return some s!"its conclusion is not that of {lemmaName}"
+    return none
+
+/-- The statement of `runs_*`, after the parameters. -/
+def matchRuns (thm : String) (code : Name) (ty : Expr) : MetaM (Option String) := do
+  forallTelescope ty fun xs concl => do
+    let c := concl.getAppFn.constName?.getD .anonymous
+    let args := concl.getAppArgs
+    -- a contract with rules: any environment of its kind of transaction, nothing else assumed
+    if c == `TvmLean.Check.RunsRule && args.size == 5 then
+      unless args[0]! == mkConst code do return some s!"it is not about the code {code}"
+      unless xs.isEmpty do return some "an extra hypothesis"
+      let kind := if thm.startsWith "runs_ext" then `TvmLean.Tx.MsgKind.external else `TvmLean.Tx.MsgKind.internal
+      let ok : Bool := if thm.startsWith "runs_tt" then args[3]!.isConstOf `TvmLean.Check.TickTock else
+        match args[3]! with
+        | .lam _ _ b _ => b.isAppOfArity ``Eq 3 && b.getArg! 1 == .bvar 0 && (b.getArg! 2).isConstOf kind
+        | _ => false
+      unless ok do return some "not its kind of transaction"
+      return versions args[4]!
+    let some (iStack, iG) := (if c == `TvmLean.Check.RunsKeep && args.size == 4 then some (2, 3)
+        else if c == `TvmLean.Check.RunsKeepActs && args.size == 5 then some (3, 4) else none)
+      | return some "it does not state RunsKeep"
+    unless args[0]! == mkConst code do return some s!"it is not about the code {code}"
+    let stack := args[iStack]!
+    let kind := stack.getAppFn.constName?.getD .anonymous
+    let sargs := stack.getAppArgs
+    let tt := thm.startsWith "runs_tt"
+    if tt then
+      unless kind == `TvmLean.Check.tickTockStack do return some "not the stack of tick-tock"
+    else
+      unless kind == `TvmLean.Tx.computePhaseStack || kind == `TvmLean.computePhaseStack do
+        return some s!"not the stack of a message ({kind})"
+      let ext := mkConst (if thm.startsWith "runs_ext" then ``true else ``false)
+      unless sargs.back! == ext do return some "not the stack of its kind of message"
+    -- the stack's arguments are variables, each its own; what else is assumed is only
+    -- that the message cell is ordinary
+    let vars := if tt then sargs else sargs.pop
+    unless vars.all (·.isFVar) && vars.toList.eraseDups.length == vars.size do
+      return some "the stack is not any stack of its kind"
+    for x in xs do
+      if vars.contains x then continue
+      let t ← instantiateMVars (← inferType x)
+      let some (_, a, b) := t.eq? | return some s!"an extra hypothesis {← ppExpr t}"
+      unless a.isAppOfArity `TvmLean.Cell.special 1 && a.appArg!.isFVar && b.isConstOf ``false do
+        return some s!"an extra hypothesis {← ppExpr t}"
+    return versions args[iG]!
+where
+  /-- The global versions: from 4, or below 4. -/
+  versions (g : Expr) : Option String :=
+    let ok : Bool := match g with
+      | .lam _ _ gb _ =>
+        if thm.endsWith "Old" then gb.isAppOfArity ``LT.lt 4 && gb.getArg! 2 == .bvar 0 && (gb.getArg! 3).nat? == some 4
+        else gb.isAppOfArity ``LE.le 4 && (gb.getArg! 2).nat? == some 4 && gb.getArg! 3 == .bvar 0
+      | _ => false
+    if ok then none else some "the global versions are not those of its kind"
+
+/-- The statement of the theorem `thm` checked; what is wrong with it, if anything. -/
+def checkStatement (thm : String) (ns : Name) (params : Nat) (ty : Expr) : MetaM (Option String) := do
+  if thm == "current_data" then return none
+  forallBoundedTelescope ty params fun xs body => do
+    unless xs.size == params do return some s!"it has {xs.size} parameters, not {params}"
+    if thm.startsWith "runs_" then return ← matchRuns thm (ns ++ `code) body
+    let lemmas := if thm == "reachable" then [`TvmLean.Tx.Reachable.code_fixed, `TvmLean.Tx.Reachable.code_self,
+        `TvmLean.Tx.ReachableWhile.good_codes, `TvmLean.Tx.Reachable.good_rule]
+      else if thm == "obeys" then [`TvmLean.Tx.Reachable.emulate_obeys]
+      else if thm == "obeys_tickTock" then [`TvmLean.Tx.Reachable.emulateTickTock_obeys] else []
+    unless lemmas.isEmpty do
+      let mut why := ""
+      for l in lemmas do
+        if (← getEnv).contains l then
+          let s ← saveState
+          match ← (try matchLemma l (ns ++ `code) body catch ex => return some (← ex.toMessageData.toString)) with
+          | none => return none
+          | some w => why := why ++ s!"; {w}"
+          s.restore
+      return some ("its statement is not the one of contract-check" ++ why)
+    return some "contract-check generates no such theorem"
+
+/-- The witnesses of a proof of `∃ x y, ...` built from `Exists.intro`, with the names of the
+binders. -/
+partial def witnesses (pf : Expr) : Array (Name × Expr) := go pf #[]
+where
+  go (pf : Expr) (acc : Array (Name × Expr)) : Array (Name × Expr) :=
+    let pf := pf.consumeMData
+    if pf.isAppOfArity ``Exists.intro 4 then
+      let n := match pf.getArg! 1 with
+        | .lam n _ _ _ => n
+        | _ => `x
+      go (pf.getArg! 3) (acc.push (n, pf.getArg! 2))
+    else acc
+
+def run (args : List String) : IO UInt32 := do
+  let (recheck, args) := match args with
+    | "--recheck" :: r => (true, r)
+    | r => (false, r)
+  let mod :: ns :: params :: thms := args
+    | IO.eprintln "Verify: <module> <namespace> <params> <theorem>..."; return 2
+  let toName (s : String) : Name := (s.splitOn ".").foldl (fun n c => Name.mkStr n c) .anonymous
+  let ns := toName ns
+  initSearchPath (← findSysroot)
+  let env ← importModules #[{ module := toName mod }] {} (trustLevel := 0)
+  let mut bad := false
+  for thm in thms do
+    let n := ns ++ toName thm
+    let fail (why : String) : IO Unit := IO.println s!"bad {thm} {why.replace "\n" " "}"
+    match env.find? n with
+    | some (.thmInfo info) =>
+      let ctx : Core.Context := { fileName := "<contract-check>", fileMap := default, maxHeartbeats := 0 }
+      let r ← (((checkStatement thm ns params.toNat! info.type).run' {}).toIO ctx { env })
+      match r.1 with
+      | some why =>
+        bad := true
+        fail why
+      | none =>
+        let axs := axiomsOf env n
+        let extra := axs.filter (!allowedAxioms.contains ·)
+        if !extra.isEmpty then
+          bad := true
+          fail <| if extra.contains ``sorryAx then "its proof rests on `sorry`"
+            else s!"its proof rests on the axioms {extra.toList}"
+        else
+          IO.println s!"ok {thm} {", ".intercalate (axs.toList.map toString)}"
+          if thm == "current_data" then
+            for (x, v) in witnesses info.value do
+              let s ← (((ppExpr v).run' {}).toIO ctx { env })
+              IO.println s!"value {x} {((toString s.1).replace "\n" " ").take 400}"
+    | some _ => bad := true; fail "it is not a theorem"
+    | none => bad := true; fail "there is no such theorem"
+  if recheck then
+    let names ← match env.getModuleIdx? (toName mod) with
+      | some i => pure (env.header.moduleData[i.toNat]!)
+      | none => throw <| IO.userError s!"no module {mod}"
+    let mut new : Std.HashMap Name ConstantInfo := {}
+    for (n, ci) in names.constNames.zip names.constants do new := new.insert n ci
+    let env0 ← importModules names.imports {} (trustLevel := 0)
+    try
+      discard <| env0.replay new
+      IO.println s!"ok kernel {new.size} declarations checked again"
+    catch ex =>
+      bad := true
+      IO.println s!"bad kernel {toString ex}"
+  return if bad then 1 else 0
+
+end TvmLean.ContractCheck
+
+/-- On a thread of its own: its stack is that of `--tstack`, which the kernel needs for deep terms. -/
+def main (args : List String) : IO UInt32 := do
+  let t ← IO.asTask (TvmLean.ContractCheck.run args) .dedicated
+  match t.get with
+  | .ok rc => return rc
+  | .error ex => IO.println s!"bad verify {ex}"; return 1
