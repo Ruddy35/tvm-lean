@@ -24,6 +24,9 @@ Oracle cases for the differences found by reading the model next to C++ (`docs/a
 * `digits`: `AND`, `OR`, `XOR` of numbers whose result needs one more digit of base 2^52 than the operand
   on the top of the stack, which has more digits than the other: NaN (`log_op_any`, bigint.hpp:938-941).
 * `long-tuple`: tuples of more than 255 entries.
+* `deep-delete`: a dictionary delete writes the nodes of its path anew, a library cell among them as the content
+  of its library: the new root may be deeper than 1024, `CellBuilder::finalize` fails (cell_ov), the cells up to
+  the one that fails charged (`dict_lookup_delete`, dict.cpp:1160-1186).
 -/
 
 namespace Tests.Gen.Reading
@@ -143,6 +146,30 @@ private def longTuples (suite : String) (op : TupleInstr) : Array OracleCase :=
     { name := s!"oracle/reading/long-tuple/size{n}", instr := { name := suite }, program := #[.tupleOp op],
       initStack := #[.tuple ((Array.range n).map fun j => iv (Int.ofNat j))] }
 
+/-- A dictionary of `n`-bit keys, `n` forks above a leaf that is a library cell and its sibling, the key
+deleted (all zeros, all ones with `max`): the library is 1023 deep, the deepest a library collection holds, so
+the new root is `1022 + n` deep. `pfx`: a prefix-code dictionary. -/
+private def deepDict (pfx max : Bool) (n : Nat) : Cell × Cell :=
+  let deep := (List.range 1022).foldl (fun c _ => Cell.mkOrdinary #[] #[c]) (Cell.mkOrdinary #[true] #[])
+  let leaf (label : BitString) (refs : Array Cell) : Cell :=
+    Cell.mkOrdinary (label ++ if pfx then #[false] else #[]) refs
+  let fork (a b : Cell) : Cell :=
+    Cell.mkOrdinary (#[false, false] ++ if pfx then #[true] else #[]) (if max then #[b, a] else #[a, b])
+  -- the label `0^j` of a leaf with `j` bits of the key left
+  let zeros (j : Nat) : BitString :=
+    #[false] ++ Array.replicate j true ++ #[false] ++ Array.replicate j false
+  let lib := leaf #[false, false] #[deep]
+  let low := fork (leaf #[false, false] #[Cell.empty]) (Tests.Gen.VmCore.libCell lib)
+  ((List.range (n - 1)).foldl (fun c j => fork c (leaf (zeros (j + 1)) #[Cell.empty])) low, lib)
+
+private def deepDeletes (suite : String) (op : Instr) (stack : Nat → Array Value) (pfx max : Bool := false) :
+    Array OracleCase :=
+  #[1, 2, 3, 4].map fun n =>
+    let (d, lib) := deepDict pfx max n
+    { name := s!"oracle/reading/deep-delete/forks{n}", instr := { name := suite }, program := #[op],
+      initStack := stack n ++ #[.cell d, iv (Int.ofNat n)],
+      initLibraries := #[Tests.Gen.VmCore.libCollection #[lib]] }
+
 /-- The cases of the suite named `suite`. -/
 def casesFor (suite : String) : Array OracleCase :=
   match suite with
@@ -181,6 +208,13 @@ def casesFor (suite : String) : Array OracleCase :=
   | "QAND" => digits suite (.contExt .qand)
   | "QOR" => digits suite (.contExt .qor)
   | "QXOR" => digits suite (.contExt .qxor)
+  | "DICTUDEL" => deepDeletes suite (.dictExt (.del true true)) fun _ => #[iv 0]
+  | "DICTUDELGET" => deepDeletes suite (.dictExt (.mutGet true true false .del)) fun _ => #[iv 0]
+  | "DICTUREMMIN" => deepDeletes suite (.dictGetMinMax 22) fun _ => #[]
+  | "DICTUREMMAX" => deepDeletes suite (.dictGetMinMax 30) (fun _ => #[]) (max := true)
+  | "DICTUSETGETOPTREF" => deepDeletes suite (.dictExt (.setGetOptRef true true)) fun _ => #[.null, iv 0]
+  | "PFXDICTDEL" => deepDeletes suite (.dictExt .pfxDel)
+      (fun n => #[.slice (Slice.ofCell (Cell.mkOrdinary (Array.replicate n false) #[]))]) (pfx := true)
   | _ => #[]
 
 end Tests.Gen.Reading

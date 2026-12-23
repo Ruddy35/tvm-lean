@@ -239,8 +239,7 @@ def minMaxTail (dictCell? : Option Cell) (n : Nat) (fetchMax invertFirst remove 
                 loaded1 := loadedDel
       for c in loaded1 do
         VM.registerCellLoad c
-      if created > 0 then
-        VM.chargeCellCreates created
+      VM.chargeDictDeleteCreates dictOut? created (dictKeyPath · keyBits)
 
       if remove then
         match dictOut? with
@@ -546,6 +545,16 @@ macro "steps_auto" : tactic => `(tactic| repeat' (first
   | (simp only [pure_bind, bind_assoc])
   | steps_close
   | split))
+
+/-- The charge of the cells a set or a delete creates (`VM.chargeDictDeleteCreates` is this charge). -/
+theorem Steps.chargeDictSetCreates (newRoot? : Option Cell) (created : Nat) (path : Cell → Array Cell) :
+    Steps (VM.chargeDictSetCreates newRoot? created path) (fun _ s s' => s' = s) := by
+  unfold VM.chargeDictSetCreates
+  simp only [pure_bind]
+  steps_auto
+
+macro_rules
+  | `(tactic| steps_keep) => `(tactic| exact Steps.chargeDictSetCreates _ _ _)
 
 set_option maxRecDepth 100000 in
 set_option maxHeartbeats 4000000 in

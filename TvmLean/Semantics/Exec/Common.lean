@@ -76,8 +76,17 @@ def VM.chargeDictSetCreates (newRoot? : Option Cell) (created : Nat) (path : Cel
   | none => pure ()
   VM.chargeCellCreates created
 
+/-- Gas for the `created` cells of a dictionary delete (C++ `dict_lookup_delete`,
+`pfx_dict_lookup_delete`, dict.cpp:1117-1187, 913-998) whose new root is `newRoot?`: the edge merged with
+the child left, then the forks of the path of the deleted key up to the root, the first `created` nodes
+of `path`. The merged edge and the forks take the content of the nodes loaded, so where a node is a library
+cell (of depth 0) the new cells are as deep as its library: C++ fails at the first one deeper than
+`Cell.maxDepth` (`CellBuilder::finalize`, cell_ov), as for a set. -/
+abbrev VM.chargeDictDeleteCreates (newRoot? : Option Cell) (created : Nat) (path : Cell → Array Cell) : VM Unit :=
+  VM.chargeDictSetCreates newRoot? created fun root => (path root).extract 0 created
+
 /-- C++ `VmState::throw_exception` called by an instruction: `raise` makes the exception stack and
-continuation, then the exception gas is charged (`consume_gas_chk`, vm.cpp:378, 388: out of gas at once
+continuation, then the exception gas is charged (`consume_gas_chk`, vm.cpp:389, 399: out of gas at once
 in every version) and the jump to `c2` fails with stk_und if `c2` expects more arguments than the stack
 holds (`adjust_jump_cont`). -/
 def VM.throwToHandler (raise : VmState → VmState) : VM Unit := do
