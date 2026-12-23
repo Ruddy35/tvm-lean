@@ -60,7 +60,9 @@ contract-check generates one Lean module (`--out`, default a temporary file) wit
 It checks the module (`lake env lean`, through the command `--wrap`, e.g. a memory cap; with
 `--module M`, `lake build` of the module `M`, a root of the repository's libraries, where it writes
 the module) and prints `PROVED` with the theorem, its axioms and the code's hash (hex and base64, to
-compare with the account's in the network), or `NOT PROVED` (exit status 1; 2 for a usage error) with
+compare with the account's in the network), or `NOT PROVED` (exit status 1) where a path ran to its end and
+the invariant was not shown there, or `STOPPED` (3) with the cause where none did but some path was not
+followed to its end (2: a usage error; `verdict.py` says it all, for programs, in `<out>.json`), with
 every path not proved, for each kind of transaction: the code position of its last step (cell, bit,
 instruction), its exit code, its path condition (the hypotheses of the path but those about the gas,
 which are counted) and the goal left. A path is one of three things, counted apart:
@@ -146,6 +148,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import json
 import os
 import re
 import shutil
@@ -161,6 +164,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO / "tools" / "boc2lean"))
 import boc2lean  # noqa: E402
+import verdict as verdicts  # noqa: E402
 
 KINDS = [
     ("runs_ext", "computePhaseStack bal val msg body true", "(4 ≤ ·)", "∀ bal val msg body,",
@@ -219,10 +223,21 @@ GRACE = 300
 REPORT_EVERY = 300
 
 
+# where the verdict goes for programs (`--verdict`), once the arguments are read
+VERDICT_FILE: list[Path] = []
+
+
 def die(msg: str) -> None:
-    """A usage error: status 2 (`NOT PROVED` is 1)."""
+    """A usage error: status 2 (`verdict.STATUS`)."""
     print(f"contract-check: {msg}", file=sys.stderr)
+    for f in VERDICT_FILE:
+        write_verdict(f, {"verdict": "ERROR", "cause": {"kind": "usage", "text": msg}, "paths": []})
     sys.exit(2)
+
+
+def write_verdict(f: Path, fields: dict) -> None:
+    """The verdict as one JSON object (`verdict.py` has its fields)."""
+    f.write_text(json.dumps({"format": 1} | fields, indent=1, ensure_ascii=False) + "\n")
 
 
 class Names:
@@ -774,8 +789,9 @@ def errors_of(output: str) -> list[tuple[int, list[str]]]:
         if line.startswith("[check] "):
             continue  # the progress of the runs (`--progress`)
         # `lean`: `file:line:col: error: msg`; `lake build`: `error: file:line:col: msg`
+        # (`error(lean.unknownIdentifier): msg` for an error with a name)
         m = re.match(r"^(?:(?P<k1>error|warning|info): )?(?P<f>[^ :]+\.lean):(?P<l>\d+):(?P<c>\d+): "
-                     r"(?:(?P<k2>error|warning|info): ?)?(?P<msg>.*)$", line)
+                     r"(?:(?P<k2>error|warning|info)(?:\([\w.]+\))?: ?)?(?P<msg>.*)$", line)
         if m and (m.group("k1") or m.group("k2")):
             if cur is not None:
                 errors.append(cur)
@@ -922,6 +938,7 @@ class Checker:
             env["CONTRACT_CHECK_DEADLINE"] = str(int(self.deadline * 1000))
         self.env = env
         self.native = None if args.no_native else native_library(lake)
+        self.killed = False
 
     def seconds(self) -> float:
         return time.monotonic() - self.t0
@@ -951,7 +968,7 @@ class Checker:
                                                   stderr=subprocess.STDOUT))
             while any(p.poll() is None for p in procs):
                 if limit is not None and time.monotonic() > limit:
-                    killed = True
+                    killed = self.killed = True
                     break
                 if time.monotonic() - said > REPORT_EVERY:
                     said = time.monotonic()
@@ -1134,6 +1151,8 @@ def main() -> None:
                     "invariant is proved first (a theorem about an invariant it does not satisfy says nothing of it)")
     ap.add_argument("--name", help="the contract's name (namespace TvmLean.Contracts.Checked.<name>)")
     ap.add_argument("--out", help="where to write the module (default: a temporary file)")
+    ap.add_argument("--verdict", help="where to write the verdict for programs, one JSON object (`verdict.py`; "
+                    "default: beside the checker's log, `<out>.json`)")
     ap.add_argument("--wrap", default=os.environ.get("CONTRACT_CHECK_WRAP", ""),
                     help="a command the check runs under, e.g. a memory cap (default $CONTRACT_CHECK_WRAP)")
     ap.add_argument("--module", help="write the module to its place in the repository and build it with `lake "
@@ -1168,6 +1187,9 @@ def main() -> None:
     args = ap.parse_args()
     die_with_children()
 
+    if args.verdict:
+        VERDICT_FILE.append(Path(args.verdict).resolve())
+        VERDICT_FILE[0].unlink(missing_ok=True)
     if args.precheck:
         sys.path.insert(0, str(REPO / "tools" / "spec-coverage"))
         import spec_coverage  # noqa: E402
@@ -1201,6 +1223,9 @@ def main() -> None:
     # the checker's output and the steps of the runs go beside the module, but not into the sources
     side = work / out.name if args.module else out
     ck = Checker(args, work, side, lake)
+    if not VERDICT_FILE:
+        VERDICT_FILE.append(side.with_suffix(".json"))
+    VERDICT_FILE[0].unlink(missing_ok=True)
     # does the theorem speak of this account at all?
     data_ok = None
     if args.data:
@@ -1208,6 +1233,7 @@ def main() -> None:
         print(f"contract-check: {line}", flush=True)
     print(f"contract-check: checking; the checker's output goes to {side.with_suffix('.log')} as it runs", flush=True)
     ok, module, msg = (check_split(ck, ns, parts, side) if args.split else check_whole(ck, text, side))
+    verified = ok
     theorems = only_kinds(args) if args.only else ["reachable"] + (["obeys", "obeys_tickTock"] if parts["rules"] else [])
     if ok:
         ok, lines = ck.verify(module, ns, parts["params"], theorems)
@@ -1217,9 +1243,16 @@ def main() -> None:
         else:
             msg = "\n".join(f"  {l[1]}: {l[2] if len(l) > 2 else ''}" for l in lines if l[0] == "bad")
     dt = ck.seconds()
+    v = (verdicts.verdict(ok, msg, ck.killed) if ok or not verified else
+         {"verdict": "NOT PROVED", "cause": {"kind": "verify", "text": msg}, "paths": []})
+    write_verdict(VERDICT_FILE[0], v | {
+        "name": ns, "code": h.hex(), "seconds": round(dt, 1), "only": only_kinds(args) if args.only else None,
+        "theorems": [f"{ns}.{t}" for t in theorems] if ok else [], "data": data_ok})
     if not ok:
-        print(f"NOT PROVED ({dt:.0f} s): {ns} (the checker's output: {side.with_suffix('.log')})\n\n{msg}")
-        sys.exit(1)
+        cause = f": {v['cause']['text'].splitlines()[0]}" if v["verdict"] == "STOPPED" and v["paths"] else ""
+        print(f"{v['verdict']} ({dt:.0f} s): {ns}{cause} (the checker's output: {side.with_suffix('.log')}; "
+              f"for programs: {VERDICT_FILE[0]})\n\n{msg}")
+        sys.exit(verdicts.STATUS[v["verdict"]])
     if args.only:
         print(f"PROVED ({dt:.0f} s), these kinds of transaction only, no theorem over all transactions: "
               f"{ns}.{{{','.join(theorems)}}}\n  {msg}")

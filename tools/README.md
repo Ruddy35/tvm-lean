@@ -87,6 +87,19 @@ cores once the modules are built, seconds after a change), which `contract-check
 as they are (`--no-native`: not). Without it `lean` interprets them; the steps then take about 15% longer. The kernel
 checks the proofs either way.
 
+The verdict for programs is one JSON object in `<out>.json` (`--verdict FILE`), its fields and causes in
+`tools/contract-check/verdict.py`, and the exit status:
+
+| status | `verdict` | what it says | read |
+|---|---|---|---|
+| 0 | `PROVED` | the theorems are in the compiled module, on the standard axioms | `theorems`, `data` |
+| 1 | `NOT PROVED` | a path ran to its end and the invariant (a rule) was not shown there | `paths` with `end` = `invariant` |
+| 3 | `STOPPED` | no such path, but some path was not followed to its end: nothing is said of the invariant | `cause` = `{"kind", "text"}`: `no-rule`, `step-budget`, `max-steps`, `timeout`, `memory`, `checker` |
+| 2 | `ERROR` | the question is wrong: usage, an Inv file that does not compile, no BOC | `cause`: `usage`, `inv` |
+
+Each of `paths` has the kind of transaction (`run`), how it ended (`end`: `invariant`, `budget`, `no-rule`, `joined`),
+the place in the code (`cell`, `bit`, `instr`), the exit code, the path condition and the goal left.
+
 `--data BOC` gives the account's data: that it satisfies the invariant is proved first and the values
 of the parameters are printed. Without it the tool warns: of an account whose data does not satisfy
 the invariant the theorem says nothing. What was proved is read from the compiled module by
