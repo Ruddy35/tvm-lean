@@ -369,12 +369,71 @@ private def depthMsgCases (suite : String) : Array OracleCase := Id.run do
           initStack := #[.cell (intMsgWith 0 100 false 0 none true #[] #[chain (d - 2)]), iv mode], initC7 := sendC7 }
   return out
 
+/-- `Grams` written in `len` bytes, more than `g` needs: a zero leading byte. The message is valid as
+TL-B (the generated unpacker skips the field), but `t_Grams.as_integer` reads no integer
+(block-parse.cpp:320-323): the value makes it an "invalid message" (tonops.cpp:2165), a fee of the
+user counts as 0 (tonops.cpp:2169-2182; it matters before version 14, the IHR fee before 11). -/
+private def gramsPadded (g len : Nat) : BitString := natToBits len 4 ++ natToBits g (8 * len)
+
+private def paddedMsg (value ihrFee fwdFee : BitString) (ihrDisabled : Bool := true) : Cell :=
+  Cell.mkOrdinary (#[false, ihrDisabled, true, false] ++ natToBits 0 2 ++ addrStd 0 0x1234 ++ value ++ #[false] ++
+    ihrFee ++ fwdFee ++ natToBits 0 64 ++ natToBits 0 32 ++ #[false, false]) #[]
+
+private def paddedMsgs : Array (String × Cell) :=
+  let z := grams 0
+  #[("canonical", paddedMsg (grams 1000) z z), ("value", paddedMsg (gramsPadded 1000 3) z z),
+    ("value-zero", paddedMsg (gramsPadded 0 1) z z), ("value-zero15", paddedMsg (gramsPadded 0 15) z z),
+    ("value-max", paddedMsg (gramsPadded (2 ^ 112 - 1) 15) z z), ("value-full", paddedMsg (gramsPadded (2 ^ 112) 15) z z),
+    ("fwd-fee-canonical", paddedMsg (grams 1000) z (grams 5000000)),
+    ("fwd-fee", paddedMsg (grams 1000) z (gramsPadded 5000000 4)),
+    ("ihr-fee-canonical", paddedMsg (grams 1000) (grams 5000000) z false),
+    ("ihr-fee", paddedMsg (grams 1000) (gramsPadded 5000000 4) z false),
+    ("ihr-fee-disabled", paddedMsg (grams 1000) (gramsPadded 5000000 4) z)]
+
+private def paddedCases (suite : String) : Array OracleCase :=
+  paddedMsgs.flatMap fun (ml, m) => (#[0, 64, 128, 1024] : Array Int).map fun mode =>
+    { name := s!"oracle/padded-grams/{ml}/mode{mode}", instr := { name := suite }, program := #[env .sendMsg],
+      initStack := #[.cell m, iv mode], initC7 := sendC7 }
+
+/-- `BALANCE` and `INCOMINGVALUE` a contract may have put in `c7` (tonops.cpp:2229-2256): the first
+entry is taken `as_int()`, so a negative number is an integer whose size does not fit a message root
+(`bit_size(false)` is 0x7fffffff, bigint.hpp:1758-1816: the StateInit and the body move into
+references), an empty tuple is range_chk (`tuple_index`), and numbers of up to 257 bits count with
+their size. -/
+private def balancePool : Array (String × Value) :=
+  #[("empty", tup #[]), ("one-entry", tup #[iv 5]), ("zero", tup #[iv 0, .null]), ("neg", tup #[iv (-1), .null]),
+    ("neg-small", tup #[iv (-100), .null]), ("neg-99", tup #[iv (-99), .null]), ("min", tup #[iv (-(2 ^ 256)), .null]),
+    ("max", tup #[iv (2 ^ 256 - 1), .null]), ("2^120", tup #[iv (2 ^ 120), .null]),
+    ("cell-first", tup #[.cell (leaf 1), .null]), ("extra-cell", tup #[iv 5, .cell extraDict]),
+    ("extra-int", tup #[iv 5, iv 6])]
+
+private def balanceCases (suite : String) : Array OracleCase := Id.run do
+  let mut out : Array OracleCase := #[]
+  let msgs := sendMsgPool.extract 0 6 ++ #[("body-900", intMsgWith 0 100 false 0 none false (natToBits 0x5a5 400) #[leaf 6])]
+  for (bl, b) in balancePool do
+    for (ml, m) in msgs do
+      for (mode, c7) in (#[(1024 + 128, sendC7 (balance := b)), (1024 + 64, sendC7 (incoming := b)),
+          (1024 + 192, sendC7 (balance := b) (incoming := b))] : Array (Int × Array Value)) do
+        out := out.push
+          { name := s!"oracle/c7-balance/{bl}/{ml}/mode{mode}", instr := { name := suite }, program := #[env .sendMsg],
+            initStack := #[.cell m, iv mode], initC7 := c7 }
+  -- a NaN balance: the program makes the tuple, and `c7` from it
+  let nanC7 (idx : Nat) : Array Instr :=
+    #[.pushCtr 7, .tupleOp (.index 0), .pushInt .nan, .tupleOp (.mktuple 1),
+      .tupleOp (.setIndex idx), .tupleOp (.mktuple 1), .popCtr 7]
+  for (ml, m) in msgs do
+    for (mode, idx) in (#[(1024 + 128, 7), (1024 + 64, 11)] : Array (Int × Nat)) do
+      out := out.push
+        { name := s!"oracle/c7-balance/nan/{ml}/mode{mode}", instr := { name := suite },
+          program := nanC7 idx ++ #[env .sendMsg], initStack := #[.cell m, iv mode], initC7 := sendC7 }
+  return out
+
 /-- Oracle cases of the suite named `suite`. -/
 def casesFor (suite : String) : Array OracleCase :=
   match suite with
   | "SENDRAWMSG" => cross suite (env .sendRawMsg) (msgModeStacks #[0, 1, 2, 64, 128, 130, 255, 256, -1])
   | "SENDMSG" => cross suite (env .sendMsg) (msgModeStacks #[0, 1, 64, 128, 1024, 1025, 255, 256, -1]) ++
-      sendMsgCoverageCases suite ++ libMsgCases suite ++ depthMsgCases suite
+      sendMsgCoverageCases suite ++ libMsgCases suite ++ depthMsgCases suite ++ paddedCases suite ++ balanceCases suite
   | "RAWRESERVE" => cross suite (env .rawReserve)
       (((#[0, 1, 1000000000, 2 ^ 120 - 1, 2 ^ 120, -1] : Array Int).flatMap
         (fun a => (#[0, 1, 2, 3, 4, 8, 15, 16, 31, 32, -1] : Array Int).map (fun m => #[iv a, iv m]))) ++

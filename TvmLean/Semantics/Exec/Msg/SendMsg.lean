@@ -13,6 +13,23 @@ def sendMsgFwdFee (lumpPrice bitPrice cellPrice : Int) (cells bits : Nat) : Int 
 def sendMsgIhrFee (fwdFee : Int) (ihrFactor : Nat) : Int :=
   fwdFee * Int.ofNat ihrFactor / 2 ^ 16 % 2 ^ 64
 
+/-- C++ `t_Grams.as_integer` (`VarUInteger::as_integer_skip`, block-parse.cpp:320-323) of the `Grams`
+`len:(#< 16) value:(uint (len * 8))` at the start of `s`: null if the value is written with a zero
+leading byte (`!len || cs.prefetch_ulong(8)`). The generated unpacker of the message
+(`tlb::type_unpack_cell`) skips such a field: it is a valid `VarUInteger 16`. -/
+def Slice.gramsAsInteger? (s : Slice) : Option Int :=
+  let len : Nat := bitsToNat (s.readBits 4)
+  let value : BitString := (s.advanceBits 4).readBits (len * 8)
+  if len ≠ 0 ∧ bitsToNat (value.extract 0 8) = 0 then none else some (Int.ofNat (bitsToNat value))
+
+/-- `stored_grams_len` of `SENDMSG` (tonops.cpp:2290-2293), the bits `Grams` takes to store `x`:
+`4 + ((bits + 7) & ~7)` in `unsigned` for `bits = x->bit_size(false)`, which is `0x7fffffff` for a
+negative number or NaN (`bit_size_any`, bigint.hpp:1758-1816; a balance or an incoming value the
+contract put in `c7`): no exception, a size no root cell has. -/
+def sendMsgStoredGramsLen : IntVal → Nat
+  | .num x => if x < 0 then 0x80000004 else 4 + (natLenBits x.toNat + 7) / 8 * 8
+  | .nan => 0x80000004
+
 /-- C++ `VmStorageStat::add_storage` (boc.cpp) on the cells of `todo` (a stack: the last one is
 visited first): depth-first, references in order, each distinct cell (by hash) loaded and counted
 once, stopping at the first new cell beyond `maxCells`. Terminates by the lexicographic measure
@@ -153,7 +170,10 @@ def execInstrMsgSendMsg (i : Instr) (next : VM Unit) : VM Unit := do
             let dest := Slice.ofCell destCell
 
             -- value:CurrencyCollection = grams:Grams other:ExtraCurrencyCollection(HashmapE)
-            let (grams, afterGrams) ← destStop.takeGramsCellUnd
+            let (_, afterGrams) ← destStop.takeGramsCellUnd
+            -- `t_CurrencyCollection.unpack_special` (tonops.cpp:2165, block-parse.cpp:635-644): an
+            -- amount written with a zero leading byte is no integer, "invalid message"
+            let some grams := destStop.gramsAsInteger? | throw .unknown
             let (hmTag, afterHmTag) ← afterGrams.takeBitsAsNatCellUnd 1
             let haveExtraCurrencies : Bool := hmTag = 1
             let afterExtra ←
@@ -170,12 +190,15 @@ def execInstrMsgSendMsg (i : Instr) (next : VM Unit) : VM Unit := do
             let flagsBits : Nat := flagsLenBytes * 8
             if !flags1.haveBits flagsBits then
               throw .cellUnd
-            let userIhrFee : Int := Int.ofNat (bitsToNat (flags1.readBits flagsBits))
+            -- the fees of the user (`t_Grams.as_integer`, tonops.cpp:2169-2182): written with a zero
+            -- leading byte they are no integers, and count as 0
+            let userIhrFee : Int := flagsStart.gramsAsInteger?.getD 0
             let afterFlags := flags1.advanceBits flagsBits
             let extraFlagsLen : Nat := 4 + flagsBits
 
             -- fwd_fee:Grams
-            let (userFwdFee, afterFee) ← afterFlags.takeGramsCellUnd
+            let (_, afterFee) ← afterFlags.takeGramsCellUnd
+            let userFwdFee : Int := afterFlags.gramsAsInteger?.getD 0
             let (_, afterLt) ← afterFee.takeBitsAsNatCellUnd 64 -- created_lt
             let (_, afterAt) ← afterLt.takeBitsAsNatCellUnd 32 -- created_at
 
@@ -405,42 +428,33 @@ def execInstrMsgSendMsg (i : Instr) (next : VM Unit) : VM Unit := do
         | none => throw .rangeChk
         | some (Value.cell _) => return true
         | some _ => return false
-      let valueAndExtra : Int × Bool ←
+      -- the value: the balance (mode 128) or the message's value plus the incoming one (mode 64), read
+      -- from `c7` as `tuple_index(…, 0).as_int()` (range_chk for an empty tuple, type_chk for no
+      -- integer; tonops.cpp:2229-2256). The contract may have set `c7`: a negative number and NaN are
+      -- integers there, and only their size counts (`sendMsgStoredGramsLen`)
+      let valueAndExtra : IntVal × Bool ←
         if parsedMsg.extMsg then
-          pure ((0 : Int), parsedMsg.haveExtraCurrencies)
+          pure (.num 0, parsedMsg.haveExtraCurrencies)
         else if (mode &&& 128) = 128 then
           match (← getParam 7) with
           | .tuple bal =>
-              if 0 < bal.size then
-                match bal[0]! with
-                | .int (.num n) => pure (n, parsedMsg.haveExtraCurrencies || (← extraOf bal))
-                | .int .nan => throw .rangeChk
-                | _ => throw .typeChk
-              else
-                throw .typeChk
+              match bal[0]? with
+              | some (Value.int x) => pure (x, parsedMsg.haveExtraCurrencies || (← extraOf bal))
+              | some _ => throw .typeChk
+              | none => throw .rangeChk
           | _ => throw .typeChk
         else if (mode &&& 64) = 64 then
           match (← getParam 11) with
           | .tuple inc =>
-              if 0 < inc.size then
-                match inc[0]! with
-                | .int (.num n) => pure (parsedMsg.value + n, parsedMsg.haveExtraCurrencies || (← extraOf inc))
-                | .int .nan => throw .rangeChk
-                | _ => throw .typeChk
-              else
-                throw .typeChk
+              match inc[0]? with
+              | some (Value.int x) =>
+                  pure (IntVal.add (.num parsedMsg.value) x, parsedMsg.haveExtraCurrencies || (← extraOf inc))
+              | some _ => throw .typeChk
+              | none => throw .rangeChk
           | _ => throw .typeChk
         else
-          pure (parsedMsg.value, parsedMsg.haveExtraCurrencies)
+          pure (.num parsedMsg.value, parsedMsg.haveExtraCurrencies)
       let (valueAdjusted, haveExtraCurrencies) := valueAndExtra
-
-      let storedGramsLenBits (x : Int) : VM Nat := do
-        if x < 0 then
-          throw .rangeChk
-        let u : Nat := x.toNat
-        let bl : Nat := natLenBits u
-        let bytes : Nat := (bl + 7) / 8
-        return 4 + bytes * 8
 
       -- C++ `compute_fees` (tonops.cpp:2264-2286): IHR is disabled by the message or, from version
       -- 11, always; the fees are `td::uint64`s (`sendMsgFwdFee`, `sendMsgIhrFee`). Before version 14
@@ -461,7 +475,7 @@ def execInstrMsgSendMsg (i : Instr) (next : VM Unit) : VM Unit := do
       let mut ihrFee : Int := ihrFee0
 
       -- C++ `msg_root_bits` captures the fees by reference: the current ones are passed
-      let msgRootBits (initRef : Bool) (bodyRef : Bool) (fwdFee ihrFee : Int) : VM Nat := do
+      let msgRootBits (initRef : Bool) (bodyRef : Bool) (fwdFee ihrFee : Int) : Nat := Id.run do
         if parsedMsg.extMsg then
           let mySz : Nat := myAddr.bitsRemaining
           let destSz : Nat := parsedMsg.dest.bitsRemaining
@@ -476,12 +490,12 @@ def execInstrMsgSendMsg (i : Instr) (next : VM Unit) : VM Unit := do
           let mySz : Nat := myAddr.bitsRemaining
           let destSz : Nat := parsedMsg.dest.bitsRemaining
           let mut total : Nat := 4 + mySz + destSz
-          total := total + (← storedGramsLenBits valueAdjusted)
+          total := total + sendMsgStoredGramsLen valueAdjusted
           total := total + 1 + 32 + 64
           let fwdFeeFirst : Int := (fwdFee * Int.ofNat firstFrac) / intPow2 16
-          total := total + (← storedGramsLenBits (fwdFee - fwdFeeFirst))
+          total := total + sendMsgStoredGramsLen (.num (fwdFee - fwdFeeFirst))
           -- before version 12 the field is ihr_fee (tonops.cpp:2304-2305)
-          total := total + (← if gv ≥ 12 then pure parsedMsg.extraFlagsLen else storedGramsLenBits ihrFee)
+          total := total + (if gv ≥ 12 then parsedMsg.extraFlagsLen else sendMsgStoredGramsLen (.num ihrFee))
           total := total + 1
           if parsedMsg.haveInit then
             total := total + 1 + (if initRef then 0 else parsedMsg.initInlineBits)
@@ -498,7 +512,7 @@ def execInstrMsgSendMsg (i : Instr) (next : VM Unit) : VM Unit := do
       let mut bodyRef := parsedMsg.bodyRef
 
       if parsedMsg.haveInit && !initRef then
-        let rb ← msgRootBits initRef bodyRef fwdFee ihrFee
+        let rb := msgRootBits initRef bodyRef fwdFee ihrFee
         let rr := msgRootRefs initRef bodyRef
         if rb > 1023 || rr > 4 then
           initRef := true
@@ -509,7 +523,7 @@ def execInstrMsgSendMsg (i : Instr) (next : VM Unit) : VM Unit := do
           ihrFee := h
 
       if !bodyRef then
-        let rb ← msgRootBits initRef bodyRef fwdFee ihrFee
+        let rb := msgRootBits initRef bodyRef fwdFee ihrFee
         let rr := msgRootRefs initRef bodyRef
         if rb > 1023 || rr > 4 then
           bodyRef := true

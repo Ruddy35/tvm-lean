@@ -456,6 +456,14 @@ theorem sendMsg_end (next : VM Unit) (s : Stack) (msg : Cell) (m : Int) (hm : 0 
       · refine VM.EndsSendMsg.bind (hgp 7) fun _ => ?_
         split
         · split
+          · exact VM.EndsSendMsg.bind (hextraOf _) fun _ =>
+              VM.EndsSendMsg.pure_bind _ (hjpH _)
+          · ends_leaf hjpH
+          · ends_leaf hjpH
+        · ends_leaf hjpH
+      · split
+        · refine VM.EndsSendMsg.bind (hgp 11) fun _ => ?_
+          split
           · split
             · exact VM.EndsSendMsg.bind (hextraOf _) fun _ =>
                 VM.EndsSendMsg.pure_bind _ (hjpH _)
@@ -463,37 +471,16 @@ theorem sendMsg_end (next : VM Unit) (s : Stack) (msg : Cell) (m : Int) (hm : 0 
             · ends_leaf hjpH
           · ends_leaf hjpH
         · ends_leaf hjpH
-      · split
-        · refine VM.EndsSendMsg.bind (hgp 11) fun _ => ?_
-          split
-          · split
-            · split
-              · exact VM.EndsSendMsg.bind (hextraOf _) fun _ =>
-                  VM.EndsSendMsg.pure_bind _ (hjpH _)
-              · ends_leaf hjpH
-              · ends_leaf hjpH
-            · ends_leaf hjpH
-          · ends_leaf hjpH
-        · ends_leaf hjpH
   -- the fees and the root of the message
   intro ve
   unfold jpH
-  extract_lets -underBinder +onlyGivenNames storedGramsLenBits ihrDisabled computeFees cellsI bitsI
-  have hsgl : ∀ x, VM.KeepsLoads (storedGramsLenBits x) := by
-    intro x
-    unfold storedGramsLenBits
-    keeps_loads
+  extract_lets -underBinder +onlyGivenNames ihrDisabled computeFees cellsI bitsI
   extract_lets -underBinder +onlyGivenNames fwdFee ihrFee msgRootBits msgRootRefs initRef bodyRef jpI
-  have hmrb : ∀ a b c d, VM.KeepsLoads (msgRootBits a b c d) := by
-    intro a b c d
-    unfold msgRootBits
-    keeps_loads
   have hjpI : ∀ a b c d e f y, VM.EndsSendMsg msg (m.toNat &&& 0x3ff) (decide ((m.toNat &&& 1024) = 0)) s
       (· = s) (jpI a b c d e f y) := ?jpI
   · clear_value jpI
     split
-    · refine VM.EndsSendMsg.bind (hmrb _ _ _ _) fun _ => ?_
-      extract_lets -underBinder +onlyGivenNames rr
+    · extract_lets -underBinder +onlyGivenNames rb rr
       split
       · extract_lets -underBinder +onlyGivenNames initRef' cellsI' bitsI'
         extract_lets -underBinder +onlyGivenNames fwdFee' ihrFee'
@@ -507,8 +494,7 @@ theorem sendMsg_end (next : VM Unit) (s : Stack) (msg : Cell) (m : Int) (hm : 0 
       (· = s) (jpJ a b c d e y) := ?jpJ
   · clear_value jpJ
     split
-    · refine VM.EndsSendMsg.bind (hmrb _ _ _ _) fun _ => ?_
-      extract_lets -underBinder +onlyGivenNames rr
+    · extract_lets -underBinder +onlyGivenNames rb rr
       split
       · extract_lets -underBinder +onlyGivenNames bodyRef' cellsI' bitsI'
         extract_lets -underBinder +onlyGivenNames fwdFee' ihrFee'
