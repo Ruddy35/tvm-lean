@@ -9,7 +9,8 @@ again at every poll: a server may be added or taken out while the queue runs.
 tasks.jsonl: a JSON object per line: `id` (unique, a file name), `cmd` (shell, run in ~/ws/tvm-lean of
 the server), `est` (seconds, the longest first; optional), `slots` (default 1).
 
-A task runs detached on its server (`~/ws/q/<id>/`: log, pid, rc), so that a lost connection does not
+A task runs detached on its server (`~/ws/q/<queue>/<id>/`: log, pid, rc; the queue is named after DIR, so
+several may share the servers, each killing only what is left of its own), so that a lost connection does not
 stop it, and at a low priority (nice 10), so that work done on the server by hand goes first. A server that does not answer for `--lost` seconds is lost: its tasks go back to the queue, and
 if it comes back what it still runs of them is killed. A task whose process is gone without an exit
 status (a reboot), or was killed (137, 143: out of memory, preemption), is run again, at most
@@ -23,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 MAX_TRIES = 5
-Q = "$HOME/ws/q"
+Q = "$HOME/ws/q"  # + "/<name of the queue>", set in `main`
 
 
 def run(addr: str, script: str, timeout: int = 40):
@@ -84,6 +85,8 @@ def main() -> int:
     ap.add_argument("--lost", type=float, default=180); ap.add_argument("--poll", type=float, default=10)
     a = ap.parse_args()
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
+    global Q
+    Q += "/" + re.sub(r"[^\w.+-]", "_", out.resolve().name)
     tasks = {}
     for l in Path(a.tasks).read_text().splitlines():
         if l.strip():
