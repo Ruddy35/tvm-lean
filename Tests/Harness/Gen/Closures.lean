@@ -13,6 +13,10 @@ The callee pushes the depth of the stack it sees; after the instruction the prog
 again, so a stack that is not cut, not saved or not restored shows. The closures: `nargs` from 0 to
 more than the stack holds (stk_und), one or two captured values with and without `nargs`, and a
 saved `c0` (the call is a jump: `cont->has_c0()`).
+
+`CALLCCVARARGS` and a gas limit: the values split off for the callee (`extract_cc`, vm.cpp:359) and
+then the callee's own cut of the stack (`adjust_jump_cont`) are charged one after the other, each
+charge checked at once.
 -/
 
 namespace Tests.Gen.Closures
@@ -59,6 +63,16 @@ private def mk (suite : String) (ps : Array (String × Array Instr)) : Array Ora
 
 private def other : Instr := k #[pi 99]
 
+/-- `CALLCCVARARGS` of a callee of `nargs` arguments with `params` of 60 values, under a gas limit
+swept in steps of 3 over the two charges. -/
+private def callccGas (params nargs : Int) : Array OracleCase :=
+  (Array.range 40).map fun j =>
+    let lim : Int := 130 + 3 * Int.ofNat j
+    { name := s!"oracle/closures/gas/params{params}-nargs{nargs}/limit{lim}", instr := { name := "CALLCCVARARGS" },
+      codeCell? := some (Tests.Gen.Control.codeOf #[pi lim, .tonEnvOp .setGasLimit, callee, pi nargs, .setNumVarArgs,
+        pi params, pi (-1), .callccVarArgs, .depth]),
+      initStack := (Array.range 60).map fun i => .int (.num (Int.ofNat i)) }
+
 /-- The cases of the suite named `suite`. -/
 def casesFor (suite : String) : Array OracleCase :=
   match suite with
@@ -75,6 +89,7 @@ def casesFor (suite : String) : Array OracleCase :=
         (progs #[-1, 0] fun c => #[other] ++ c ++ #[.ifelse]).map (fun (n, p) => (s!"else/{n}", p)))
   | "IFREFELSE" => mk suite (progs #[-1, 0] fun c => c ++ #[.ifrefElse (ref #[pi 99])])
   | "IFELSEREF" => mk suite (progs #[-1, 0] fun c => c ++ #[.ifelseRef (ref #[pi 99])])
+  | "CALLCCVARARGS" => callccGas 50 40 ++ callccGas 50 (-1) ++ callccGas 40 45
   | _ => #[]
 
 end Tests.Gen.Closures

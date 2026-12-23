@@ -309,6 +309,26 @@ def seedC7Pool : Array (String × Array Value) :=
      ("seed-max", #[tup ((params 18).set! 6 (iv (2 ^ 256 - 1)))]),
      ("params6", #[tup (params 6)]) ]
 
+/-- `generate_randu256` (tonops.cpp:564-566) charges the parameter tuple, then `c7`, and gas may run out
+at the first charge: the program `prog` under limits swept over both, by `SETGASLIMIT` and as the
+child of a `RUNVM` with a gas limit (mode 24: its gas limit and `c7`), which returns the gas used. -/
+private def randGasCases (suite : String) (prog : Array Instr) : Array OracleCase :=
+  let c7 : Array Value := #[tup ((params 18).set! 6 (iv 77)), iv 1, iv 2]
+  let code? : Option Cell := match assembleCp0 prog.toList with
+    | .ok c => some c
+    | .error _ => none
+  let direct : Array OracleCase := (Array.range 24).map fun k =>
+    { name := s!"oracle/gas/two-charges/limit{76 + 2 * k}", instr := { name := suite },
+      program := #[.pushInt (.num (Int.ofNat (76 + 2 * k))), .tonEnvOp .setGasLimit] ++ prog, initC7 := c7 }
+  let child : Array OracleCase :=
+    match code? with
+    | none => #[]
+    | some code => (Array.range 24).map fun k =>
+        { name := s!"oracle/gas/two-charges/runvm-limit{24 + 2 * k}", instr := { name := suite },
+          program := #[.contExt (.runvm 24)],
+          initStack := #[iv 0, .slice (Slice.ofCell code), tup c7, iv (Int.ofNat (24 + 2 * k))] }
+  direct ++ child
+
 /-- Oracle cases of the suite named `suite`. -/
 def casesFor (suite : String) : Array OracleCase :=
   let one (o : TonEnvInstr) : Array OracleCase := cross suite #[(suite, env o)] c7Pool noArgs
@@ -355,8 +375,9 @@ def casesFor (suite : String) : Array OracleCase :=
   | "GETGLOBVAR" => cross suite #[("var", env .getGlobVar)] c7Pool (ints1 #[0, 1, 2, 3, 5, 31, 254, 255, -1])
   | "SETGLOBVAR" => cross suite #[("var", env .setGlobVar)] c7Pool
       ((#[0, 1, 2, 5, 31, 254, 255, -1] : Array Int).map (fun k => #[iv 42, iv k]) ++ #[#[iv 42], #[]])
-  | "RANDU256" => cross suite #[("randu256", env .randu256)] (c7Pool ++ seedC7Pool) noArgs
-  | "RAND" => cross suite #[("rand", env .rand)] (c7Pool ++ seedC7Pool) (ints1 #[0, 1, 1000, -5, 2 ^ 256 - 1])
+  | "RANDU256" => cross suite #[("randu256", env .randu256)] (c7Pool ++ seedC7Pool) noArgs ++ randGasCases suite #[env .randu256]
+  | "RAND" => cross suite #[("rand", env .rand)] (c7Pool ++ seedC7Pool) (ints1 #[0, 1, 1000, -5, 2 ^ 256 - 1]) ++
+      randGasCases suite #[.pushInt (.num 9), env .rand]
   | "SETRAND" => cross suite #[("setrand", env (.setRand false))] (c7Pool ++ seedC7Pool) (ints1 #[0, 1, 2 ^ 256 - 1, -1, -(2 ^ 256)]) ++
       -- a parameter tuple shorter than 7 is extended (consume_tuple_gas(tpay)), then c7 is charged
       -- (consume_tuple_gas(tuple)): gas may run out at the first charge (exec_set_rand)

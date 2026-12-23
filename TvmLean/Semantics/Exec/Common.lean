@@ -242,6 +242,13 @@ def VM.extractCc (saveCr : Nat) (stackCopy : Int := -1) (ccArgs : Int := -1) : V
     else
       { st with stack := newStack }
 
+  -- `consume_stack_gas(new_stk)` (vm.cpp:359) throws out of gas at once: the jump after it, which may
+  -- charge the stack of the callee, is not made (`CALLCCVARARGS` splits off up to 254 values; the
+  -- first 32 are free)
+  if chargeSplitGas && st.gasExhaustedNow then
+    set st
+    throw .outOfGas
+
   let mut ccCregs : OrdCregs := OrdCregs.empty
   let mut regs := st.regs
   if (saveCr &&& 1) = 1 then
