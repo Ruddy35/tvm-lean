@@ -184,6 +184,7 @@ lean_lib TvmLeanTests where
     `Tests.Harness.Gen.Dict,
     `Tests.Harness.Gen.CellDepth,
     `Tests.Harness.Gen.Loops,
+    `Tests.Harness.Gen.Closures,
     `Tests.Harness.Gen.OwnOpcode,
     `Tests.Harness.Gen.Versions,
     `Tests.Harness.Gen.AdvancedSlices,

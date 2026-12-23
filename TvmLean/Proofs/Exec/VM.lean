@@ -375,7 +375,7 @@ current one. -/
   · simp [VM.run_bind, VM.run_get, VM.bindRes_ok, VM.run_pure, VM.run_set]
     split <;> simp_all
 
-/-- `VmState.callTo` (the call `IFELSE`, `DICT*GETEXEC` and `PFXDICTGETEXEC` make, C++
+/-- `VmState.callTo` (the call `DICT*GETEXEC` and `PFXDICTGETEXEC` make, C++
 `VmState::call` of a continuation without closure data): the return continuation
 (`VmState.retCont`) becomes `c0`, `k` the current continuation. -/
 @[vm_run] theorem VmState.callTo_eq (st : VmState) (k : Continuation) :
