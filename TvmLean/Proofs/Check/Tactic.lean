@@ -25,6 +25,7 @@ import TvmLean.Proofs.Exec.Spec.LoopBrk
 import TvmLean.Proofs.Exec.Closure
 import TvmLean.Proofs.Check.Attr
 import TvmLean.Proofs.Check.Closers
+import TvmLean.Proofs.Check.AppendMatch
 import TvmLean.Proofs.Tx.Acts
 import TvmLean.Proofs.Exec.Spec.SendMsg
 import TvmLean.Proofs.Exec.Spec.Runvm
@@ -946,6 +947,14 @@ def checkExists (g : MVarId) : (depth : Nat := 256) → MetaM (List MVarId)
         g.assign (← mkEqRefl a)
         return []
       s.restore
+      -- two concatenations: part by part, an unknown rest what is left (`appendMatch`)
+      if b.isAppOfArity ``HAppend.hAppend 6 then
+        if let some pf ← observing? (do
+            let some pf ← appendMatch (← reduceCtorProjs a) (← reduceCtorProjs b) | failure
+            pure pf) then
+          g.assign (← mkExpectedTypeHint pf ty)
+          return []
+        s.restore
     return [g]
 where
   /-- No part left is an equation of data (of a type other than `Nat`, `Int`, `Bool`): the case
@@ -1260,11 +1269,12 @@ def finishLeaf (g : MVarId) (args : Array Syntax) : TacticM (Option MessageData)
   let r ← closeLeaf g args
   progressLine s!"the end of a path at {← describePos (← g.getTag)}: \
     {if r.isSome then "not closed" else "closed"} in {(← IO.monoMsNow) - t0} ms"
+  -- the report of a path not closed as the run goes: the verdict comes at the end of the run only
+  if let some m := r then
+    if check.progress.get (← getOptions) then progressLine ((← m.toString).take 20000)
   if check.debug.get (← getOptions) then
     logInfo m!"check: the end of a path at {← describePos (← g.getTag)}: \
       {if r.isSome then "not closed" else "closed"}"
-    -- with `check.progress` too, the report of a path not closed as the run goes
-    if let some m := r then progressLine ((← m.toString).take 60000)
   if r.isSome then return r
   let pf ← instantiateMVars (mkMVar g)
   let left ← (← getMVarsNoDelayed pf).filterM fun m => return !(← m.isAssigned)
@@ -1874,6 +1884,13 @@ elab "check_destruct " h:ident " [" args:Lean.Parser.Tactic.simpArg,* "]" : tact
   let old := (← getLCtx).getFVarIds.filter (· != d.fvarId)
   replaceMainGoal (← destructUser g names old)
 
+/-- `check_init [hints]`: what modules imported after this one do to the start of a run, the invariant
+taken apart and the start state written out (`macro_rules`, e.g. TvmLean/Proofs/Check/Layout.lean: the
+layout of the data); nothing here. -/
+syntax "check_init" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
+macro_rules
+  | `(tactic| check_init [$_args,*]) => `(tactic| skip)
+
 /-- `ran_case [hints]`: one statement `RunsKeep C P stack G` (`TvmLean/Proofs/Check/Tactic.lean`):
 the invariant taken apart, the start state written out, the run to the end of every path, every
 end closed or reported. -/
@@ -1912,6 +1929,7 @@ open Lean Elab Tactic in
     evalTactic (← `(tactic| all_goals try simp only [Nat.reducePow] at *))
     evalTactic (← `(tactic| all_goals simp only [TvmLean.Check.start, computePhaseInit, VmState.initial,
       computePhaseStack, TvmLean.Check.tickTockStack, Regs.initial, Option.getD_some, reduceIte, $args,*]))
+    evalTactic (← `(tactic| all_goals check_init [$args,*]))
     evalTactic (← `(tactic| check_paths [$hgv:ident, $args,*] $loops*))
   | _ => throwUnsupportedSyntax
 
