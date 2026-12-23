@@ -23,6 +23,7 @@ Oracle cases for the differences found by reading the model next to C++ (`docs/a
   after it, before version 10.
 * `digits`: `AND`, `OR`, `XOR` of numbers whose result needs one more digit of base 2^52 than the operand
   on the top of the stack, which has more digits than the other: NaN (`log_op_any`, bigint.hpp:938-941).
+* `long-tuple`: tuples of more than 255 entries.
 -/
 
 namespace Tests.Gen.Reading
@@ -134,6 +135,14 @@ private def digits (suite : String) (op : Instr) : Array OracleCase :=
       { name := s!"oracle/reading/digits/{n}", instr := { name := suite }, program := #[op],
         initStack := #[iv a, iv b] }
 
+/-- Tuples of 255 entries and more: only an initial stack or `c7` has more than 255 (the TVM makes none),
+and an instruction that takes a tuple of at most 255 (`pop_tuple_range(255)`) refuses it, `QTLEN` does
+not (tupleops.cpp:273-279). -/
+private def longTuples (suite : String) (op : TupleInstr) : Array OracleCase :=
+  #[0, 1, 254, 255, 256, 300].map fun n =>
+    { name := s!"oracle/reading/long-tuple/size{n}", instr := { name := suite }, program := #[.tupleOp op],
+      initStack := #[.tuple ((Array.range n).map fun j => iv (Int.ofNat j))] }
+
 /-- The cases of the suite named `suite`. -/
 def casesFor (suite : String) : Array OracleCase :=
   match suite with
@@ -161,6 +170,11 @@ def casesFor (suite : String) : Array OracleCase :=
   | "RUNVM" => lostLibraries suite
   | "GETGASFEE" => gasPriceCases suite (.tonEnvOp .getGasFee)
   | "GETGASFEESIMPLE" => gasPriceCases suite (.tonEnvOp .getGasFeeSimple)
+  | "INDEX" => longTuples suite (.index 0) ++ (longTuples suite (.index 15)).map (fun c => { c with name := c.name ++ "/15" })
+  | "QTLEN" => longTuples suite .qtlen
+  | "TLEN" => longTuples suite .tlen
+  | "ISTUPLE" => longTuples suite .isTuple
+  | "LAST" => longTuples suite .last
   | "AND" => digits suite .and_
   | "OR" => digits suite .or
   | "XOR" => digits suite .xor
