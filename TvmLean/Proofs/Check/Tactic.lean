@@ -25,6 +25,8 @@ import TvmLean.Proofs.Exec.Spec.LoopBrk
 import TvmLean.Proofs.Exec.Closure
 import TvmLean.Proofs.Check.Attr
 import TvmLean.Proofs.Check.Closers
+import TvmLean.Proofs.Check.Conds
+import TvmLean.Proofs.Check.Disch
 import TvmLean.Proofs.Check.AppendMatch
 import TvmLean.Proofs.Check.MapsTo
 import TvmLean.Proofs.Tx.Acts
@@ -398,12 +400,18 @@ theorem SafeActs.walk_sdbegins_const {c node : Cell} (h : SafeActs node → Safe
 /-- `SafeActs node → SafeActs c` from the hypotheses of a walk: one of them, or a node checked
 (`SafeActs.walk_sdbegins`, `SafeActs.walk_sdbegins_const`) after one of them, the run having gone
 through iterations of the walk. -/
-syntax "safe_walk_close" : tactic
+syntax "safe_walk_close" (num)? : tactic
 macro_rules
-  | `(tactic| safe_walk_close) => `(tactic| first
+  | `(tactic| safe_walk_close) => `(tactic| safe_walk_close 6)
+  | `(tactic| safe_walk_close $n:num) => do
+    -- at most `n` nodes: each lemma leaves a goal of its own form, so without a bound an action list that
+    -- is no walk is walked for ever
+    if n.getNat == 0 then `(tactic| assumption) else
+    let m := Lean.quote (n.getNat - 1)
+    `(tactic| first
       | assumption
-      | (apply SafeActs.walk_sdbegins_const <;> first | assumption | safe_walk_close)
-      | (apply SafeActs.walk_sdbegins <;> first | assumption | safe_walk_close))
+      | (apply SafeActs.walk_sdbegins_const <;> first | assumption | safe_walk_close $m)
+      | (apply SafeActs.walk_sdbegins <;> first | assumption | safe_walk_close $m))
 
 /-- `SafeActs c5`: the empty list, a hypothesis, or `SENDRAWMSG`/`RAWRESERVE` actions added to one.
 First at reducible transparency, the actions as `OutAction.sendMsg`/`OutAction.reserve` terms (else
@@ -474,6 +482,18 @@ register_option check.progress : Bool := {
   descr := "print each step of `check_paths` (TvmLean/Proofs/Check/Tactic.lean) to the standard error \
     (`/dev/stderr`) as it goes: the paths open, the code position, the time"
 }
+
+/-- The time the parts of the steps took (`timed`): the count and the nanoseconds of each. -/
+initialize partTimes : IO.Ref (Std.HashMap String (Nat × Nat)) ← IO.mkRef {}
+
+/-- `m`, its time added to that of the part `part` (`partTimes`), which `check_paths` reports at its end
+with `check.progress`. -/
+def timed {m : Type → Type} [Monad m] [MonadLiftT BaseIO m] {α : Type} (part : String) (x : m α) : m α := do
+  let t0 ← (IO.monoNanosNow : BaseIO Nat)
+  let r ← x
+  let dt := (← (IO.monoNanosNow : BaseIO Nat)) - t0
+  (partTimes.modify fun t => t.alter part fun v => some (((v.getD (0, 0)).1 + 1, (v.getD (0, 0)).2 + dt)) : BaseIO Unit)
+  return r
 
 /-! ## Taking the invariant apart -/
 
@@ -568,6 +588,15 @@ def cellPath? (e : Expr) : (depth : Nat := 64) → MetaM (Option (Name × List N
 def posTag (root : String) (path : List Nat) (bit refs : Nat) : Name :=
   Name.mkStr (Name.mkStr .anonymous "vmpos") s!"{root}|{",".intercalate (path.map toString)}|{bit}|{refs}"
 
+/-- The instruction at the slice `sl` of the code, described. -/
+def instrAt (sl : Slice) : String :=
+  if sl.bitsRemaining == 0 then
+    if sl.refsRemaining == 0 then "the implicit RET at the end of the cell" else "the implicit JMPREF"
+  else
+    match decodeCp0WithBits sl with
+    | .ok (i, _, _) => toString i
+    | .error _ => "(no instruction decodes there)"
+
 /-- `check_mark_pos`: notes in the goal's tag the code position the run in the goal is about to
 run (the current continuation's slice), for the report of a path that is not proved. -/
 elab "check_mark_pos" : tactic => withMainContext do
@@ -583,11 +612,25 @@ elab "check_mark_pos" : tactic => withMainContext do
   let some r := refs.rawNatLit? <|> refs.nat? | return
   match ← cellPath? (code.getArg! 0) with
   | some (root, path) => g.setTag (posTag (toString root) path b r)
-  | none => g.setTag (posTag "_" [] b r)
+  | none =>
+    -- the code of a `PUSHCONT`, a cell the decoder made: the tag keeps the instruction, as the cell
+    -- has no place in the code to decode it from again
+    let mut instr := ""
+    if Exec.isClosed code then
+      try instr := instrAt (← Exec.evalSlice code) catch _ => pure ()
+    g.setTag (posTag ("_" ++ instr.replace "|" "/") [] b r)
+
+/-- The code positions described (`describePos`), by their tags. -/
+initialize describedPos : IO.Ref (Std.HashMap Name String) ← IO.mkRef {}
 
 /-- The code position noted in a tag (`posTag`), described: the cell, the bit and the instruction
 there. -/
 def describePos (tag : Name) : MetaM String := do
+  if let some s := (← describedPos.get)[tag]? then return s
+  let s ← describe
+  describedPos.modify (·.insert tag s)
+  return s
+where describe : MetaM String := do
   let comps := tag.components.filterMap fun c =>
     match c with
     | .str _ s => if s.contains '|' then some s else none
@@ -598,8 +641,8 @@ def describePos (tag : Name) : MetaM String := do
   let path := (pathS.splitOn ",").filterMap String.toNat?
   let some bit := bitS.toNat? | return s
   let some refs := refsS.toNat? | return s
-  if rootS == "_" then
-    return s!"a cell of a continuation the code built (PUSHCONT), bit {bit}"
+  if rootS.startsWith "_" then
+    return s!"a continuation of the code (PUSHCONT), bit {bit}: {rootS.drop 1}"
   let root := rootS.toName
   let cellDesc := rootS ++ String.join (path.map fun k => s!".refs[{k}]!")
   let mut instr := ""
@@ -607,13 +650,7 @@ def describePos (tag : Name) : MetaM String := do
     let mut e := mkConst root
     for k in path do
       e ← mkAppOptM ``getElem! #[none, none, none, none, none, none, ← mkAppM ``Cell.refs #[e], mkNatLit k]
-    let sl ← Exec.evalSlice (mkApp3 (mkConst ``Slice.mk) e (mkNatLit bit) (mkNatLit refs))
-    if sl.bitsRemaining == 0 then
-      instr := if sl.refsRemaining == 0 then "the implicit RET at the end of the cell" else "the implicit JMPREF"
-    else
-      match decodeCp0WithBits sl with
-      | .ok (i, _, _) => instr := toString i
-      | .error _ => instr := "(no instruction decodes there)"
+    instr := instrAt (← Exec.evalSlice (mkApp3 (mkConst ``Slice.mk) e (mkNatLit bit) (mkNatLit refs)))
   catch _ => pure ()
   return s!"cell {cellDesc}, bit {bit}: {instr}"
 
@@ -733,12 +770,25 @@ def rewriteIte (g : MVarId) (t e : Expr) (h : Expr) (pos : Bool) : MetaM MVarId 
   return g'.mvarId!
 
 /-- `check_split`: `vm_split` (TvmLean/Proofs/Exec/Tactic.lean) for an `if` of the goal by `rewriteIte`
-instead of `split` and `simp`, whose time grows with the whole goal: the condition decided by linear
+instead of `split` and `simp`, whose time grows with the whole goal: the condition decided by the
+hypotheses as they stand (`decideByHyps`, TvmLean/Proofs/Check/Conds.lean), else by linear
 arithmetic from the context (`assertByOmega?`, with the bounds of the load gas), or the goal split
 on it (`byCasesDec` with the `if`'s own instance), each branch with its hypothesis `h`; a check of
 the gas split at once, its condition not kept. A `match`, or a condition made of `True` and
 `False`, by `vm_split`. -/
 elab "check_split" : tactic => do
+  -- a condition the path has decided already
+  let decided ← withMainContext do
+    let g ← getMainGoal
+    let t ← instantiateMVars (← g.getType)
+    let some e ← findSplit? t | throwError "check_split: no `if` or `match` to split"
+    unless e.isAppOfArity ``ite 5 || e.isAppOfArity ``dite 5 do return false
+    let c := e.getArg! 1
+    unless c.hasFVar do return false
+    let some (b, h) ← decideByHyps c | return false
+    replaceMainGoal [← rewriteIte g t e h b]
+    return true
+  if decided then return
   evalTactic (← `(tactic| vm_load_bounds))
   withMainContext do
   let g ← getMainGoal
@@ -800,6 +850,11 @@ TvmLean/Proofs/Check/Framed.lean: instructions on cells the run does not know), 
 `check_one_step`; none here (it fails). -/
 syntax "check_extra_step" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
 
+/-- `check_fast_step [hints]`: the step of the run by the specification of its instruction and one theorem
+for the rest of it (its elaborator: TvmLean/Proofs/Check/FastStep.lean; it fails without that module,
+and `check_step` takes the step). -/
+syntax (name := checkFastStep) "check_fast_step" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
+
 /-- `check_rule_close [hints]`: closes the rules on the transaction at the end of a path (`commitPath`,
 `RunsRule`), or leaves the parts it does not show, their tags the names of the rules (its elaborator:
 TvmLean/Proofs/Check/Rules.lean). -/
@@ -839,6 +894,7 @@ macro_rules
       | check_havoc
       | check_step_finish
       | (check_split <;> (try vm_prune_cheap) <;> (try check_dict_facts))
+      | check_fast_step [$args,*]
       | (vm_not_at_loop_head; check_mark_pos; check_step [$args,*])
       | (vm_not_at_loop_head; vm_fuel <;> try simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt])
       | (vm_has_run; check_step_simp [$args,*])
@@ -1046,15 +1102,10 @@ def stuckAt (t : Expr) : MetaM (Option String) := do
     if Exec.isClosed code then
       try
         let sl ← Exec.evalSlice code
-        let instr :=
-          if sl.bitsRemaining == 0 then
-            if sl.refsRemaining == 0 then "the implicit RET at the end of the cell" else "the implicit JMPREF"
-          else match decodeCp0WithBits sl with
-            | .ok (i, _, _) => toString i
-            | .error _ => "(no instruction decodes there)"
+        let instr := instrAt sl
         let cellS ← match ← cellPath? (code.getArg! 0) with
           | some (root, path) => pure s!"cell {root}{String.join (path.map fun k => s!".refs[{k}]!")}"
-          | none => pure "a cell the code built (PUSHCONT)"
+          | none => pure "a continuation of the code (PUSHCONT)"
         out := s!"{cellS}, bit {sl.bitPos}: {instr}"
       catch _ => out := "an ordinary continuation"
     else out := "an ordinary continuation on code that is not known"
@@ -1091,11 +1142,11 @@ def report (g : MVarId) (what : String) (ec : Option Expr) (left : List MVarId) 
   let goalS := "\n".intercalate (goals.toList.map ("      ⊢ " ++ ·))
   return m!"  path: {what}\n    last step at: {pos}\n    exit code: {ecS}\n    path condition:\n{condS}\n    goal left:\n{goalS}"
 
-/-- Runs the tactic `tac` on the goal `g`: the goals it leaves, or `none` if it fails (or uses more
-than `hb` thousand heartbeats, when `hb` is not 0, or logs an error: `done` with goals left logs them
-and aborts, which `Tactic.run` takes for success). On failure nothing of the attempt is kept, its
-messages neither. -/
-def tryTac (g : MVarId) (tac : TSyntax `tactic) (hb : Nat := 0) : TacticM (Option (List MVarId)) := do
+/-- Runs the tactic `tac` on the goal `g`: the goals it leaves, or, if it fails, whether it ran out of
+the `hb` thousand heartbeats it may use (`hb` not 0). It fails too when it logs an error: `done` with
+goals left logs them and aborts, which `Tactic.run` takes for success. On failure nothing of the
+attempt is kept, its messages neither. -/
+def tryTacE (g : MVarId) (tac : TSyntax `tactic) (hb : Nat := 0) : TacticM (Except Bool (List MVarId)) := do
   let s ← saveState
   let n0 := (← Core.getMessageLog).toList.length
   -- a run out of heartbeats is a failure of `tac` too
@@ -1107,11 +1158,15 @@ def tryTac (g : MVarId) (tac : TSyntax `tactic) (hb : Nat := 0) : TacticM (Optio
       let msgs := (← Core.getMessageLog).toList
       if (msgs.drop n0).any (·.severity == .error) then
         s.restore
-        return none
-      return some gs)
-    (fun _ => do
+        return .error false
+      return .ok gs)
+    (fun ex => do
       s.restore
-      return none)
+      return .error ex.isMaxHeartbeat)
+
+/-- `tryTacE` without the reason of a failure. -/
+def tryTac (g : MVarId) (tac : TSyntax `tactic) (hb : Nat := 0) : TacticM (Option (List MVarId)) := do
+  return (← tryTacE g tac hb).toOption
 
 /-- Closes `g` by the tactic `tac` (as `tryTac`, within `hb` thousand heartbeats) with its proof
 checked by the kernel at once, as an auxiliary theorem (`mkAuxTheorem`, not in parallel): a proof the
@@ -1186,6 +1241,43 @@ def closeData (gP : MVarId) (args : Array Syntax) : TacticM (List MVarId) := do
         | none => left := left ++ [g'']
   return left
 
+/-- Shows `gP`, made of `∃` and `∧`, by the hypotheses as they stand: the data of a path that did not
+touch it satisfies the invariant because it did before. The witnesses are what unifies (at reducible
+transparency); nothing is unfolded or simplified. Whether it did (nothing kept if not). -/
+def closeByHyps (gP : MVarId) : MetaM Bool := do
+  let s ← saveState
+  let rec split (g : MVarId) : (depth : Nat) → MetaM (Array MVarId)
+    | 0 => return #[g]
+    | depth + 1 => g.withContext do
+      let ty ← whnfR (← instantiateMVars (← g.getType))
+      if ty.isAppOfArity ``Exists 2 then
+        let α := ty.getArg! 0
+        let w ← mkFreshExprMVar α
+        let g' ← mkFreshExprSyntheticOpaqueMVar (mkApp (ty.getArg! 1) w).headBeta (← g.getTag)
+        g.assign (mkAppN (mkConst ``Exists.intro [← getLevel α]) #[α, ty.getArg! 1, w, g'])
+        return ← split g'.mvarId! depth
+      if ty.isAppOfArity ``And 2 then
+        let a ← mkFreshExprSyntheticOpaqueMVar (ty.getArg! 0) (← g.getTag)
+        let b ← mkFreshExprSyntheticOpaqueMVar (ty.getArg! 1) (← g.getTag)
+        g.assign (mkApp4 (mkConst ``And.intro) (ty.getArg! 0) (ty.getArg! 1) a b)
+        return (← split a.mvarId! depth) ++ (← split b.mvarId! depth)
+      return #[g]
+  for g in ← split gP 256 do
+    let ok ← g.withContext do
+      let ty ← instantiateMVars (← g.getType)
+      for d in ← getLCtx do
+        if d.isImplementationDetail then continue
+        if ← withReducible (isDefEq ty d.type) then
+          g.assign d.toExpr
+          return true
+      return false
+    unless ok do
+      s.restore
+      return false
+  unless (← instantiateMVars (mkMVar gP)).hasExprMVar do return true
+  s.restore
+  return false
+
 /-- With the option `check.progress`: the line `s` to the process's standard error itself
 (`/dev/stderr`), which the elaborator does not capture as it does `IO.getStderr` for the messages of
 a command: seen as the run goes. -/
@@ -1234,8 +1326,8 @@ def commitPath (g : MVarId) (args : Array Syntax) (what : String)
   let ks ← match ← tryTac gB.mvarId! (← `(tactic| check_acts_close)) 200000 with
     | some ks => pure ks
     | none => return some (← report g (what ++ (if A.isConstOf ``SafeActs then
-        ": the action list is not made of SENDRAWMSG and RAWRESERVE actions"
-        else ": the action list is not made of the actions allowed")) ec [gB.mvarId!])
+        ": the action list is not shown to be made of SENDRAWMSG and RAWRESERVE actions"
+        else ": the action list is not shown to be made of the actions allowed")) ec [gB.mvarId!])
   mark "the action list"
   -- the data
   let mut gP := gA.mvarId!
@@ -1268,12 +1360,13 @@ def commitPath (g : MVarId) (args : Array Syntax) (what : String)
     gP := gC.mvarId!
   let sargs : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Parser.Tactic.simpErase,
     `Lean.Parser.Tactic.simpLemma] "," := ⟨args⟩
-  let mut left ← closeData gP args
+  let mut left : List MVarId := []
+  unless ← closeByHyps gP do left ← closeData gP args
   if gR?.isSome && !left.isEmpty then
     let hintTac ← `(tactic| check_data_close [$sargs,*])
     left ← left.filterM fun h => return (← tryTac h hintTac 200000) != some []
   unless left.isEmpty do
-    return some (← report g (what ++ ": the data left does not satisfy the invariant") ec left)
+    return some (← report g (what ++ ": the data left is not shown to satisfy it") ec left)
   -- the rules, by `check_rule_close`: what it leaves is reported, each rule by the name in its goal's tag
   let some gR := gR? | return none
   mark "the data"
@@ -1284,14 +1377,30 @@ def commitPath (g : MVarId) (args : Array Syntax) (what : String)
   let names ← unshown.mapM fun h => do return (← h.getTag).eraseMacroScopes.componentsRev.headD `rule |>.toString
   return some (← report g (what ++ s!": the rule {", ".intercalate names.eraseDups} is not shown") ec unshown)
 
-/-- The end of a path, `Keeps P r`: closed, or the report of what is left. -/
-def closeLeaf (g : MVarId) (args : Array Syntax) :
+/-! The three kinds of reports (`tools/contract-check` counts them): a path that a budget stopped, a
+path whose next step no rule takes, a path run to its end where the invariant is not shown. The first
+two say nothing about the invariant; the third one too is no proof that it fails (the closers may be
+too weak), but the place to look. -/
+
+/-- The report of a path a budget stopped begins with this. -/
+def stoppedByBudget : String := "stopped by a budget: "
+
+/-- The report of a path whose next step no rule takes begins with this. -/
+def stoppedNoRule : String := "stopped, no rule takes the next step "
+
+/-- The report of a path that ran to its end begins with this. -/
+def notShown : String := "the invariant is not shown at the end of this path: "
+
+/-- The end of a path, `Keeps P r`: closed, or the report of what is left. `stop`: the budget that
+stopped the path before its end, if one did. -/
+def closeLeaf (g : MVarId) (args : Array Syntax) (stop : Option String := none) :
     TacticM (Option MessageData) := g.withContext do
   let t ← instantiateMVars (← g.getType)
   if (t.find? fun x => x.isAppOfArity ``VmState.runWith 3 || x.isAppOfArity ``VmState.runCont 3).isSome then
-    return some (← report g "the run does not reach its end (an instruction without a specification, \
-      a recursion, a loop it cannot close, an unknown it cannot split on, a step longer than \
-      `check.stepHeartbeats`, the steps of `check.maxSteps` used up)" none [g])
+    -- a path a budget stopped: where, and its condition (its goal, a run in the middle, says no more)
+    if let some b := stop then return some (← report g (stoppedByBudget ++ b) none [])
+    return some (← report g (stoppedNoRule ++ "(an instruction without a specification, a recursion, \
+      a loop it cannot close, an unknown it cannot split on)") none [g])
   let some (_, r) ← keepsParts? t | return some (← report g "not the end of a run" none [g])
   let acts := t.isAppOfArity ``KeepsActs 3
   let (lemma, ec?) :=
@@ -1309,17 +1418,36 @@ def closeLeaf (g : MVarId) (args : Array Syntax) :
   let some h1 := gs[0]? | return none
   match ← tryTac h1 (← `(tactic| (intro hcm; exact absurd hcm Bool.false_ne_true))) with
   | some [] => pure ()
-  | _ => if let some m ← commitPath h1 args "a state committed by COMMIT" ec? then return some m
+  | _ => if let some m ← commitPath h1 args (notShown ++ "a state committed by COMMIT") ec? then return some m
   let some h2 := gs[1]? | return none
   match ← tryTac h2 (← `(tactic| (intro hex; exfalso; revert hex; decide))) 20000 with
   | some [] => return none
-  | _ => commitPath h2 args "a normal exit (the data and actions are committed)" ec?
+  | _ => commitPath h2 args (notShown ++ "a normal exit (the data and actions are committed)") ec?
+
+/-- A line for `tools/contract-check` added to the file that the environment variable
+`CONTRACT_CHECK_STATUS` names (nothing without it): the theorem, the time (ms of the monotonic clock)
+and `s`, separated by tabs. The last line says where a run stands that is stopped from outside, and
+the lines of the steps how long each took. -/
+def statusLine (s : String) : TacticM Unit := do
+  let some f ← IO.getEnv "CONTRACT_CHECK_STATUS" | return
+  let thm := (← Term.getDeclName?).getD .anonymous
+  try
+    let h ← IO.FS.Handle.mk f .append
+    h.putStrLn s!"{thm}\t{← IO.monoMsNow}\t{s}"
+  catch _ => pure ()
+
+/-- Whether the time `tools/contract-check` gives the runs is over: the environment variable
+`CONTRACT_CHECK_DEADLINE`, in ms of the monotonic clock (none without it). -/
+def deadlineOver : BaseIO Bool := do
+  let some d := (← IO.getEnv "CONTRACT_CHECK_DEADLINE").bind (·.toNat?) | return false
+  return d < (← IO.monoMsNow)
 
 /-- The end of a path (`closeLeaf`), with what its closers left unassigned (nothing, if they did
 their work) reported. -/
-def finishLeaf (g : MVarId) (args : Array Syntax) : TacticM (Option MessageData) := do
+def finishLeaf (g : MVarId) (args : Array Syntax) (stop : Option String := none) :
+    TacticM (Option MessageData) := do
   let t0 ← IO.monoMsNow
-  let r ← closeLeaf g args
+  let r ← closeLeaf g args stop
   progressLine s!"the end of a path at {← describePos (← g.getTag)}: \
     {if r.isSome then "not closed" else "closed"} in {(← IO.monoMsNow) - t0} ms"
   -- the report of a path not closed as the run goes: the verdict comes at the end of the run only
@@ -1336,7 +1464,7 @@ def finishLeaf (g : MVarId) (args : Array Syntax) : TacticM (Option MessageData)
 
 /-- The failure of `check_paths`/`check_finish` with the reports of the paths not proved. -/
 def throwReports (fails : Array MessageData) : TacticM Unit := do
-  let mut msg := m!"ran_preserves: {fails.size} path(s) where the invariant is not shown"
+  let mut msg := m!"ran_preserves: {fails.size} path(s) not proved"
   for m in fails do msg := msg ++ m!"\n" ++ m
   throwError msg
 
@@ -1387,9 +1515,11 @@ register_option check.cutFuel : Bool := {
 }
 
 register_option check.stepHeartbeats : Nat := {
-  defValue := 0
+  -- 5 times the longest step measured on the examples (202 000: a step of the jetton wallet)
+  defValue := 1000000
   descr := "the heartbeats (in thousands) one step of `check_paths` (TvmLean/Proofs/Check/Tactic.lean) \
-    may take; a step that takes more ends its path, which is reported where it stands (0: no bound)"
+    may take; a step that takes more ends its path, which is reported where it stands (0: no bound; \
+    `--step-heartbeats` of `tools/contract-check`)"
 }
 
 register_option check.maxSteps : Nat := {
@@ -1563,10 +1693,15 @@ structure CutMemo where
   visited : IO.Ref (Std.HashSet UInt64)
   thms : IO.Ref (Std.HashMap UInt64 (Array (Expr × Expr)))
   hits : IO.Ref Nat
+  /-- The statements of the cuts not proved (`cutKey`): another path that reaches one is reported at
+  once, not run again. -/
+  failed : IO.Ref (Std.HashMap UInt64 (Array Expr))
+  /-- The code positions where a step ran out of its budget, how often. -/
+  timeouts : IO.Ref (Std.HashMap UInt64 Nat)
 
 def CutMemo.new : IO CutMemo :=
   return { positions := ← IO.mkRef {}, visited := ← IO.mkRef {}, thms := ← IO.mkRef {},
-           hits := ← IO.mkRef 0 }
+           hits := ← IO.mkRef 0, failed := ← IO.mkRef {}, timeouts := ← IO.mkRef {} }
 
 /-- The code position of the run in the goal `g`: a hash of its current continuation and of `c0`
 (where it returns), if its state is written out. -/
@@ -1687,12 +1822,18 @@ def cutGoal (memo : CutMemo) (g : MVarId) (sub : List MVarId → TacticM (Array 
         memo.hits.modify (· + 1)
         progressLine s!"a cut at {← describePos tag}: the theorem of an earlier cut applies"
         return #[]
+  if ((← memo.failed.get).getD h #[]).contains key then
+    return #[m!"  path: meets an earlier path that is not proved (its report is among these)\n    \
+      last step at: {← describePos tag}"]
   let m ← mkFreshExprSyntheticOpaqueMVar ty tag
   let mctx0 ← getMCtx
   let fails ← sub [m.mvarId!]
-  unless fails.isEmpty do return fails
+  unless fails.isEmpty do
+    memo.failed.modify fun t => t.insert h ((t.getD h #[]).push key)
+    return fails
   let pos ← describePos tag
   progressLine s!"a cut at {pos}: every path proved, its proof term next"
+  statusLine s!"theorem\t{pos}"
   let t0 ← IO.monoMsNow
   let pf ← instantiateMVars m
   let t1 ← IO.monoMsNow
@@ -1737,6 +1878,11 @@ def debugTraceAlt (g : MVarId) (name : String) (tac : TSyntax `tactic) : TacticM
       pure "ends")
     (fun ex => do pure s!"fails: {(← ex.toMessageData.toString).take 300}")
   let trs := (← getTraceState).traces.toArray
+  -- what `simp` says of the theorems it used and tried (`diagnostics`)
+  let mut said := ""
+  for msg in (← Core.getMessageLog).toList do
+    let m ← msg.data.toString
+    if (m.splitOn "tried").length > 1 then said := m.take 6000
   -- the definitions unfolded most (`diagnostics`, for this run only) and the traces by class
   let unfolds := ((← getThe Meta.State).diag.unfoldCounter.toList.toArray.qsort
     (fun a b => a.2 > b.2)).extract 0 25
@@ -1747,7 +1893,7 @@ def debugTraceAlt (g : MVarId) (name : String) (tac : TSyntax `tactic) : TacticM
   modifyTraceState fun _ => tr0
   let mut out := s!"check: at {← describePos (← g.getTag)}, {name} traced \
     ({thb}000 heartbeats): {outcome}; unfolded most: {unfolds.toList}; traces by class: \
-    {byCls.toList}; {trs.size} traces, the last:"
+    {byCls.toList}; {said}; {trs.size} traces, the last:"
   let last := trs.extract (trs.size - min trs.size 30) trs.size
   for i in [0:last.size] do
     let t ← last[i]!.msg.toString
@@ -1800,6 +1946,7 @@ def explore (memo : CutMemo) (step : TSyntax `tactic) (args : Array Syntax) (cut
     let reuse := check.reuse.get (← getOptions)
     let joinVisited := check.joinVisited.get (← getOptions)
     let cutClean := check.cutClean.get (← getOptions)
+    let status := (← IO.getEnv "CONTRACT_CHECK_STATUS").isSome
     let t0 ← IO.monoMsNow
     for i in [0:100000000] do
       let some (g, n) := work.back? | break
@@ -1839,38 +1986,72 @@ def explore (memo : CutMemo) (step : TSyntax `tactic) (args : Array Syntax) (cut
             fails := fails ++ (← cutGoal memo g (explore memo step args cut budget alts posKey? d))
             continue
         | 0 => pure ()
-      -- out of steps (`check.maxSteps`): the path is reported where it stands
+      -- out of steps (`check.maxSteps`) or time: the path is reported where it stands
       let b ← budget.get
-      if b == 0 then
-        if let some m ← finishLeaf g args then fails := fails.push m
+      let stop ← if b == 0 then pure (some s!"the {check.maxSteps.get (← getOptions)} steps of the run used up")
+        else if ← deadlineOver then pure (some "the time of the check is over")
+        else match posKey? with
+          -- a third path at a code position whose step ran out of its budget twice is not run there
+          | some k => pure (if ((← memo.timeouts.get).getD k 0) ≥ 2 then
+              some "the step here ran out of its budget on two earlier paths; not tried again" else none)
+          | none => pure none
+      if stop.isSome then
+        if let some m ← finishLeaf g args stop then fails := fails.push m
         continue
       budget.set (b - 1)
+      let pos ← if status then describePos (← g.getTag) else pure ""
+      if status then statusLine s!"step\t{work.size + 1}\t{pos}"
+      let t1 ← IO.monoMsNow
+      let hb1 ← IO.getNumHeartbeats
       -- with `check.debug`, the progress line of each alternative of the step before it is tried:
       -- a step that does not end shows which
+      let mut late := false
       let r ← if check.debug.get (← getOptions) && progress then do
           let mut r := none
           for (name, tac) in alts do
             progressLine s!"  trying {name}"
             let t1 ← IO.monoMsNow
-            let r' ← tryTac g tac stepHb
+            let before ← saveState
+            let r' ← tryTacE g tac stepHb
+            if let .error true := r' then late := true
+            let r' := r'.toOption
             let dt := (← IO.monoMsNow) - t1
-            progressLine s!"  {name}: {if r'.isSome then "applies" else "fails"} in {dt} ms"
+            let size (g : MVarId) : MetaM Nat := do (← instantiateMVars (← g.getType)).numObjs
+            let sizes ← match r' with
+              | some gs => pure s!" ({← size g} -> {← gs.mapM fun g => size g} objects)"
+              | none => pure ""
+            progressLine s!"  {name}: {if r'.isSome then "applies" else "fails"} in {dt} ms{sizes}"
             -- an alternative that failed after 15 s or more (a later one may apply, as the
             -- loop rule anywhere): where it spent its time (`check.debugTrace`)
             if r'.isNone && dt ≥ 15000 then debugTraceAlt g name tac
+            -- the same for one that applied but took a second or more
+            if r'.isSome && dt ≥ 1000 && check.debugTrace.get (← getOptions) != 0 then
+              let after ← saveState
+              before.restore
+              debugTraceAlt g name tac
+              after.restore
             if let some gs := r' then
               r := some gs
               break
           pure r
-        else tryTac g step stepHb
+        else do
+          let r ← tryTacE g step stepHb
+          if let .error true := r then late := true
+          pure r.toOption
+      if status then
+        statusLine s!"done\t{(← IO.monoMsNow) - t1}\t{((← IO.getNumHeartbeats) - hb1) / 1000}\t\
+          {if r.isSome then "ok" else if late then "budget" else "end"}\t{pos}"
       match r with
       | some gs => work := work ++ (gs.reverse.map (·, n + 1)).toArray
       | none =>
+        if late then if let some k := posKey? then
+          memo.timeouts.modify fun t => t.insert k (t.getD k 0 + 1)
         if ← isRunGoal g then debugStep g alts stepHb
         if progress && (← isRunGoal g) then
           -- the goal of a path whose run stops before its end, in full
           progressLine s!"the run stops here:\n{← ppGoal g}"
-        if let some m ← finishLeaf g args then fails := fails.push m
+        let stop := if late then some s!"the step took more than {stepHb} thousand heartbeats" else none
+        if let some m ← finishLeaf g args stop then fails := fails.push m
     return fails
 
 /-- `check_paths [hints]`: every path of the run in the goal to its end and every end closed
@@ -1889,6 +2070,7 @@ syntax (name := checkPaths) "check_paths" " [" Lean.Parser.Tactic.simpArg,* "]" 
       ("check_havoc", ← `(tactic| check_havoc)),
       ("check_step_finish", ← `(tactic| check_step_finish)),
       ("check_split", ← `(tactic| (check_split <;> (try vm_prune_cheap) <;> (try check_dict_facts)))),
+      ("check_fast_step", ← `(tactic| check_fast_step [$args,*])),
       ("check_step", ← `(tactic| (vm_not_at_loop_head; check_mark_pos; check_step [$args,*]))),
       ("vm_fuel", ← `(tactic| (vm_not_at_loop_head; vm_fuel <;>
         try simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt]))),
@@ -1910,6 +2092,9 @@ syntax (name := checkPaths) "check_paths" " [" Lean.Parser.Tactic.simpArg,* "]" 
       progressLine s!"cuts: {(← memo.thms.get).fold (fun n _ v => n + v.size) 0} theorems made, \
         {← memo.hits.get} reused, {(← memo.positions.get).size} positions, \
         {(← memo.visited.get).size} visited"
+      let parts := (← partTimes.get).toArray.qsort fun a b => a.2.2 > b.2.2
+      progressLine s!"parts of the steps (times nest): {", ".intercalate (parts.toList.map fun (p, n, t) =>
+        s!"{p} {t / 1000000} ms / {n}")}"
     if fails.isEmpty then setGoals [] else throwReports fails
   | _ => throwUnsupportedSyntax
 

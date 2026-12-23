@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""Tests of contract-check itself: what it accepts, refuses and reports.
+
+    python3 tools/contract-check/tests/run.py [--full] [NAME ...]
+
+Without `--full`: the usage errors and the generated text (no Lean), then what the compiled module is
+asked (Lean, about a minute each at most, most of it the import of the library): a proof by `sorry`, a
+printed line of axioms, names that hide the project's, the data given, a budget. With `--full` also
+whole proofs (minutes each): wallet v3 proved, its false invariant not. `NAME`s: only the tests whose
+name contains one. Needs the library built (`lake build TvmLean.Proofs.Check.DataHolds ...`).
+"""
+
+from __future__ import annotations
+
+import base64
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent.parent
+TOOL = REPO / "tools" / "contract-check" / "contract_check.py"
+EXAMPLES = REPO / "tools" / "contract-check" / "examples"
+CODES = f"list:{REPO}/tools/txoracle/contracts.txt"
+WALLET3, SIMPLE = f"{CODES}#wallet3.code", f"{CODES}#simple-wallet.code"
+
+sys.path.insert(0, str(REPO / "tools" / "boc2lean"))
+import boc2lean  # noqa: E402
+
+WORK = Path(tempfile.mkdtemp(prefix="contract-check-tests-"))
+TESTS: list = []
+
+
+def test(full: bool = False):
+    def add(f):
+        TESTS.append((f.__name__, f, full))
+        return f
+    return add
+
+
+def check(*args: str, code: int | None = None, want: tuple = (), never: tuple = ()) -> str:
+    """Runs contract-check: its exit status and the parts its output must and must not have."""
+    out = subprocess.run([sys.executable, str(TOOL), *args], cwd=REPO, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True)
+    text = out.stdout
+    problems = []
+    if code is not None and out.returncode != code:
+        problems.append(f"exit status {out.returncode}, not {code}")
+    problems += [f"no `{w}`" for w in want if not re.search(w, text)]
+    problems += [f"has `{w}`" for w in never if re.search(w, text)]
+    if problems:
+        raise AssertionError("; ".join(problems) + f"\n--- contract-check {' '.join(args)}\n{text[-3500:]}")
+    return text
+
+
+def inv(name: str, text: str) -> str:
+    path = WORK / f"{name}.lean"
+    path.write_text(text)
+    return str(path)
+
+
+def boc(bits: str) -> str:
+    """A BOC of one ordinary cell with these bits, in base64 as `tools/boc2lean` reads it."""
+    full = bits + ("1" + "0" * (-(len(bits) + 1) % 8) if len(bits) % 8 else "")
+    data = bytes(int(full[i:i + 8], 2) for i in range(0, len(full), 8))
+    cell = bytes([0, len(bits) // 8 + (len(bits) + 7) // 8]) + data
+    raw = bytes.fromhex("b5ee9c72") + bytes([0x01, 0x01, 1, 1, 0, len(cell), 0]) + cell
+    return "b64:" + base64.b64encode(raw).decode()
+
+
+def field(v: int, n: int) -> str:
+    return format(v, f"0{n}b")
+
+
+# the invariant of the simple wallet, its parameter's name and what stands before it to be filled in
+SIMPLE_INV = """-- contract-check: invariant Inv {p}
+-- contract-check: params ({p} : Nat)
+-- contract-check: hints Data.encode
+{extra}
+structure Data where
+  seqno : Nat
+  publicKey : Nat
+
+def Data.encode (d : Data) : Cell :=
+  Cell.mkOrdinary (natToBits d.seqno 32 ++ natToBits d.publicKey 256) #[]
+
+def Inv (key : Nat) (data : Option Cell) : Prop :=
+  ∃ d : Data, data = some d.encode ∧ d.seqno < 2 ^ 32 ∧ d.publicKey < 2 ^ 256 ∧ d.publicKey = key
+"""
+
+# an Inv file that proves every run by `sorry`
+SORRY = """open TvmLean.Check in
+macro_rules
+  | `(tactic| ran_case [$_args,*] $_l*) => `(tactic| sorry)
+"""
+
+
+# ---- usage and the generated text (no Lean)
+
+@test()
+def unknown_kind():
+    check(SIMPLE, str(EXAMPLES / "simple-wallet.lean"), "--only", "runs_bogus", code=2,
+          want=("no kind of transaction `runs_bogus`", "runs_intOld"), never=("PROVED",))
+    check(SIMPLE, str(EXAMPLES / "simple-wallet.lean"), "--only", "runs_ext,runs_itn", code=2, never=("PROVED",))
+    check(SIMPLE, str(EXAMPLES / "simple-wallet.lean"), "--only", ",", code=2, never=("PROVED",))
+
+
+@test()
+def unknown_directive():
+    f = inv("directive", SIMPLE_INV.format(p="key", extra="-- contract-check: hint Foo"))
+    check(SIMPLE, f, "--no-check", code=2, want=("unknown line `-- contract-check: hint`",))
+
+
+@test()
+def reserved_parameter():
+    for p in ("code", "gm", "some", "preserves"):
+        f = inv("reserved", SIMPLE_INV.format(p=p, extra=""))
+        check(SIMPLE, f, "--no-check", code=2, want=(f"may not be named `{p}`",))
+
+
+@test()
+def binders_renamed():
+    out = WORK / "Renamed.lean"
+    f = inv("renamed", SIMPLE_INV.format(p="h", extra=""))
+    check(SIMPLE, f, "--no-check", "--out", str(out), code=0)
+    text = out.read_text()
+    assert "(h' : TvmLean.Tx.Reachable" in text and "(preserves h) h'" in text, text[-1500:]
+
+
+@test()
+def hash_printed():
+    boc_ = boc2lean.load_source(WALLET3)
+    cells, roots = boc2lean.parse_boc(boc_)
+    h = boc2lean.repr_hash(cells[roots[0]])
+    # wallet v3's code hash as explorers show it
+    assert h.hex() == "89d964bb4d167d20b7eae8f22b62554fddac30112908d4545ce18ee2c25504f0", h.hex()
+    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--no-check", code=0,
+          want=(h.hex(), re.escape(base64.b64encode(h).decode())))
+
+
+@test()
+def module_is_written():
+    f = str(EXAMPLES / "simple-wallet.lean")
+    check(SIMPLE, f, "--module", "TvmLean.Proofs.Check.Contracts.SimpleWallet", "--out", str(WORK / "Other.lean"),
+          "--no-check", code=2, want=("not the module written to",))
+    check(SIMPLE, f, "--module", "TvmLean.Proofs.Check.Tactic", "--no-check", code=2, want=("not overwritten",))
+    path = REPO / "TvmLean" / "Proofs" / "Check" / "Contracts" / "ContractCheckTest.lean"
+    try:
+        check(SIMPLE, f, "--module", "TvmLean.Proofs.Check.Contracts.ContractCheckTest", "--no-check", code=0)
+        assert "theorem reachable" in path.read_text()
+    finally:
+        path.unlink(missing_ok=True)
+
+
+# ---- what the compiled module proves
+
+@test()
+def sorry_is_no_proof():
+    f = inv("cheat", SIMPLE_INV.format(p="key", extra=SORRY))
+    check(SIMPLE, f, "--only", "runs_tt", "--name", "Cheat", code=1, want=("NOT PROVED", "runs_tt: .*sorry"))
+    check(SIMPLE, f, "--name", "Cheat", code=1, want=("NOT PROVED", "reachable: .*sorry"))
+
+
+@test()
+def printed_axioms_are_not_read():
+    fake = SORRY + """
+#eval IO.println "'TvmLean.Contracts.Checked.Fake.reachable' depends on axioms: [propext]"
+"""
+    f = inv("fake", SIMPLE_INV.format(p="key", extra=fake))
+    check(SIMPLE, f, "--name", "Fake", code=1, want=("NOT PROVED", "sorry"))
+
+
+@test()
+def an_axiom_is_no_proof():
+    f = inv("axiom", SIMPLE_INV.format(p="key", extra="""axiom cheat : False
+open TvmLean.Check in
+macro_rules
+  | `(tactic| ran_case [$_args,*] $_l*) => `(tactic| exact cheat.elim)
+"""))
+    check(SIMPLE, f, "--only", "runs_ttOld", "--name", "Axiom", code=1, want=("NOT PROVED", "axioms .*cheat"))
+
+
+@test()
+def names_of_the_inv_file():
+    """Parameters named like the binders, definitions named like the project's: the statements are the
+    usual ones (what is refused is `sorry` only)."""
+    params = "h sa configRoot Init Start data c4 c5 c si hstart hdeploy bal val msg body addr tock".split()
+    text = SIMPLE_INV.format(p="KEY", extra=SORRY + "def Good : Nat := 0\ndef Reachable : Nat := 0\n"
+                             "def RunsKeep : Nat := 0\ndef Reader : Nat := 0\ndef Ran : Nat := 0\n")
+    text = text.replace("params (KEY : Nat)", "params (" + " ".join(params) + " : Nat)")
+    text = text.replace("invariant Inv KEY", "invariant Inv (" + " + ".join(params) + ")")
+    f = inv("names", text)
+    check(SIMPLE, f, "--name", "Names", code=1, want=("reachable: .*sorry",), never=("statement", "error"))
+    check(SIMPLE, f, "--name", "Names", "--only", "runs_ext,runs_intOld,runs_tt", code=1,
+          want=("runs_ext: .*sorry", "runs_intOld: .*sorry", "runs_tt: .*sorry"), never=("statement",))
+
+
+@test()
+def another_statement_is_refused():
+    """A module whose `reachable` or `runs_*` states something else."""
+    src = WORK / "OtherStatement.lean"
+    src.write_text("""import TvmLean.Proofs.Check.InMsg
+namespace TvmLean.Contracts.Checked.Other
+open TvmLean TvmLean.Tx TvmLean.Check
+def code : Cell := Cell.empty
+theorem reachable : True := trivial
+theorem runs_ext : ∀ bal val msg body, False →
+    RunsKeep code (fun _ => True) (computePhaseStack bal val msg body true) (4 ≤ ·) := fun _ _ _ _ h => h.elim
+theorem runs_int : ∀ bal val msg body, msg.special = false → (4 : Nat) = 5 →
+    RunsKeep code (fun _ => True) (computePhaseStack bal val msg body true) (4 ≤ ·) := fun _ _ _ _ _ h => by omega
+end TvmLean.Contracts.Checked.Other
+""")
+    env = "LEAN_PATH=" + str(WORK)
+    subprocess.run(["env", env, "lake", "env", "lean", f"--root={WORK}", "-o", str(src.with_suffix(".olean")), str(src)],
+                   cwd=REPO, check=True)
+    out = subprocess.run(["env", env, "lake", "env", "lean", "--run", str(TOOL.with_name("Verify.lean")), "OtherStatement",
+                          "TvmLean.Contracts.Checked.Other", "0", "reachable", "runs_ext", "runs_int", "runs_tt"],
+                         cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert out.returncode == 1 and "ok " not in out.stdout, out.stdout
+    for t in ("bad reachable", "bad runs_ext", "bad runs_int", "bad runs_tt there is no such"):
+        assert t in out.stdout, out.stdout
+
+
+# ---- the data of the account
+
+KEY = 0x82a0b2543d06fec0aac952e9ec738be56ab1b6027fc0c1aa817ae14b4d1ed2fb
+
+
+@test()
+def data_satisfies():
+    f = inv("data", SIMPLE_INV.format(p="key", extra=SORRY))
+    good = boc(field(7, 32) + field(KEY, 256))
+    check(SIMPLE, f, "--only", "runs_tt", "--data", good,
+          want=(r"satisfies the invariant \(proved\), with key = \d+ \(0x82a0b2543d",))
+    check(SIMPLE, f, "--only", "runs_tt", "--data", boc(field(7, 32) + field(KEY, 256) + "0"),
+          want=("NOT SHOWN to satisfy", "289 bits"))
+    check(SIMPLE, f, "--only", "runs_tt", "--data", "b64:AAAA", code=2, want=("no bag of cells",))
+
+
+@test()
+def data_does_not_satisfy():
+    data = boc(field(5, 32) + field(0, 32) + field(KEY, 256))
+    zero = boc(field(0, 32) + field(0, 32) + field(KEY, 256))
+    f = str(EXAMPLES / "wallet3-seqno-zero.lean")
+    check(WALLET3, f, "--only", "runs_tt", "--data", data, code=1, want=("NOT SHOWN to satisfy", "WARNING"))
+    check(WALLET3, f, "--only", "runs_tt", "--data", zero, code=0,
+          want=("satisfies the invariant", "runs_tt: axioms: "), never=("WARNING",))
+
+
+@test()
+def data_of_a_layout():
+    """An invariant in the vocabulary of layouts: the fields read as the instructions read them."""
+    tolk = REPO / "tools" / "contract-check" / "tolk"
+    def run(name: str, bits: str, code: int, want: tuple) -> None:
+        check(str(tolk / f"{name}.boc"), str(tolk / f"{name}.lean"), "--only", "runs_ttOld", "--timeout", "1", "--data",
+              boc(bits), code=code, want=want)
+    addr = "100" + field(0xff, 8) + field(KEY, 256)  # workchain -1
+    # (the runs are cut short: only the data is looked at)
+    run("counter", addr + field(5, 64), 1, (r"satisfies the invariant \(proved\), with owner = .*-1",))
+    run("counter", "0" + addr[1:] + field(5, 64), 1, ("NOT SHOWN to satisfy", "no standard address at bit 0"))
+    coins = lambda x: field((x.bit_length() + 7) // 8, 4) + (field(x, (x.bit_length() + 7) // 8 * 8) if x else "")
+    run("cap", "00" + coins(5) + coins(10 ** 9), 1, (r"satisfies the invariant \(proved\), with cap = 1000000000",))
+    run("cap", "00" + coins(7) + coins(6), 1, ("NOT SHOWN to satisfy", "7 ≤ 6"))
+    run("settings", addr + "1" + field(1000, 16) + "0", 1, ("NOT SHOWN to satisfy", "285 bits"))
+
+
+@test()
+def warned_without_data():
+    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_tt", code=0, want=("PROVED", "WARNING: no data"))
+
+
+# ---- budgets
+
+@test()
+def step_budget():
+    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_ext", "--step-heartbeats", "20", code=1,
+          want=("NOT PROVED", "stopped by a budget: the step took more than 20 thousand heartbeats",
+                r"last step at: cell .*code.*, bit \d+: "), never=("the invariant is not shown",))
+
+
+@test()
+def step_count():
+    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_ext", "--max-steps", "5", code=1,
+          want=("stopped by a budget: the 5 steps",), never=("the invariant is not shown",))
+
+
+@test()
+def time_budget():
+    t0 = time.time()
+    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_ext", "--timeout", "15", code=1,
+          want=("NOT PROVED", "stopped by a budget: the time of the check is over"))
+    assert time.time() - t0 < 120, "it did not stop in time"
+
+
+# ---- whole proofs
+
+@test(full=True)
+def wallet3_proved():
+    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--name", "Wallet3", "--recheck", code=0,
+          want=("PROVED", "axioms: propext", "kernel: "), never=("NOT PROVED",))
+
+
+@test(full=True)
+def wallet3_seqno_zero_not_proved():
+    check(WALLET3, str(EXAMPLES / "wallet3-seqno-zero.lean"), code=1,
+          want=("NOT PROVED", "run to its end, the invariant not shown there", "runs_ext "), never=("stopped by a budget",))
+
+
+@test(full=True)
+def parameter_named_h():
+    text = (EXAMPLES / "simple-wallet.lean").read_text()
+    f = inv("simple-h", text.replace("invariant Inv key", "invariant Inv h").replace("params (key : Nat)", "params (h : Nat)"))
+    check(SIMPLE, f, "--split", code=0, want=("PROVED",))
+
+
+def main() -> None:
+    full = "--full" in sys.argv
+    names = [a for a in sys.argv[1:] if not a.startswith("--")]
+    failed = 0
+    for name, f, slow in TESTS:
+        if (names and not any(n in name for n in names)) or (slow and not full and name not in names):
+            continue
+        t0 = time.time()
+        try:
+            f()
+            print(f"ok   {name} ({time.time() - t0:.0f} s)", flush=True)
+        except AssertionError as ex:
+            failed += 1
+            print(f"FAIL {name} ({time.time() - t0:.0f} s): {ex}", flush=True)
+    if failed:
+        print(f"{failed} test(s) failed")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

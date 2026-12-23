@@ -1,5 +1,5 @@
 import TvmLean.Proofs.Check.Tactic
-import TvmLean.Proofs.Exec.Framed
+import TvmLean.Proofs.Exec.JoinFuel
 
 /-!
 # Checking an invariant over all transactions: what no end of a path depends on
@@ -56,7 +56,7 @@ def c7ToForget? (t : Expr) : MetaM (Option Expr) := do
 
 /-- `check_forget_c7`: the register `c7` of the run in the goal, a term of the run (`RAND` wrote
 its seed back), made a variable (`generalize`; its parameters only, when it is `#[.tuple params]`),
-the hypotheses about what it was cleared (`vm_clear_unused`). Sound: the goal for every `c7` there
+the hypotheses about what it was cleared (`vm_forget_unused`). Sound: the goal for every `c7` there
 implies the goal. Fails if `c7` is a variable already (or its parameters are). -/
 elab "check_forget_c7" : tactic => withMainContext do
   let g ← getMainGoal
@@ -66,6 +66,6 @@ elab "check_forget_c7" : tactic => withMainContext do
   let some e ← c7ToForget? t | throwError "check_forget_c7: nothing to forget"
   let (_, g') ← g.generalize #[{ expr := e, xName? := `params }]
   replaceMainGoal [g']
-  evalTactic (← `(tactic| vm_clear_unused))
+  evalTactic (← `(tactic| vm_forget_unused))
 
 end TvmLean.Check

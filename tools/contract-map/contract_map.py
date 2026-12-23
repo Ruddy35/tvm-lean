@@ -84,7 +84,7 @@ ANY_DATA = "fun data => ∃ c : Cell, data = some c ∧ c.special = false"
 
 def generate(args, json_path: Path) -> tuple[str, str]:
     ns = f"TvmLean.Contracts.Mapped.{args.name}"
-    lit, source = cc.code_literal(args.code, ns)
+    lit, source, _ = cc.cell_literal(args.code, "code", "code")
     imports, body, d = [], "", {}
     if args.data:
         imports, body, d = cc.parse_inv(Path(args.data).read_text())

@@ -65,10 +65,29 @@ the code runs symbolically from every state the compute phase may start it from 
 message, an internal message, tick-tock; global version from 4 and below; any gas, `c7`,
 libraries, loaded cells), every path to its end (`ran_case`, TvmLean/Proofs/Check/Tactic.lean).
 It checks the module (`lake env lean`, under `--wrap`, e.g. a memory cap) and prints `PROVED` with
-the axioms of the theorem, or `NOT PROVED` with every path where the invariant is not shown: the
-kind of transaction, the code position (cell, bit, instruction), the exit code, the path condition
-and the goal left. `--only runs_ext,...` checks some kinds of transaction only, `--cut N` sets
-how often a path is cut into auxiliary theorems.
+the axioms of the theorem and the code's hash (hex and base64, to compare with the network), or `NOT
+PROVED` with every path not proved: the kind of transaction, the code position (cell, bit,
+instruction), the exit code, the path condition and the goal left. The paths a budget stopped
+(`--step-heartbeats`, `--max-steps`, `--timeout`), those where no rule takes the next step, and those
+that end with the invariant not shown are counted apart: only the last say anything of the
+invariant. Every step and every check has a bound, and a line every 5 minutes says where the runs
+stand. `--only runs_ext,...` checks some kinds of transaction only, `--cut N` sets how often a path is
+cut into auxiliary theorems.
+
+A step is taken by the specification of its instruction and one theorem for its exceptions and gas
+(TvmLean/Proofs/Check/FastStep.lean); where that does not apply, or everywhere with `--no-fast`, by
+`simp` over the goal, several times slower.
+
+`--data BOC` gives the account's data: that it satisfies the invariant is proved first and the values
+of the parameters are printed. Without it the tool warns: of an account whose data does not satisfy
+the invariant the theorem says nothing. What was proved is read from the compiled module by
+`tools/contract-check/Verify.lean` (the statements, the axioms, with `--only` too), not from printed
+messages; `--recheck` sends the module to the kernel again. `python3
+tools/contract-check/tests/run.py [--full]` tests the tool itself.
+
+`tools/contract-check/tolk/` has contracts of Tolk 1.4 (sources, BOCs by the reference compiler,
+`compile.sh`, invariants): the code current contracts are made of.
+
 Paths that meet share the theorem of the rest of their run: a cut states the run with what the rest
 does not need written out as variables (the gas, the loaded cells, the steps run, the libraries
 loaded, the actions written once shown safe, the fuel outside a loop's induction), paths are also

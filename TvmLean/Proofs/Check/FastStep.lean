@@ -1,0 +1,875 @@
+import TvmLean.Proofs.Check.Framed
+import TvmLean.Proofs.Exec.FineStep
+import TvmLean.Proofs.Exec.Spec.InMsgAny
+import TvmLean.Proofs.Exec.Spec.ParamAny
+import TvmLean.Proofs.Exec.Spec.TypeErrors
+
+/-!
+# A step by the specification of its instruction, without `simp` over the goal
+
+`check_step` (TvmLean/Proofs/Check/Tactic.lean) unfolds a step of the model in the goal: the state
+is copied into every branch of the gas checks and of the exceptions, and `simp` goes through all of
+it; on a contract of Tolk one or two seconds for any instruction, whatever it does. `check_fast_step`
+does the same step by one theorem (`Framed.runWith_fine`, TvmLean/Proofs/Exec/FineStep.lean) that
+settles the gas, the exceptions and the libraries once for all, and takes the outcome of the
+instruction from its specification (`vm_spec`, `Exec.applySpec`):
+
+* a branch whose condition is simplified to `True` or `False`, or that the hypotheses decide
+  (`decideByHyps`, `omegaLinked?`), is taken; else a goal for each side, with the condition as a
+  hypothesis (one about the gas is dropped: the gas after the step is any);
+* a branch that ends with an exception is closed at once (`Fine.error`, `Fine.throwToHandler`);
+* a success leaves the run from the state after the instruction, written out: only what the
+  instruction made is simplified (new stack entries, a new register or continuation), by the lemmas of
+  `check_step`, so that the terms have the same forms, with the entries it only moved as variables.
+
+After a `COMMIT` the state it committed is shown good once (`commitPath`), and is a hypothesis from then
+on: every way the run may end without another commit is closed by it.
+
+It fails, and `check_step` takes the step, where the theorem or a specification does not apply: at
+`COMMIT` itself, under a handler (`TRY`), for a continuation with saved registers, an instruction whose
+outcome is no `if` of written-out states.
+-/
+
+namespace TvmLean.Check
+
+open Lean Meta Elab Tactic
+
+theorem good_of_none {P : Option Cell → Prop} {A : Cell → Cell → Prop} {cs : CommittedState} (h : cs.committed = false) :
+    cs.committed = true → P (some cs.c4) ∧ A cs.c4 cs.c5 := fun h' => absurd (h.symm.trans h') Bool.false_ne_true
+
+theorem good_of_commit {P : Option Cell → Prop} {A : Cell → Cell → Prop} {cs : CommittedState}
+    (h : P (some cs.c4) ∧ A cs.c4 cs.c5) : cs.committed = true → P (some cs.c4) ∧ A cs.c4 cs.c5 := fun _ => h
+
+/-- A result that commits nothing more than `cs` keeps `P` if `cs` does. -/
+theorem keeps_of_cstate {P : Option Cell → Prop} {cs : CommittedState}
+    (h : cs.committed = true → P (some cs.c4) ∧ SafeActs cs.c5) (r : StepResult) (hr : r.state.cstate = cs) :
+    Keeps P r := by
+  intro h'
+  rw [hr] at h' ⊢
+  exact h h'
+
+theorem keepsActs_of_cstate {P : Option Cell → Prop} {A : Cell → Cell → Prop} {cs : CommittedState}
+    (h : cs.committed = true → P (some cs.c4) ∧ A cs.c4 cs.c5) (r : StepResult) (hr : r.state.cstate = cs) :
+    KeepsActs P A r := by
+  intro h'
+  rw [hr] at h' ⊢
+  exact h h'
+
+/-- The simplifier of the steps: the lemmas and procedures of `check_step_simp` with the hints. -/
+structure StepSimp where
+  ctx : Simp.Context
+  procs : Simp.SimprocsArray
+  /-- The auxiliary lemmas its theorems name (`_simp_1`, ...), made with it in the environment of a
+  theorem: another theorem, or a state restored, lacks them, and `simp` would then do without them. -/
+  needs : Array Name
+
+/-- The simplifiers made, by the hints: made once, not at each step (0.1 s: some 400 lemmas). -/
+initialize stepSimps : IO.Ref (Std.HashMap String StepSimp) ← IO.mkRef {}
+
+/-- What is known of a place of the code: the instruction there and the code after it, the proofs of
+the hypotheses of `runWith_fine` about them, the global version it needs. -/
+structure CodeFacts where
+  instr : Expr
+  rest : Expr
+  bitsNe : Expr
+  /-- `cp0RequiredVersion code.opcode24 = version`. -/
+  verEq : Expr
+  version : Nat
+  dec : Expr
+  /-- The place, for the reports (`posTag`). -/
+  tag : Name
+
+/-- The facts of the places of the code, by the code (a closed slice). -/
+initialize codeFactsCache : IO.Ref (Std.HashMap Expr CodeFacts) ← IO.mkRef {}
+
+/-- `Exec.framedFacts` without the comparison of the version, kept in `codeFactsCache`. -/
+def codeFacts (code : Expr) : MetaM CodeFacts := do
+  let env ← getEnv
+  if let some f := (← codeFactsCache.get)[code]? then
+    -- the lemmas it names are those of an environment: another theorem, or a state restored, may lack them
+    if (f.bitsNe.getUsedConstants ++ f.verEq.getUsedConstants ++ f.dec.getUsedConstants).all env.contains then
+      return f
+  let some (cellE, _, _) ← Exec.sliceParts? code | throwError "check_fast_step: the code is not a slice"
+  let sv ← Exec.evalSlice code
+  if sv.bitsRemaining == 0 then throwError "check_fast_step: no instruction"
+  let (decE, some (iE, nE, restE)) ← timed "decodeExprs" (Exec.decodeExprs cellE sv) | throwError "check_fast_step: no instruction"
+  let b := sv.bitsRemaining
+  let opcode := mkNatLit sv.opcode24
+  let decodeE ← mkAppM ``decodeCp0WithBits #[code]
+  let bitsE ← mkAppM ``Slice.bitsRemaining #[code]
+  let opE ← mkAppM ``Slice.opcode24 #[code]
+  let all ← timed "code by the kernel" (do
+    Exec.kernelEq (← mkAppM ``Prod.mk #[bitsE, ← mkAppM ``Prod.mk #[opE, decodeE]])
+      (← mkAppM ``Prod.mk #[mkNatLit b, ← mkAppM ``Prod.mk #[opcode, decE]]))
+  let parts ← mkAppOptM ``Framed.code_facts #[code, mkNatLit b, opcode, decE, all]
+  let hbits ← mkAppM ``And.left #[parts]
+  let hop ← mkAppM ``And.left #[← mkAppM ``And.right #[parts]]
+  let hdec ← mkAppM ``And.right #[← mkAppM ``And.right #[parts]]
+  let tyN := mkConst ``Nat
+  let dec ← mkAppOptM ``Exists.intro #[tyN,
+    some (← withLocalDeclD `n tyN fun n => do
+      mkLambdaFVars #[n] (← mkEq decodeE
+        (← mkAppOptM ``Except.ok #[mkConst ``Excno, none,
+          ← mkAppM ``Prod.mk #[iE, ← mkAppM ``Prod.mk #[n, restE]]]))),
+    nE, hdec]
+  let bitsNe ← mkAppM ``Framed.ne_zero_of_eq_ne #[hbits, ← Exec.decideProof (← mkAppM ``Ne #[mkNatLit b, mkNatLit 0])]
+  let version := cp0RequiredVersion sv.opcode24
+  let ranges ← mkAppM ``Array.toList #[mkConst ``cp0VersionedOpcodes]
+  let hv ← mkExpectedTypeHint (← mkEqRefl (mkNatLit version))
+    (← mkEq (mkApp2 (mkConst ``Framed.versionIn) ranges opcode) (mkNatLit version))
+  let verEq ← mkAppOptM ``Framed.version_of_opcode #[code, opcode, mkNatLit version, hop, hv]
+  let tag ← match ← cellPath? cellE with
+    | some (root, path) => pure (posTag (toString root) path sv.bitPos sv.refPos)
+    | none => pure (posTag ("_" ++ (instrAt sv).replace "|" "/") [] sv.bitPos sv.refPos)
+  let f : CodeFacts := { instr := iE, rest := restE, bitsNe, verEq, version, dec, tag }
+  codeFactsCache.modify (·.insert code f)
+  return f
+
+/-- What is known of the end of a cell of the code: the references left, the proofs that no bit and none or
+some reference is left; for the implicit `JMPREF` the cell it goes on in, that it is there and ordinary. -/
+structure EndFacts where
+  bits : Expr
+  refs : Expr
+  next : Option (Expr × Expr × Expr)
+  tag : Name
+
+/-- The facts of the ends of cells, by the code (a closed slice). -/
+initialize endFactsCache : IO.Ref (Std.HashMap Expr EndFacts) ← IO.mkRef {}
+
+/-- The facts of the end of a cell of the code, kept in `endFactsCache`. -/
+def endFacts (code : Expr) : MetaM EndFacts := do
+  let env ← getEnv
+  if let some f := (← endFactsCache.get)[code]? then
+    let more := match f.next with
+      | some (_, a, b) => a.getUsedConstants ++ b.getUsedConstants
+      | none => #[]
+    if (f.bits.getUsedConstants ++ f.refs.getUsedConstants ++ more).all env.contains then return f
+  let some (cellE, _, _) ← Exec.sliceParts? code | throwError "check_fast_step: the code is not a slice"
+  let sv ← Exec.evalSlice code
+  unless sv.bitsRemaining == 0 do throwError "check_fast_step: not the end of a cell"
+  let bits ← Exec.kernelEq (← mkAppM ``Slice.bitsRemaining #[code]) (mkNatLit 0)
+  let hrefs ← Exec.kernelEq (← mkAppM ``Slice.refsRemaining #[code]) (mkNatLit sv.refsRemaining)
+  let tag ← match ← cellPath? cellE with
+    | some (root, path) => pure (posTag (toString root) path sv.bitPos sv.refPos)
+    | none => pure (posTag ("_" ++ instrAt sv) [] sv.bitPos sv.refPos)
+  let f ← if sv.refsRemaining == 0 then pure { bits, refs := hrefs, next := none, tag } else do
+    let refs ← mkAppM ``Framed.ne_zero_of_eq_ne
+      #[hrefs, ← Exec.decideProof (← mkAppM ``Ne #[mkNatLit sv.refsRemaining, mkNatLit 0])]
+    if sv.cell.refs[sv.refPos]!.special then throwError "check_fast_step: a library of the code"
+    let c ← mkAppOptM ``getElem! #[none, none, none, none, none, none, ← mkAppM ``Cell.refs #[cellE], mkNatLit sv.refPos]
+    let size ← Exec.kernelEq (← mkAppM ``Array.size #[← mkAppM ``Cell.refs #[cellE]]) (mkNatLit sv.cell.refs.size)
+    let pos ← Exec.decideProof (← mkAppM ``LT.lt #[mkNatLit sv.refPos, mkNatLit sv.cell.refs.size])
+    let hpos ← mkAppM ``Nat.lt_of_lt_of_eq #[pos, ← mkEqSymm size]
+    let special ← Exec.kernelEq (← mkAppM ``Cell.special #[c]) (mkConst ``Bool.false)
+    pure { bits, refs, next := some (c, hpos, special), tag }
+  endFactsCache.modify (·.insert code f)
+  return f
+
+/-- The discharger of the steps' lemmas (`check_disch`) as a function of `simp`. -/
+def stepDischarge : Simp.Discharge := fun p => dischargeProp? p
+
+/-- The two ends of a message, for `check.debug`. -/
+def ends (m : MessageData) : MetaM String := do
+  let s ← m.toString
+  return if s.length ≤ 500 then s else s.take 250 ++ " ... " ++ s.takeRight 250
+
+/-- `e` simplified by the lemmas of the steps. -/
+def StepSimp.run (S : StepSimp) (e : Expr) : MetaM Simp.Result := do
+  return (← simp e S.ctx S.procs (discharge? := some stepDischarge)).1
+
+/-- `e` simplified with the stack entries `inert` in it as variables: what the instruction only moves. -/
+def StepSimp.runAbstract (S : StepSimp) (inert : Array Expr) (e : Expr) : MetaM Simp.Result := do
+  let inert := inert.filter fun x => !x.isFVar && (e.find? (· == x)).isSome
+  if inert.isEmpty then return ← S.run e
+  let tys ← inert.mapM inferType
+  let decls := tys.mapIdx fun i ty => (Name.mkSimple s!"y{i}", fun (_ : Array Expr) => pure ty)
+  withLocalDeclsD decls fun ys => do
+    let e' := e.replace fun x => (inert.idxOf? x).map (ys[·]!)
+    let r ← S.run e'
+    let back (x : Expr) : Expr := (x.replaceFVars ys inert).headBeta
+    return { expr := back (← instantiateMVars r.expr), proof? := ← r.proof?.mapM fun p => return back (← instantiateMVars p) }
+
+/-- The field `f` of the state term `s`, projections of written-out states reduced and functions
+on states unfolded. -/
+def stateField (f : Name) (s : Expr) : MetaM Expr := do
+  let isProj (e : Expr) : Bool := e.isApp && e.getAppNumArgs == 1 && e.getAppFn.isConst &&
+    e.getAppFn.constName!.getPrefix == ``VmState
+  let mut e ← projTerm (mkApp (mkConst (``VmState ++ f)) s)
+  for _ in [0:32] do
+    unless isProj e do return e
+    let s' := e.appArg!
+    if s'.isFVar then return e
+    let some u ← withTransparency .default (unfoldDefinition? s') | throwError "check_fast_step: the state {s'}"
+    e ← projTerm (mkApp e.appFn! (← whnfCore u.headBeta))
+  throwError "check_fast_step: the state is not written out"
+
+/-- A proof by `rfl` of `a = b`, checked. -/
+def rflProof (a b : Expr) : MetaM Expr := do
+  unless ← withTransparency .default (isDefEq a b) do throwError "check_fast_step: {a} is not {b}"
+  mkExpectedTypeHint (← mkEqRefl b) (← mkEq a b)
+
+/-- A proof of `mll = none → s.librariesMissed = #[]`: none is noted, or what the loads of the step
+(`Framed.Fine.loads`) say of it. -/
+def missedProof (mll s : Expr) : MetaM Expr := do
+  let e ← mkAppM ``VmState.librariesMissed #[s]
+  let noLibs ← whnfR (← mkAppOptM ``Array.empty #[mkConst ``BitString])
+  let m ← stateField `librariesMissed s
+  let hn ← mkEq mll (← mkAppOptM ``Option.none #[mkConst ``Nat])
+  let ty ← mkArrow hn (← mkEq e noLibs)
+  if m.isFVar then
+    for d in ← getLCtx do
+      if d.type.isArrow && d.type.containsFVar m.fvarId! then
+        if ← isDefEq d.type ty then return ← mkExpectedTypeHint d.toExpr ty
+    throwError "check_fast_step: the libraries noted"
+  let pf ← rflProof e noLibs
+  return .lam `h hn pf .default
+
+/-- What a fast step works with. -/
+structure StepCtx where
+  simp : StepSimp
+  /-- The state committed before the step: nothing, or that of a `COMMIT`. -/
+  cs : Expr
+  /-- The goal's predicate of results (`Keeps P`), and `∀ r, r.state.cstate = cs → pred r`. -/
+  pred : Expr
+  predDead : Expr
+  /-- The state before the step (a `VmState.mk` application). -/
+  state : Expr
+  /-- The terms of the state before that the step may move, not read. -/
+  inert : Array Expr
+  fields : Array Name
+  tag : Name
+
+/-- The constant `n` applied to all its arguments: every one is known and of the type it must have, and
+unifying the types again would unfold the run to compare two states. -/
+def applied (n : Name) (args : Array Expr) : MetaM Expr := return mkAppN (mkConst n) args
+
+/-- `pf : b` as a proof of `a`, by `h : a = b`. -/
+def mprOf (a b h pf : Expr) : Expr := mkApp4 (mkConst ``Eq.mpr [levelZero]) a b h pf
+
+/-- The goal of the run from the state a step leaves, `s gas` as a term and `s' gas` as the theorem has it,
+with any gas, loads and count of signatures: `hok` of `Fine.ok`. -/
+def okLeafAt (C : StepCtx) (fuel : Expr) (s s' : Expr → MetaM Expr) (out : IO.Ref (Array MVarId)) : MetaM Expr := do
+  let natTy := mkConst ``Nat
+  let gTy := mkConst ``GasLimits
+  let lcTy ← inferType (← mkAppM ``VmState.loadedCells #[C.state])
+  let llTy ← inferType (← mkAppM ``VmState.loadedLibraries #[C.state])
+  withLocalDeclsD #[(`gas, fun _ => pure gTy), (`loaded, fun _ => pure lcTy), (`loadedLibraries, fun _ => pure llTy),
+      (`chksgn, fun _ => pure natTy), (`fuel, fun _ => pure natTy)] fun xs => do
+    let s0 := s
+    let s ← s0 xs[0]!
+    let hTy ← mkAppM ``LT.lt #[xs[4]!, fuel]
+    withLocalDeclD `hfuel hTy fun h => do
+      let S := C.state
+      let mut args := S.getAppArgs
+      -- the fields the step changed, with their simplified forms
+      -- (`put args e`: the fields with `e` in the place of the changed one)
+      let mut changed : Array ((Array Expr → Expr → Array Expr) × Expr × Expr × Option Expr) := #[]
+      for i in [0:C.fields.size] do
+        let f := C.fields[i]!
+        let setTo (e : Expr) (args : Array Expr) := args.set! i e
+        if f == `gas then args := setTo xs[0]! args
+        else if f == `loadedCells then args := setTo xs[1]! args
+        else if f == `loadedLibraries then args := setTo xs[2]! args
+        else if f == `chksgnCounter then args := setTo xs[3]! args
+        else if f == `librariesRefused || f == `librariesMissed then pure ()
+        else
+          let e ← instantiateMVars (← stateField f s)
+          if e == args[i]! then continue
+          -- the registers one by one: an instruction changes one of them
+          let parts : Array (Expr × Option Expr × (Array Expr → Expr → Array Expr)) ←
+            if f == `regs && e.isAppOfArity ``Regs.mk 7 && (S.getArg! i).isAppOfArity ``Regs.mk 7 then
+              (Array.range 7).mapM fun j => do
+                return (← projTerm (e.getArg! j), some ((S.getArg! i).getArg! j), fun (args : Array Expr) (r : Expr) =>
+                  args.set! i (mkAppN args[i]!.getAppFn (args[i]!.getAppArgs.set! j r)))
+            else pure #[(e, none, fun (args : Array Expr) (r : Expr) => args.set! i r)]
+          args := setTo e args
+          for (p, _, put) in parts do args := put args p
+          for (p, old?, put) in parts do
+            if old? == some p || p.isFVar || p.isConst || p.isRawNatLit then continue
+            let r ← timed "simp of a new part" (C.simp.runAbstract C.inert p)
+            if r.expr != p then changed := changed.push (put, p, r.expr, ← r.proof?.mapM pure)
+      let runOf (args : Array Expr) : Expr :=
+        (mkApp C.pred (mkApp3 (mkConst ``VmState.runWith) (mkConst ``execInstr) xs[4]! (mkAppN S.getAppFn args))).headBeta
+      -- from the last form back to the state as the theorem has it
+      let mut steps : Array (Expr × Expr × Expr × Option Expr) := #[]
+      let mut cur := args
+      for (put, p, p', pf?) in changed do
+        let next := put cur p'
+        let motive ← withLocalDeclD `x (← inferType p) fun x => mkLambdaFVars #[x] (runOf (put cur x))
+        steps := steps.push (runOf cur, runOf next, motive, pf?)
+        cur := next
+      let goal ← mkFreshExprSyntheticOpaqueMVar (runOf cur) C.tag
+      out.modify (·.push goal.mvarId!)
+      let mut pf := goal
+      for (a, b, motive, pf?) in steps.reverse do
+        match pf? with
+        | none => pf ← mkExpectedTypeHint pf a
+        | some h => pf := mprOf a b (← mkCongrArg motive h) pf
+      let want := (mkApp C.pred (mkApp3 (mkConst ``VmState.runWith) (mkConst ``execInstr) xs[4]!
+        (← mkAppM ``Framed.onward #[← s' xs[0]!, xs[0]!, xs[1]!, xs[2]!, xs[3]!]))).headBeta
+      pf ← mkExpectedTypeHint pf want
+      mkLambdaFVars (xs.push h) pf
+
+/-- `okLeafAt` for a state `s` that does not depend on the gas. -/
+def okLeaf (C : StepCtx) (fuel s : Expr) (out : IO.Ref (Array MVarId)) : MetaM Expr :=
+  okLeafAt C fuel (fun _ => pure s) (fun _ => pure s) out
+
+/-- Whether the condition `c` is about the gas. -/
+def aboutGas (c : Expr) : Bool :=
+  (c.find? fun x => x.isAppOf ``GasLimits.gasRemaining || x.isAppOf ``cellLoadGas || x.isAppOf ``int64Wrap ||
+    x.isAppOf ``VmState.gasExhaustedNow || x.isAppOf ``GasLimits.remaining).isSome
+
+/-- `c` or `¬c` from the hypotheses: as they stand, else by linear arithmetic with the bounds of the
+numbers read from bits. -/
+def decideCond (c : Expr) : MetaM (Option (Bool × Expr)) := do
+  if let some r ← decideByHyps c then return some r
+  unless isArith c do return none
+  let facts := (← Exec.readBitsBounds c).map (·.1)
+  if let some h ← omegaLinked? (mkNot c) facts then return some (false, h)
+  if let some h ← omegaLinked? c facts then return some (true, h)
+  return none
+
+/-- A proof of `Fine pred fuel R mll x` for the outcome `x`; the goals of the runs that go on in `out`. -/
+def fineProof (C : StepCtx) (fuel R mll : Expr) (out : IO.Ref (Array MVarId)) :
+    (depth : Nat) → Expr → MetaM Expr
+  | 0, _ => throwError "check_fast_step: an outcome too deep"
+  | depth + 1, x => do
+    let x := (← instantiateMVars x).consumeMData.headBeta
+    let fineOf (y : Expr) : MetaM Expr := applied ``Framed.Fine #[C.pred, C.cs, fuel, R, mll, y]
+    if x.isLet then return ← fineProof C fuel R mll out depth (x.letBody!.instantiate1 x.letValue!)
+    -- a load of a cell: with any gas and loaded cells after it
+    if let some l := x.find? fun e => e.isAppOfArity ``VmState.registerCellLoad 2 && !e.hasLooseBVars then
+      let f := Expr.lam `s (mkConst ``VmState) (← kabstract x l) .default
+      let s := l.getArg! 0
+      let lcTy ← inferType (← mkAppM ``VmState.loadedCells #[s])
+      let h ← withLocalDeclD `gas (mkConst ``GasLimits) fun g => withLocalDeclD `loaded lcTy fun lc => do
+        let mut fs := #[]
+        for n in C.fields do
+          fs := fs.push (← if n == `gas then pure g else if n == `loadedCells then pure lc else stateField n s)
+        let s' := mkAppN C.state.getAppFn fs
+        mkLambdaFVars #[g, lc] (← fineProof C fuel R mll out depth (mkApp f s').headBeta)
+      return ← applied ``Framed.Fine.load #[C.pred, C.cs, fuel, R, mll, s, l.getArg! 1, f, h]
+    -- a signature check counted: with any gas and counters
+    if let some l := x.find? fun e => e.isAppOfArity ``VmState.registerChkSgnCall 1 && !e.hasLooseBVars then
+      let f := Expr.lam `s (mkConst ``VmState) (← kabstract x l) .default
+      let s := l.appArg!
+      let h ← withLocalDeclsD #[(`gas, fun _ => pure (mkConst ``GasLimits)), (`chksgn, fun _ => pure (mkConst ``Nat)),
+          (`freeGas, fun _ => pure (mkConst ``Int))] fun xs => do
+        let mut fs := #[]
+        for n in C.fields do
+          fs := fs.push (← match n with
+            | `gas => pure xs[0]!
+            | `chksgnCounter => pure xs[1]!
+            | `freeGasConsumed => pure xs[2]!
+            | _ => stateField n s)
+        mkLambdaFVars xs (← fineProof C fuel R mll out depth (mkApp f (mkAppN C.state.getAppFn fs)).headBeta)
+      return ← applied ``Framed.Fine.chkSgn #[C.pred, C.cs, fuel, R, mll, s, f, h]
+    -- the loads of cells of the code
+    if let some l := x.find? fun e => e.isAppOfArity ``Havoc.loads 2 && !e.hasLooseBVars then
+      let s := l.getArg! 1
+      let resTy ← inferType l
+      let f := Expr.lam `r resTy (← kabstract x l) .default
+      let hs ← rflProof (← mkAppM ``VmState.maxLibraryLoads #[s]) mll
+      let hm ← rflProof (← mkAppM ``VmState.librariesMissed #[s]) (← stateField `librariesMissed s)
+      let lcTy ← inferType (← mkAppM ``VmState.loadedCells #[s])
+      let llTy ← inferType (← mkAppM ``VmState.loadedLibraries #[s])
+      let lmTy ← inferType (← mkAppM ``VmState.librariesMissed #[s])
+      let branch (res : Expr) : MetaM Expr :=
+        withLocalDeclsD #[(`gas, fun _ => pure (mkConst ``GasLimits)), (`loaded, fun _ => pure lcTy),
+          (`loadedLibraries, fun _ => pure llTy), (`missed, fun _ => pure lmTy)] fun xs => do
+        let noLibs ← whnfR (← mkAppOptM ``Array.empty #[mkConst ``BitString])
+        let hTy ← mkArrow (← mkEq mll (← mkAppOptM ``Option.none #[mkConst ``Nat])) (← mkEq xs[3]! noLibs)
+        withLocalDeclD `hmissed hTy fun h => do
+          let mut fs := #[]
+          for n in C.fields do
+            fs := fs.push (← match n with
+              | `gas => pure xs[0]!
+              | `loadedCells => pure xs[1]!
+              | `loadedLibraries => pure xs[2]!
+              | `librariesMissed => pure xs[3]!
+              | _ => stateField n s)
+          let s' := mkAppN C.state.getAppFn fs
+          let y := (mkApp f (← mkAppM ``Prod.mk #[res, s'])).headBeta
+          mkLambdaFVars (xs.push h) (← fineProof C fuel R mll out depth y)
+      let ok ← branch (← mkAppOptM ``Except.ok #[mkConst ``Excno, none, mkConst ``Unit.unit])
+      let err ← branch (← mkAppOptM ``Except.error #[none, mkConst ``Unit, mkConst ``Excno.outOfGas])
+      return ← applied ``Framed.Fine.loads #[C.pred, C.cs, fuel, R, mll, l.getArg! 0, s, f, hs, hm, ok, err]
+    if x.isAppOfArity ``ite 5 then
+      let c := x.getArg! 1
+      let a := x.getArg! 3
+      let b := x.getArg! 4
+      let itePos (hc pf : Expr) : MetaM Expr :=
+        applied ``Framed.Fine.ite_pos #[C.pred, C.cs, fuel, R, mll, c, x.getArg! 2, a, b, hc, pf]
+      let iteNeg (hc pf : Expr) : MetaM Expr :=
+        applied ``Framed.Fine.ite_neg #[C.pred, C.cs, fuel, R, mll, c, x.getArg! 2, a, b, hc, pf]
+      let r ← timed "simp of a condition" (C.simp.runAbstract C.inert c)
+      let c' := r.expr
+      let hc ← r.getProof
+      if c'.isConstOf ``True then
+        return ← itePos (← mkOfEqTrue hc) (← fineProof C fuel R mll out depth a)
+      if c'.isConstOf ``False then
+        return ← iteNeg (← mkOfEqFalse hc) (← fineProof C fuel R mll out depth b)
+      let gas := aboutGas c'
+      unless gas do
+        if let some (v, h) ← timed "decideCond" (decideCond c') then
+          if v then return ← itePos (← mkEqMPR hc h) (← fineProof C fuel R mll out depth a)
+          let hn ← mkAppM ``Eq.mpr #[← mkCongrArg (mkConst ``Not) hc, h]
+          return ← iteNeg (hn) (← fineProof C fuel R mll out depth b)
+      let side (p : Expr) (y : Expr) : MetaM Expr := withLocalDeclD `h p fun h => do
+        let mark := (← out.get).size
+        let pf ← fineProof C fuel R mll out depth y
+        -- a condition about the gas is no hypothesis of the run
+        if gas then
+          let gs ← out.get
+          out.set (gs.extract 0 mark)
+          for g in gs.extract mark gs.size do out.modify (·.push g)
+        mkLambdaFVars #[h] pf
+      let pa ← side c' a
+      let pb ← side (mkNot c') b
+      return ← applied ``Framed.Fine.ite #[C.pred, C.cs, fuel, R, mll, c, c', x.getArg! 2, a, b, hc, pa, pb]
+    if x.isAppOfArity ``Prod.mk 4 then
+      let res ← whnfR (x.getArg! 2)
+      let s := x.getArg! 3
+      let com ← rflProof (← mkAppM ``VmState.cstate #[s]) C.cs
+      let refused ← rflProof (← mkAppM ``VmState.librariesRefused #[s]) R
+      let missed ← missedProof mll s
+      if res.isAppOfArity ``Except.error 3 then
+        let e := res.appArg!
+        let two ← Exec.decideProof (← mkAppM ``LE.le #[toExpr (2 : Int), ← mkAppM ``Excno.toInt #[e]])
+        let c2 ← rflProof (← mkAppM ``Regs.c2 #[← mkAppM ``VmState.regs #[s]]) (mkConst ``Continuation.excQuit)
+        return ← applied ``Framed.Fine.error #[C.pred, C.cs, fuel, R, mll, e, s, com, refused, missed, two, c2]
+      unless res.isAppOfArity ``Except.ok 3 do throwError "check_fast_step: the result {res}"
+      let h ← okLeaf C fuel s out
+      return ← applied ``Framed.Fine.ok #[C.pred, C.cs, fuel, R, mll, res.appArg!, s, com, refused, missed, h]
+    -- an exception thrown to the handler
+    if x.isAppOfArity ``ExceptT.run 5 && (x.getArg! 3).isAppOfArity ``VM.throwToHandler 1 then
+      let s := x.getArg! 4
+      let raise := (x.getArg! 3).appArg!
+      if let .lam _ _ b _ := raise then
+        if b.isAppOfArity ``VmState.throwException 2 && !(b.appArg!).hasLooseBVars then
+          let e := b.appArg!
+          let two ← mkAppM ``LE.le #[toExpr (2 : Int), e]
+          let h? ← match ← numeralProp? two with
+            | some true => pure (some (← mkDecideProof two))
+            | some false => pure none
+            | none => omegaLinked? two
+          if let some h := h? then
+            let com ← rflProof (← mkAppM ``VmState.cstate #[s]) C.cs
+            let refused ← rflProof (← mkAppM ``VmState.librariesRefused #[s]) R
+            let missed ← missedProof mll s
+            let c2 ← rflProof (← mkAppM ``Regs.c2 #[← mkAppM ``VmState.regs #[s]]) (mkConst ``Continuation.excQuit)
+            return ← applied ``Framed.Fine.throwToHandler #[C.pred, C.cs, fuel, R, mll, e, s, C.predDead, com, refused,
+              missed, h, c2]
+    -- anything else: computed by the lemmas of the steps (a call, a jump, a `match`)
+    let r ← timed "simp of an outcome" (C.simp.runAbstract C.inert x)
+    if r.expr == x then throwError "check_fast_step: the outcome {x}"
+    let pf ← fineProof C fuel R mll out depth r.expr
+    match r.proof? with
+    | none => mkExpectedTypeHint pf (← fineOf x)
+    | some h =>
+      let motive ← withLocalDeclD `x (← inferType x) fun y => do mkLambdaFVars #[y] (← fineOf y)
+      return mprOf (← fineOf x) (← fineOf r.expr) (← mkCongrArg motive h) pf
+
+/-- The simplifier for the hints `args`: that of `check_step_simp`, its macro expanded to the `simp` it
+is. A hint that is a hypothesis of the goal (the bound of the global version) is left to the
+discharger: the simplifier is kept for other goals. -/
+def stepSimp (args : Array Syntax) : TacticM StepSimp := do
+  let isLocal (a : Syntax) : TacticM Bool := do
+    let some id := a.find? (·.isIdent) | return false
+    return ((← getLCtx).findFromUserName? id.getId).isSome
+  let mut hints : Array Syntax := #[]
+  for a in args do
+    if a.isAtom then continue
+    unless ← isLocal a do hints := hints.push a
+  let key := toString hints
+  if let some s := (← stepSimps.get)[key]? then
+    if s.needs.all (← getEnv).contains then return s
+  let hs : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Parser.Tactic.simpErase,
+    `Lean.Parser.Tactic.simpLemma] "," := .ofElems (hints.map (⟨·⟩))
+  let mut stx : Syntax := (← `(tactic| check_step_simp [$hs,*])).raw
+  for _ in [0:16] do
+    if (stx.find? (·.isOfKind ``Lean.Parser.Tactic.simp)).isSome then break
+    let some stx' ← liftMacroM (Macro.expandMacro? stx) | throwError "check_fast_step: check_step_simp"
+    stx := stx'
+  let some simpStx := stx.find? (·.isOfKind ``Lean.Parser.Tactic.simp) | throwError "check_fast_step: no simp"
+  let r ← mkSimpContext simpStx (eraseLocal := false)
+  let mut needs : Array Name := #[]
+  for ts in r.ctx.simpTheorems do
+    for th in ts.pre.values ++ ts.post.values do
+      for n in th.proof.getUsedConstants do
+        if n.isInternalDetail then needs := needs.push n
+  let s : StepSimp := { ctx := r.ctx, procs := r.simprocs, needs }
+  stepSimps.modify (·.insert key s)
+  return s
+
+/-- Whether `v` is a constructor of `Value`. -/
+def isValueCtor (v : Expr) : MetaM Bool := do
+  let .const n _ := v.getAppFn | return false
+  let some (.ctorInfo c) := (← getEnv).find? n | return false
+  return c.induct == ``Value
+
+/-- Whether every branch of the outcome `x` is an exception. -/
+def onlyErrors (x : Expr) : (depth : Nat := 32) → MetaM Bool
+  | 0 => return false
+  | depth + 1 => do
+    if x.isAppOfArity ``ite 5 then return (← onlyErrors (x.getArg! 3) depth) && (← onlyErrors (x.getArg! 4) depth)
+    unless x.isAppOfArity ``Prod.mk 4 do return false
+    return (← whnfR (x.getArg! 2)).isAppOfArity ``Except.error 3
+
+/-- The outcomes of instructions on stacks without a specification, once computed: theorems over any state
+and any arguments of the entries (`derivedSpec`), by their statement's left side. -/
+initialize derivedSpecs : IO.Ref (Std.HashMap Expr (Expr × Expr)) ← IO.mkRef {}
+
+/-- The outcome of the instruction `i` from the state `S` by its handler, when it is an exception: an
+instruction on a stack no specification is about, as an integer where it takes a slice. It is
+computed by the lemmas of the steps once, for the kinds of the three entries on top of any stack and
+any state, as a theorem (`derivedSpecs`) that every other path with such entries uses. `run i S'` is
+`ExceptT.run (execInstr i) S'`. -/
+def derivedSpec (simps : StepSimp) (run : Expr → Expr) (S : Expr) : MetaM (Option Simp.Result) := do
+  let stack := S.getArg! 0
+  -- the entries on top, taken apart: the constructor applied and its argument
+  let mut wraps : Array ((Expr → Expr) × Option Expr) := #[]
+  let mut stk := stack
+  for _ in [0:3] do
+    unless stk.isAppOfArity ``Array.push 3 do break
+    let v ← whnfR stk.appArg!
+    let w ← if v.isConst then pure ((fun _ : Expr => v), none)
+      else if v.isAppOfArity ``Value.int 1 then
+        let iv ← whnfR v.appArg!
+        if iv.isConst then pure ((fun _ : Expr => mkApp v.appFn! iv), none)
+        else if iv.isAppOfArity ``IntVal.num 1 then
+          pure ((fun x : Expr => mkApp v.appFn! (mkApp iv.appFn! x)), some iv.appArg!)
+        else return none
+      else if v.getAppNumArgs == 1 && (← isValueCtor v) then pure ((fun x : Expr => mkApp v.appFn! x), some v.appArg!)
+      else return none
+    wraps := wraps.push w
+    stk := stk.appFn!.appArg!
+  if wraps.isEmpty then return none
+  let args := wraps.filterMap (·.2)
+  let stackTy ← inferType stack
+  let decls := #[(`st, fun (_ : Array Expr) => pure (mkConst ``VmState)), (`s, fun _ => pure stackTy)] ++
+    (← args.mapM fun a => do
+      let ty ← inferType a
+      return (`x, fun (_ : Array Expr) => pure ty))
+  withLocalDeclsD decls fun xs => do
+    let mut X := xs[1]!
+    let mut k := args.size
+    for (w, a?) in wraps.reverse do
+      if a?.isSome then k := k - 1
+      X := mkApp3 stack.appFn!.appFn!.getAppFn stack.appFn!.appFn!.appArg! X (w (xs[2 + k]?.getD X))
+    let fields := getStructureFields (← getEnv) ``VmState
+    let S' := mkAppN S.getAppFn (#[X] ++ (fields.extract 1 fields.size).map fun f => mkApp (mkConst (``VmState ++ f)) xs[0]!)
+    let lhs := run S'
+    let key ← mkLambdaFVars xs lhs
+    let actual := #[S, stk] ++ args
+    let use (rhs lem : Expr) : MetaM (Option Simp.Result) := do
+      let pf ← mkExpectedTypeHint (mkAppN lem actual) (← mkEq (run S) (rhs.beta actual))
+      return some { expr := rhs.beta actual, proof? := some pf }
+    if let some (rhs, lem) := (← derivedSpecs.get)[key]? then
+      if (← getEnv).contains lem.constName! then return ← use rhs lem
+    let r ← simps.run lhs
+    unless ← onlyErrors r.expr do return none
+    let ty ← mkForallFVars xs (← mkEq lhs r.expr)
+    let lem := mkConst (← mkAuxLemma [] ty (← mkLambdaFVars xs (← r.getProof)))
+    let rhs ← mkLambdaFVars xs r.expr
+    derivedSpecs.modify (·.insert key (rhs, lem))
+    use rhs lem
+
+/-- The cases of the value `v` (of `Value` or `IntVal`) in the goal, with the equation of each. -/
+def valueCases (g : MVarId) (v : Expr) : MetaM (List MVarId) := g.withContext do
+  if v.isFVar then
+    return ((← g.cases v.fvarId!).map (·.mvarId)).toList
+  let (fvs, g) ← g.generalize #[{ expr := v, xName? := `v, hName? := `hv }]
+  return ((← g.cases fvs[0]!).map (·.mvarId)).toList
+
+/-- That the committed state `cs` satisfies the invariant `P` and the condition `acts` on the data and the actions. -/
+def goodType (P acts cs : Expr) : MetaM Expr := do
+  let field (n : Name) : MetaM Expr := projTerm (mkApp (mkConst n) cs)
+  let c4 ← field ``CommittedState.c4
+  mkAppM ``And #[(mkApp P (← mkAppM ``Option.some #[c4])).headBeta,
+    (mkApp2 acts c4 (← field ``CommittedState.c5)).headBeta]
+
+/-- A proof of `cs.committed = true → P (some cs.c4) ∧ acts cs.c4 cs.c5`, when nothing was committed or a hypothesis
+says it (`proveGood` made it one). -/
+def goodState (P acts cs : Expr) (_args : Array Syntax) : MetaM (Option Expr) := do
+  let committed := mkApp (mkConst ``CommittedState.committed) cs
+  if cs.isConstOf ``CommittedState.empty || (← whnfR (← projTerm committed)).isConstOf ``Bool.false then
+    return ← mkAppOptM ``good_of_none #[P, acts, cs, ← rflProof committed (mkConst ``Bool.false)]
+  let ty ← goodType P acts cs
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    if ← withReducible (isDefEq d.type ty) then return ← mkAppOptM ``good_of_commit #[P, acts, cs, d.toExpr]
+  return none
+
+/-- `goodType` of a state a `COMMIT` commits, with its proof (`commitPath`). -/
+def proveGood (P acts cs : Expr) (args : Array Syntax) : TacticM (Expr × Expr) := do
+  let ty ← goodType P acts cs
+  let m ← mkFreshExprSyntheticOpaqueMVar (← mkArrow (mkConst ``True) ty)
+  if (← timed "the state committed" (commitPath m.mvarId! args "" none)).isSome then
+    throwError "check_fast_step: the state committed is not shown good"
+  return (ty, mkApp (← instantiateMVars m) (mkConst ``True.intro))
+
+/-- The step of the run in the main goal by `Framed.runWith_fine` and the specification of its
+instruction, with the hints `args`: the goals of the runs that go on. At most `depth` values of
+unknown kind are taken apart in it. -/
+def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
+  | 0 => throwError "check_fast_step: too many values of an unknown kind"
+  | depth + 1 => withMainContext do
+  let g ← getMainGoal
+  let t ← instantiateMVars (← g.getType)
+  let some (_, r) ← keepsParts? t | throwError "check_fast_step: not a run"
+  unless r.isAppOfArity ``VmState.runWith 3 do throwError "check_fast_step: not a run"
+  let fuel := r.getArg! 1
+  let S := r.getArg! 2
+  unless S.isAppOfArity ``VmState.mk 20 do throwError "check_fast_step: the state is not written out"
+  let fields := getStructureFields (← getEnv) ``VmState
+  let field (n : Name) : MetaM Expr := do
+    let some i := fields.idxOf? n | throwError "check_fast_step: no field {n}"
+    return S.getArg! i
+  let cc ← whnfR (← field `cc)
+  let regs ← field `regs
+  let fieldOf (n : Name) (e : Expr) : Expr := mkApp (mkConst n) e
+  let ccEq (c : Expr) : MetaM Expr := rflProof (fieldOf ``VmState.cc S) c
+  let cs ← field `cstate
+  let hcom ← rflProof (fieldOf ``VmState.cstate S) cs
+  let chain ← whnfCore (← field `chainJumps)
+  let hchain ← Exec.decideProof (← mkAppM ``LT.lt #[chain, mkConst ``freeNestedContJump])
+  let noLibs ← whnfR (← mkAppOptM ``Array.empty #[mkConst ``BitString])
+  let hr ← rflProof (fieldOf ``VmState.librariesRefused S) noLibs
+  let hm ← rflProof (fieldOf ``VmState.librariesMissed S) noLibs
+  let pred := t.appFn!
+  -- what a result that commits nothing more satisfies: nothing was committed, or what a `COMMIT` did
+  -- is good, shown once and kept as a hypothesis
+  let P := t.getArg! 0
+  let acts ← if t.isAppOfArity ``KeepsActs 3 then pure (t.getArg! 1) else
+    pure (mkLambda `c4 .default (mkConst ``Cell) (mkConst ``SafeActs))
+  let some good ← goodState P acts cs args | do
+    -- the state committed, shown good for the first time: a hypothesis from now on
+    let (ty, pf) ← proveGood P acts cs args
+    let (_, g') ← (← g.assert `hcommitted ty pf).intro1P
+    replaceMainGoal [g']
+    fastStep args depth
+  let predDead ← if t.isAppOfArity ``KeepsActs 3 then mkAppOptM ``keepsActs_of_cstate #[P, acts, cs, good]
+    else mkAppOptM ``keeps_of_cstate #[P, cs, good]
+  let setField (args : Array Expr) (n : Name) (v : Expr) : Array Expr :=
+    match fields.idxOf? n with
+    | some i => args.set! i v
+    | none => args
+  let counted := mkNatLit ((← getNatValue? chain).getD 0 + 1)
+  -- the halt with the exit code `~n`, a numeral if `n` is one
+  let halted (n : Expr) (args : Array Expr) : MetaM Expr := do
+    let ec ← match ← getIntValue? n with
+      | some v => pure (toExpr (-v - 1))
+      | none => mkAppM ``Complement.complement #[n]
+    return mkApp pred (mkApp2 (mkConst ``VmState.haltResult) ec (mkAppN S.getAppFn (setField args `chainJumps counted)))
+  -- the ends of the run: `quit n`, the exception handler `excQuit` on a number that is a normal exit
+  if cc.isAppOfArity ``Continuation.quit 1 then
+    let goal ← mkFreshExprSyntheticOpaqueMVar (← halted cc.appArg! S.getAppArgs) (← g.getTag)
+    g.assign (← mkAppOptM ``Framed.runWith_quit #[cs, S, cc.appArg!, ← ccEq cc, hchain, hcom, hr, hm, pred, predDead, fuel, goal])
+    replaceMainGoal [goal.mvarId!]
+    return
+  if cc.isConstOf ``Continuation.excQuit then
+    let stk ← field `stack
+    unless stk.isAppOfArity ``Array.push 3 && stk.appArg!.isAppOfArity ``Value.int 1 &&
+      stk.appArg!.appArg!.isAppOfArity ``IntVal.num 1 do throwError "check_fast_step: the number of the exception"
+    let e := stk.appArg!.appArg!.appArg!
+    let s0 := stk.appFn!.appArg!
+    let he ← Exec.decideProof (← mkAppM ``And #[← mkAppM ``LE.le #[toExpr (0 : Int), e], ← mkAppM ``LE.le #[e, toExpr (65535 : Int)]])
+    let hs ← rflProof (fieldOf ``VmState.stack S) stk
+    let goal ← mkFreshExprSyntheticOpaqueMVar (← halted e (setField S.getAppArgs `stack s0)) (← g.getTag)
+    g.assign (← mkAppOptM ``Framed.runWith_excQuit #[cs, S, s0, e, ← ccEq cc, hs, he, hchain, hcom, hr, hm, pred, predDead, fuel, goal])
+    replaceMainGoal [goal.mvarId!]
+    return
+  unless cc.isAppOfArity ``Continuation.ordinary 4 do throwError "check_fast_step: not an ordinary continuation"
+  let code := cc.getArg! 0
+  unless Exec.isClosed code do throwError "check_fast_step: the code is not known"
+  -- a continuation with saved registers (the return from an `IF` or a call): entered first
+  let cregs ← whnfR (cc.getArg! 2)
+  unless cregs.isConstOf ``OrdCregs.empty do
+    let cregs ← if cregs.isAppOfArity ``OrdCregs.mk 7 then pure cregs else whnfD cregs
+    unless cregs.isAppOfArity ``OrdCregs.mk 7 && regs.isAppOfArity ``Regs.mk 7 do
+      throwError "check_fast_step: the saved registers"
+    let mut rs := regs.getAppArgs
+    let mut saved := false
+    for j in [0:7] do
+      let c ← whnfR (cregs.getArg! j)
+      if c.isAppOfArity ``Option.some 2 then
+        rs := rs.set! j c.appArg!
+        saved := true
+      else unless c.isAppOfArity ``Option.none 1 do throwError "check_fast_step: the saved registers"
+    if saved then
+      let hcc ← ccEq (mkApp4 (mkConst ``Continuation.ordinary) code (mkApp (mkConst ``Continuation.quit) (toExpr (0 : Int)))
+        cregs (mkConst ``OrdCdata.empty))
+      let S' := mkAppN S.getAppFn
+        (setField (setField S.getAppArgs `cc (mkApp (mkConst ``Continuation.plain) code)) `regs (mkAppN regs.getAppFn rs))
+      let run (s : Expr) : Expr := mkApp pred (mkApp3 (mkConst ``VmState.runWith) (mkConst ``execInstr) fuel s)
+      let goal ← mkFreshExprSyntheticOpaqueMVar (run S') (← g.getTag)
+      let h ← mkExpectedTypeHint goal (run (mkApp3 (mkConst ``Framed.entered) S code cregs))
+      g.assign (← applied ``Framed.runWith_entered #[cs, S, code, cregs, hcc, hchain, hcom, pred, predDead, fuel, h])
+      replaceMainGoal [goal.mvarId!]
+      return ← fastStep args depth
+  unless regs.isAppOfArity ``Regs.mk 7 && (regs.getArg! 2).isConstOf ``Continuation.excQuit do
+    throwError "check_fast_step: the handler is not excQuit"
+  let hcc ← ccEq (mkApp (mkConst ``Continuation.plain) code)
+  let simps ← timed "stepSimp" (stepSimp args)
+  let mut inert : Array Expr := #[]
+  let mut stk ← field `stack
+  for _ in [0:100000] do
+    unless stk.isAppOfArity ``Array.push 3 do break
+    inert := inert.push stk.appArg!
+    stk := stk.appFn!.appArg!
+  let out ← IO.mkRef #[]
+  let finish (pf : Expr) : TacticM Unit := do
+    g.assign pf
+    -- the gas, the loads and the count of the step before are gone from the state
+    let mut old : Array FVarId := #[]
+    for n in [`gas, `loadedCells, `loadedLibraries, `chksgnCounter] do
+      let e ← field n
+      if e.isFVar then old := old.push e.fvarId!
+    let mut gs : List MVarId := []
+    for g' in ← out.get do gs := gs ++ [← Exec.joinFuel (← g'.tryClearMany old)]
+    replaceMainGoal gs
+  -- the state an instruction (or the end of a cell) runs from, written out, for `xs` = `g`, `R`
+  let before (rest : Expr) (xs : Array Expr) : MetaM Expr := do
+    let mut args := S.getAppArgs
+    args := setField args `cc (mkApp (mkConst ``Continuation.plain) rest)
+    args := setField args `gas xs[0]!
+    args := setField args `chainJumps (mkNatLit 0)
+    args := setField args `steps (← mkAppM ``HAdd.hAdd #[← field `steps, mkNatLit 1])
+    args := setField args `librariesRefused xs[1]!
+    return mkAppN S.getAppFn args
+  -- a proof of `hex` of a theorem of FineStep.lean, by the outcome `outcome e` of the run `e`
+  let outcomes (rule rest : Expr) (tag : Name) (outcome : Expr → MetaM Simp.Result) : MetaM Expr := do
+    let C : StepCtx := { simp := simps, cs, pred, predDead, state := S, inert, fields, tag }
+    let .forallE _ hexTy _ _ ← whnfR (← inferType rule) | throwError "check_fast_step: the theorem"
+    let hex ← forallBoundedTelescope hexTy (some 2) fun xs body => do
+      let x := body.appArg!
+      let e := mkApp x.appFn! (← before rest xs)
+      let res ← timed "outcome" (outcome e)
+      let pf ← timed "fineProof" (fineProof C fuel xs[1]! (body.getArg! 4) out 256 res.expr)
+      let motive ← withLocalDeclD `x (← inferType x) fun y => mkLambdaFVars #[y] (mkApp body.appFn! y)
+      let pf := mprOf (mkApp body.appFn! e) (mkApp body.appFn! res.expr) (← mkCongrArg motive (← res.getProof)) pf
+      mkLambdaFVars xs (← mkExpectedTypeHint pf body)
+    return mkApp rule hex
+  -- the end of a cell: the implicit `RET`, the implicit `JMPREF`
+  if (← Exec.evalSlice code).bitsRemaining == 0 then
+    let f ← timed "endFacts" (endFacts code)
+    match f.next with
+    | none =>
+      let rule ← mkAppOptM ``Framed.runWith_implicitRet #[cs, S, code, hcc, f.bits, f.refs, hchain, hcom, hr, hm, pred, predDead, fuel]
+      finish (← outcomes rule code f.tag fun e => return { expr := e })
+    | some (c, hpos, hs) =>
+      let C : StepCtx := { simp := simps, cs, pred, predDead, state := S, inert, fields, tag := f.tag }
+      let hc ← mkEqRefl c
+      let rule ← mkAppOptM ``Framed.runWith_implicitJmpRef #[cs, S, code, c, hcc, f.bits, f.refs, hpos, hc, hs, hchain, hcom,
+        hr, hm, pred, predDead, fuel]
+      -- the state it goes on from: at the start of `c`, any gas and loads
+      let h ← okLeafAt C fuel (fun gas => do before (mkApp3 (mkConst ``Slice.mk) c (mkNatLit 0) (mkNatLit 0)) #[gas, noLibs])
+        (fun gas => do mkAppM ``Framed.before #[S, ← mkAppM ``Slice.ofCell #[c], gas, noLibs]) out
+      finish (mkApp rule h)
+    return
+  let facts ← timed "codeFacts" (codeFacts code)
+  if check.debug.get (← getOptions) then progressLine s!"  fast step of {facts.instr}"
+  let some hk ← Exec.versionLe? facts.version (← field `globalVersion)
+    -- not known whether the run's global version has the instruction: the run split on it, the step taken
+    -- where it has it (the invalid opcode is left to the steps of the run)
+    | let p ← mkAppM ``LE.le #[mkNatLit facts.version, ← whnfR (← field `globalVersion)]
+      if let some hk ← omegaLinked? (mkNot p) then
+        -- the run's global version does not have it: the invalid opcode
+        let hcp ← rflProof (fieldOf ``VmState.cp S) (toExpr (0 : Int))
+        let hc2 ← rflProof (fieldOf ``Regs.c2 (fieldOf ``VmState.regs S)) (mkConst ``Continuation.excQuit)
+        g.assign (← mkAppOptM ``Framed.runWith_oldVersion #[cs, S, code, mkNatLit facts.version, hcc, hcp, facts.bitsNe,
+          facts.verEq, hk, hchain, hcom, hr, hm, hc2, pred, predDead, fuel])
+        replaceMainGoal []
+        return
+      let (pos, neg) ← g.byCases p `hver
+      replaceMainGoal [pos.mvarId, neg.mvarId]
+      return
+  let ver ← mkAppM ``Framed.le_of_eq_le #[facts.verEq, hk]
+  let hcp ← rflProof (fieldOf ``VmState.cp S) (toExpr (0 : Int))
+  let hat ← mkAppOptM ``Framed.AtFine.mk #[cs, facts.instr, S, code, facts.rest, hcc, hcp, facts.bitsNe, ver, facts.dec,
+    hchain, hcom]
+  -- `COMMIT`: `c4` and `c5` are committed, shown good now, or an exception
+  if (facts.instr.find? (·.isConstOf ``TonEnvInstr.commit)).isSome then
+    let cs' := mkApp3 (mkConst ``CommittedState.mk) (regs.getArg! 4) (regs.getArg! 5) (mkConst ``Bool.true)
+    let (ty, pf) ← proveGood P acts cs' args
+    let (h, g') ← (← g.assert `hcommitted ty pf).intro1P
+    g'.withContext do
+      let good' ← mkAppOptM ``good_of_commit #[P, acts, cs', mkFVar h]
+      let dead' ← if t.isAppOfArity ``KeepsActs 3 then mkAppOptM ``keepsActs_of_cstate #[P, acts, cs', good']
+        else mkAppOptM ``keeps_of_cstate #[P, cs', good']
+      let hc2 ← rflProof (fieldOf ``Regs.c2 (fieldOf ``VmState.regs S)) (mkConst ``Continuation.excQuit)
+      let rule ← mkAppOptM ``Framed.runWith_commit #[cs, S, code, facts.rest, hat, hr, hm, hc2, pred, predDead, dead', fuel]
+      let .forallE _ hokTy _ _ ← whnfR (← inferType rule) | throwError "check_fast_step: the theorem"
+      let C : StepCtx := { simp := simps, cs := cs', pred, predDead := dead', state := S, inert, fields, tag := facts.tag }
+      let h ← okLeafAt C fuel
+        (fun gas => do return mkAppN S.getAppFn (setField (← before facts.rest #[gas, noLibs]).getAppArgs `cstate cs'))
+        (fun gas => forallBoundedTelescope hokTy (some 5) fun xs body => do
+          -- the state of the theorem, with this gas
+          let some o := body.find? (·.isAppOfArity ``Framed.onward 5) | throwError "check_fast_step: the theorem"
+          return ((o.getArg! 0).replaceFVar xs[0]! gas)) out
+      let pf := mkApp rule h
+      g'.assign pf
+      replaceMainGoal (← out.get).toList
+    return
+  let rule ← mkAppOptM ``Framed.runWith_fine #[facts.instr, cs, S, code, facts.rest, hat, hr, hm, pred, predDead, fuel]
+  let methods := Simp.mkMethods simps.procs stepDischarge false
+  let noSpec ← IO.mkRef false
+  try
+    finish (← outcomes rule facts.rest facts.tag fun e => do
+      let (r?, _) ← Simp.SimpM.run simps.ctx {} methods (Exec.applySpec e)
+      let some res := r? | noSpec.set true; throwError "check_fast_step: no specification"
+      return res)
+  catch ex =>
+    if check.debug.get (← getOptions) then progressLine s!"  {← ends ex.toMessageData}"
+    unless ← noSpec.get do throw ex
+    out.set #[]
+    -- a value of a kind the run does not know among those the instruction takes: its cases, the step
+    -- taken in each (most end at once: the instruction takes one kind)
+    for v in inert.extract 0 4 do
+      let v ← whnfR v
+      let unknown? ← if v.isAppOfArity ``Value.int 1 then do
+          let iv ← whnfR v.appArg!
+          pure (if iv.isAppOf ``IntVal.num || iv.isConstOf ``IntVal.nan then none else some iv)
+        else pure (if ← isValueCtor v then none else some v)
+      if let some u := unknown? then
+        if check.debug.get (← getOptions) then progressLine s!"  the cases of {← ppExpr u} for {← ppExpr facts.instr}"
+        let mut gs : List MVarId := []
+        for g' in ← timed "valueCases" (valueCases g u) do
+          let s ← saveState
+          let r ← try
+              setGoals [g']
+              fastStep args depth
+              getUnsolvedGoals
+            catch ex =>
+              s.restore
+              if check.debug.get (← getOptions) then progressLine s!"  {← ends ex.toMessageData}"
+              pure [g']
+          gs := gs ++ r
+        setGoals gs
+        return
+    -- no specification for such a stack: the instruction's own exception
+    let pf ← outcomes rule facts.rest facts.tag fun e => do
+      let some r ← timed "derivedSpec" (derivedSpec simps (mkApp e.appFn!) e.appArg!)
+        | throwError "check_fast_step: no specification, nor an exception, for {facts.instr} on {(inert.extract 0 3).toList}"
+      return r
+    finish pf
+
+register_option check.fastStep : Bool := {
+  defValue := true
+  descr := "whether the steps of a run are taken by the specifications of the instructions \
+    (`check_fast_step`, TvmLean/Proofs/Check/FastStep.lean) before `check_step` is tried"
+}
+
+/-- `check_fast_step [hints]`: `fastStep` (see the module docstring). With `check.debug`, why it does not
+apply is said on the checker's output. -/
+@[tactic checkFastStep] def evalCheckFastStep : Tactic := fun stx => do
+  let `(tactic| check_fast_step [$args,*]) := stx | throwUnsupportedSyntax
+  unless check.fastStep.get (← getOptions) do throwError "check_fast_step: off"
+  evalTactic (← `(tactic| vm_not_at_loop_head))
+  try fastStep args.elemsAndSeps
+  catch ex =>
+    if check.debug.get (← getOptions) then progressLine s!"  {← ends ex.toMessageData}"
+    throw ex
+
+end TvmLean.Check
