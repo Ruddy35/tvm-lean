@@ -46,20 +46,26 @@ def run(addr: str, script: str, timeout: int = 40):
     return r.stdout[: r.stdout.rindex("\n__END__")] if r.stdout.rstrip().endswith("__END__") else None
 
 
+# kills the task of the directory `$1` with all it started: found by a variable of their environment, since a program may put
+# its children in sessions of their own (contract_check.py does)
+KILL = """killtask() { for f in $(grep -slzx "DISPATCH_TASK=$1" /proc/[0-9]*/environ); do p=${f#/proc/}; kill -9 ${p%/environ} 2>/dev/null; done; }
+"""
+
+
 def start(addr: str, t: dict):
     d = f"{Q}/{t['id']}"
-    # its own session, so that the whole task can be killed; `rc` appears only when it is complete
+    # `rc` appears only when it is complete
     body = f"cd $HOME/ws/tvm-lean && ({t['cmd']}\n) > {d}/log 2>&1; echo $? > {d}/rc.tmp; mv {d}/rc.tmp {d}/rc"
-    return run(addr, f"rm -rf {d}; mkdir -p {d}\nsetsid nohup nice -n 10 bash -c {shlex.quote(body)} > /dev/null 2>&1 < /dev/null &\n"
+    return run(addr, KILL + f"killtask {d}; rm -rf {d}; mkdir -p {d}\nDISPATCH_TASK={d} setsid nohup nice -n 10 bash -c {shlex.quote(body)} > /dev/null 2>&1 < /dev/null &\n"
                      f"echo $! > {d}/pid")
 
 
 def poll(addr: str, ids: list):
     """The status of the tasks `ids` on the server: `run`, `gone` or the exit status; None if it is silent.
     What else runs there from the queue is killed (a server that was lost and came back)."""
-    s = f"""mkdir -p {Q}; cd {Q}; keep=' {' '.join(ids)} '
+    s = KILL + f"""mkdir -p {Q}; cd {Q}; keep=' {' '.join(ids)} '
 for d in */; do d=${{d%/}}; [ -f "$d/pid" ] || continue
-  case "$keep" in *" $d "*) ;; *) [ -f "$d/rc" ] || {{ kill -9 -- -$(cat "$d/pid") 2>/dev/null; }}; rm -rf "$d"; continue;; esac
+  case "$keep" in *" $d "*) ;; *) killtask {Q}/$d; rm -rf "$d"; continue;; esac
   if [ -f "$d/rc" ]; then echo "$d $(cat "$d/rc")"; elif kill -0 $(cat "$d/pid") 2>/dev/null; then echo "$d run"; else sleep 0.2
     [ -f "$d/rc" ] && echo "$d $(cat "$d/rc")" || echo "$d gone"; fi
 done"""
