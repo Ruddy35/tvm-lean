@@ -2,29 +2,49 @@ import TvmLean.Proofs.Check.Map
 import TvmLean.Proofs.Check.MapTx
 
 /-!
-# The behaviour map as a report
+# The behaviour map for the report
 
 `contract_map` (TvmLean/Proofs/Check/Map.lean) leaves the map as an inductive predicate and its theorem;
-here it is written out for tools (`#contract_map_json "file"`) and, from that file, for people
-(`tools/contract-map`). A path's conditions and outcome are read off the type of its constructor: a term
-the renderer knows is written in words (`body[0:32]`, `data.seqno`, `sender`), any other as Lean prints
-it; the Lean term is always next to it (`raw`). Nothing here is proved: the words are a reading of the
-theorem, the theorem is about the constructor.
+`#contract_map_json "file"` writes it out for `tools/contract-map`, which puts it in words. A path's conditions
+and outcome are read off the type of its constructor and written as small trees (JSON arrays, the head a tag), the
+Lean term beside each:
+
+* the layouts of the cells the path knows (`c.bits = field ++ ... ++ rest`, found by the reads of the code,
+  TvmLean/Proofs/Check/Layout.lean) give the variables their places: `["f", cell, offset, kind, length]` is the field of
+  the cell `cell` at the bit `offset`. Cells: `data`, `msg` (the message), `body` (its body, a slice), `data^0` (the
+  first reference of the data), `cell1` (one the run loaded without knowing it), ... An offset counts from the start
+  of the cell, or, after a field whose length varies, from its end: `96~267` is 267 bits after the end of the field at 96;
+* terms: `["n", number]`, `["v", variable]`, `["param", i]` (an entry of `c7[0]`), `["inmsg", i]` (one of `c7[0][17]`),
+  `["+", ...]` and the like, `["hash", cell]`, `["c", cell]`, `["cell", fields, references]` (a cell written out, each field
+  `[length, term]`), `["slice", cell, offset, reference]`, `["app", function, arguments...]` (anything else);
+* conditions: `["=", a, b]`, `["<", a, b]`, `["≤", a, b]`, `["and", ...]`, `["or", ...]`, `["not", c]`, `["sig", hash, signature,
+  key]`, `["std", slice]` (a standard address there), `["bits", cell, n]` (at least `n` bits), ...
+
+The trees are a reading, no proof: the theorem is about the terms.
 -/
 
 namespace TvmLean.Check.Report
 
 open Lean Meta
+open TvmLean.Layout
 
-/-- What the words of a report are about: the names of the variables of the path (a variable that an
-equation of the path gives stands for the other side), the data at the start and the names of its
-fields (the terms of its bits). -/
+/-- What the terms of a path are called: trees by terms, cells by terms. -/
 structure Ctx where
-  names : Std.HashMap FVarId String := {}
-  data : Option Expr := none
-  fields : Array (Expr × String × Option Nat) := #[]
+  names : Std.HashMap Expr Json := {}
+  cells : Std.HashMap Expr String := {}
+  /-- The layouts: the cell, its bits as parts, each with its offset. -/
+  offsets : Array (String × Lin × String) := #[]
+  /-- The bits that are an address as `LDMSGADDR` reads it (`Layout.MsgAddrOk`), in more than one part. -/
+  addrs : Array (Array Expr) := #[]
+  /-- What the layouts say beside the places: a field that is a literal, two fields that are the same variable. -/
+  same : Array Json := #[]
+  /-- Fields that are an address written out: the field, its bits as a term, put in words when all is named. -/
+  written : Array (Json × Expr) := #[]
+  deriving Inhabited
 
-/-- `e` without what only changes the type of a value (casts, `Value.int`, `IntVal.num`). -/
+def arr (tag : String) (xs : Array Json) : Json := Json.arr (#[toJson tag] ++ xs)
+
+/-- `e` without casts and the constructors of a stack entry around it. -/
 def strip (e : Expr) : (depth : Nat := 16) → Expr
   | 0 => e
   | d + 1 =>
@@ -42,12 +62,10 @@ def lit? (e : Expr) : Option Int :=
     | some n => some n
     | none => e.rawNatLit?.map Int.ofNat
 
-/-- A number in words: a power of two from `2 ^ 16` on as such. -/
-def numText (n : Int) : String :=
-  let k := n.toNat.log2
-  if n ≥ 65536 && n.toNat == 2 ^ k then s!"2^{k}" else toString n
+/-- A number as JSON: a string, for the numbers a reader of JSON would round. -/
+def numJson (n : Int) : Json := if n.natAbs < 2 ^ 53 then toJson n else toJson (toString n)
 
-/-- The bits of a list of literal Booleans. -/
+/-- The entries of a list of literal Booleans. -/
 def bitsList? : (depth : Nat) → Expr → Option (List Bool)
   | 0, _ => none
   | d + 1, l =>
@@ -62,47 +80,7 @@ def bitsList? : (depth : Nat) → Expr → Option (List Bool)
 def bitsLit? (e : Expr) : Option (List Bool) :=
   if e.isAppOfArity ``List.toArray 2 then bitsList? 2000 e.appArg! else none
 
-/-- Bits as `x{ab12}` or `b{0101}`. -/
-def bitsText (bs : List Bool) : String :=
-  let nib (l : List Bool) : Nat := l.foldl (fun a b => 2 * a + (if b then 1 else 0)) 0
-  if bs.length % 4 == 0 && bs.length ≥ 8 then
-    "x{" ++ String.mk ((List.range (bs.length / 4)).map fun i => Nat.digitChar (nib ((bs.drop (4 * i)).take 4))) ++ "}"
-  else "b{" ++ String.mk (bs.map fun b => if b then '1' else '0') ++ "}"
-
-/-- The size of an array of literal bits. -/
-def litSize? (e : Expr) : Option Int :=
-  if e.isAppOfArity ``Array.size 2 then (bitsLit? e.appArg!).map fun l => (l.length : Int) else none
-
-/-- A number the term says: a literal, the size of literal bits, the least of two such (`min 32 #[...].size`). -/
-def num? (e : Expr) : Option Int :=
-  let e := strip e
-  if e.isAppOfArity ``Min.min 4 then
-    match (lit? (e.getArg! 2)).orElse fun _ => litSize? (e.getArg! 2), (lit? (e.getArg! 3)).orElse fun _ => litSize? (e.getArg! 3) with
-    | some a, some b => some (min a b)
-    | _, _ => none
-  else (lit? e).orElse fun _ => litSize? e
-
-/-- A sum as its other summands and its constant. -/
-def linear (e : Expr) : (depth : Nat := 64) → Array Expr × Nat
-  | 0 => (#[e], 0)
-  | d + 1 =>
-    if let some n := num? e then (#[], n.toNat)
-    else if e.isAppOfArity ``HAdd.hAdd 6 then
-      let (a, m) := linear (e.getArg! 4) d
-      let (b, n) := linear (e.getArg! 5) d
-      (a ++ b, m + n)
-    else (#[e], 0)
-
-/-- The names of the entries of the tuple of parameters `c7[0]`. -/
-def paramNames : Array String :=
-  #["magic", "actions", "msgs_sent", "now", "block_lt", "lt", "rand_seed", "balance", "my_address", "config",
-    "my_code", "incoming_value", "storage_fees", "prev_blocks", "unpacked_config", "due_payment",
-    "precompiled_gas", "in_msg"]
-
-/-- The names of the entries of the inbound message's tuple `c7[0][17]`. -/
-def inMsgNames : Array String :=
-  #["in_msg.bounce", "in_msg.bounced", "sender", "in_msg.fwd_fee", "in_msg.lt", "in_msg.utime",
-    "in_msg.orig_value", "in_msg.value", "in_msg.value_extra", "in_msg.state_init"]
+def bitString (bs : List Bool) : String := String.mk (bs.map fun b => if b then '1' else '0')
 
 /-- The text Lean prints of a term, on one line, shortened. -/
 def plain (e : Expr) (max : Nat := 160) : MetaM String := do
@@ -110,53 +88,24 @@ def plain (e : Expr) (max : Nat := 160) : MetaM String := do
   let s := " ".intercalate ((s.split Char.isWhitespace).filter (· ≠ ""))
   return if s.length > max then s.take max ++ "…" else s
 
-/-- A variable of the path in words. -/
-def varText (c : Ctx) (f : FVarId) : MetaM String := do
-  if let some s := c.names[f]? then return s
-  return toString (← f.getUserName).eraseMacroScopes
+/-- The parts of a concatenation. -/
+def appended (e : Expr) : (depth : Nat := 1000) → Array Expr
+  | 0 => #[e]
+  | d + 1 =>
+    let e := e.consumeMData
+    if e.isAppOfArity ``HAppend.hAppend 6 then appended (e.getArg! 4) d ++ appended (e.getArg! 5) d
+    else if e.isAppOfArity ``Array.push 3 then appended (e.getArg! 1) d ++ #[e]
+    else #[e]
 
-/-- The slice of an amount: `len` is a length of 4 or 5 bits read where the slice `s` has just been read up to. -/
-def lengthBefore? (s len : Expr) : Option Expr := do
-  guard (len.isAppOfArity ``bitsToNat 1 && len.appArg!.isAppOfArity ``Slice.readBits 2)
-  let l := len.appArg!.getArg! 0
-  let k ← lit? (len.appArg!.getArg! 1)
-  guard (s.isAppOfArity ``Slice.mk 3)
-  let (vs, n) := linear (s.getArg! 1)
-  if l.isAppOfArity ``Slice.mk 3 then
-    let (vs', n') := linear (l.getArg! 1)
-    guard (s.getArg! 0 == l.getArg! 0 && vs == vs' && n == n' + k.toNat)
-  else guard ((s.getArg! 0) == mkApp (mkConst ``Slice.cell) l && n == k.toNat)
-  return l
-
-/-- The cell of a slice that is the whole of a cell: `Slice.ofCell c`, `⟨c, 0, 0⟩`. -/
-def wholeOf? (s : Expr) : Option Expr :=
-  if s.isAppOfArity ``Slice.ofCell 1 then some s.appArg!
-  else if s.isAppOfArity ``Slice.mk 3 && lit? (s.getArg! 1) == some 0 && lit? (s.getArg! 2) == some 0 then some (s.getArg! 0)
-  else none
-
-/-- The bits of a cell written out (`Cell.mkOrdinary b r`, `Cell.mk b r _ _`). -/
-def bitsOf? (c : Expr) : Option Expr :=
-  if c.isAppOfArity ``Cell.mkOrdinary 2 || c.isAppOfArity ``Cell.mk 4 then some (c.getArg! 0) else none
-
-/-- `n` bits read at the slice `t` (in words): `body[0:32]`. -/
-def rangeText (t n : String) : String :=
-  if t.endsWith ":]" then
-    let base := t.dropRight 2
-    let i := (base.splitOn "[").getLast?.getD ""
-    match i.toNat?, n.toNat? with
-    | some a, some b => s!"{base.dropRight i.length}{a}:{a + b}]"
-    | _, _ => s!"{base}: +{n}]"
-  else s!"{t}[0:{n}]"
-
-/-- A field of a cell's bits: its text, its length if known, its term, and of literal bits their value. -/
-structure Seg where
-  text : String
-  len : Option Nat := none
-  term : Expr
-  lit : Option (List Bool) := none
-  /-- The number stored, of a number. -/
-  num : Option String := none
-  deriving Inhabited
+/-- The length of a part of a cell's bits as a linear term: of a variable by the condition of the path that says it
+(`sizes`). -/
+def partSize (sizes : Std.HashMap Expr Expr) (p : Expr) : MetaM Lin := do
+  if let some n := sizes[p]? then return ← linOf n
+  if p.isAppOfArity ``Array.push 3 then return { const := 1 }
+  if p.isAppOfArity ``List.toArray 2 then
+    if let some l := litArray? p then return { const := l.length }
+  let (n, _) ← sizeOf p
+  linOf n
 
 /-- The length in bytes of the amount `v` (`(natLenBits v + 7) / 8`), if `e` is one: `v`. -/
 def amountLen? (e : Expr) : Option Expr := do
@@ -168,745 +117,871 @@ def amountLen? (e : Expr) : Option Expr := do
   guard (l.isAppOfArity ``natLenBits 1)
   return strip l.appArg!
 
-/-- The fields with each amount (`Grams`: 4 bits of its length in bytes, then the bytes) as one. -/
-def joinAmounts (segs : Array Seg) : Array Seg := Id.run do
-  let mut out : Array Seg := #[]
-  let mut i := 0
-  for _ in [0:segs.size] do
-    let some a := segs[i]? | break
-    let v? := if a.term.isAppOfArity ``natToBits 2 && a.len == some 4 then amountLen? (a.term.getArg! 0) else none
-    match v?, segs[i + 1]? with
-    | some v, some b =>
-      if b.term.isAppOfArity ``natToBits 2 && strip (b.term.getArg! 0) == v then
-        let t := (b.num.getD b.text)
-        out := out.push { text := s!"coins {t}", term := b.term, num := some t }
-        i := i + 2
-      else
-        out := out.push a
-        i := i + 1
-    | _, _ =>
-      out := out.push a
-      i := i + 1
+/-- Whether the parts `a`, `b` are an amount (`Grams`): 4 bits of its length in bytes, then the bytes. -/
+def amount? (a b : Expr) : Option Expr := do
+  if b.isAppOfArity ``natToBits 2 then
+    -- (the length read as bits: `natToBits v (bitsToNat a * 8)`)
+    let m := b.getArg! 1
+    if a.isFVar && m.isAppOfArity ``HMul.hMul 6 && lit? (m.getArg! 5) == some 8 then
+      let k := m.getArg! 4
+      guard (k.isAppOfArity ``bitsToNat 1 && k.appArg! == a)
+      return b.getArg! 0
+  guard (a.isAppOfArity ``natToBits 2 && lit? (a.getArg! 1) == some 4)
+  let n := a.getArg! 0
+  if b.isAppOfArity ``natToBits 2 then
+    let v := strip (b.getArg! 0)
+    if let some v' := amountLen? n then
+      guard (v' == v)
+      return b.getArg! 0
+    let m := b.getArg! 1
+    guard (m.isAppOfArity ``HMul.hMul 6 && ((m.getArg! 4 == n && lit? (m.getArg! 5) == some 8) || (m.getArg! 5 == n && lit? (m.getArg! 4) == some 8)))
+    return b.getArg! 0
+  none
+
+/-- How many parts from the `i`-th on are an address (`Ctx.addrs`): more than one, or none. -/
+def Ctx.addrAt? (c : Ctx) (parts : Array Expr) (i : Nat) : Option Nat :=
+  (c.addrs.find? fun a => parts.extract i (i + a.size) == a).map (·.size)
+
+/-- The term `v` called `f`; if it has a name, the two are the same. -/
+def Ctx.name (c : Ctx) (v : Expr) (f : Json) : Ctx :=
+  match c.names[v]? with
+  | some f' => if f' == f then c else { c with same := c.same.push (arr "=" #[f', f]) }
+  | none => { c with names := c.names.insert v f }
+
+/-- The parts of the bits `e` (`appended`); of `(p ++ q ++ ...).extract 0 n`, those that make the first `n` bits. -/
+def bitsParts (e : Expr) : MetaM (Array Expr) := do
+  let e := e.consumeMData
+  if e.isAppOfArity ``Array.extract 4 && lit? (e.getArg! 2) == some 0 then
+    let ps := appended (e.getArg! 1)
+    let n ← linOf (e.getArg! 3)
+    let mut l : Lin := {}
+    for (p, i) in ps.zipIdx do
+      l := l.add (← partSize {} p)
+      if l.beq n then return ps.extract 0 (i + 1)
+  return appended e
+
+/-- The arguments of an application that are written, not found. -/
+def explicitArgs (e : Expr) : MetaM (Array Expr) := do
+  let info ← getFunInfoNArgs e.getAppFn e.getAppNumArgs
+  let mut out := #[]
+  for (a, i) in e.getAppArgs.zipIdx do
+    if (info.paramInfo[i]?).any (·.binderInfo.isExplicit) then out := out.push a
   return out
+
+/-- An offset as text: the bits after the last part whose length varies, after what is known of it. -/
+def offText (base : String) (n : Nat) : String := if base.isEmpty then toString n else s!"{base}~{n}"
+
+/-- The parts of the bits `S` of the cell named `cell` (from the part `skip` on, what is before a slice) with their
+offsets: the variables in them named in the context. -/
+def layoutOf (c : Ctx) (cell : String) (parts : Array Expr) (sizes : Std.HashMap Expr Expr) (start : Lin) :
+    MetaM (Ctx × Array Json) := do
+  let mut c := c
+  let mut out := #[]
+  let mut base := ""
+  let mut n := 0
+  let mut at_ := start
+  let mut i := 0
+  for _ in [0:parts.size] do
+    let some p := parts[i]? | break
+    if bitsLit? p == some [] then
+      i := i + 1
+      continue
+    c := { c with offsets := c.offsets.push (cell, at_, offText base n) }
+    let off := offText base n
+    let field (kind : String) (len : Json) : Json := arr "f" #[toJson cell, toJson off, toJson kind, len]
+    if let some v := (parts[i + 1]?).bind (amount? p) then
+      let f := field "coins" Json.null
+      c := (c.name (strip v) f).name (if p.isFVar then p else strip (p.getArg! 0)) (arr "len" #[f])
+      if (lit? v).isSome then c := { c with same := c.same.push (arr "=" #[f, arr "n" #[numJson ((lit? v).getD 0)]]) }
+      out := out.push (Json.arr #[toJson off, toJson "coins", Json.null])
+      let sz := (← partSize sizes p).add (← partSize sizes parts[i + 1]!)
+      at_ := at_.add sz
+      base := off; n := 0; i := i + 2
+      continue
+    if let some k := c.addrAt? parts i then
+      let f := field "addr" Json.null
+      let mut sz : Lin := {}
+      -- an address the path has made equal to one it computed
+      let vs := (parts.extract i (i + k)).filterMap fun q =>
+        let v := strip (if q.isAppOfArity ``natToBits 2 then q.getArg! 0 else q)
+        if v.isFVar then some v else none
+      if vs.all c.names.contains then
+        c := { c with written := c.written.push (f, ← (parts.extract (i + 1) (i + k)).foldlM (init := parts[i]!) fun a b => mkAppM ``HAppend.hAppend #[a, b]) }
+      for q in parts.extract i (i + k) do
+        sz := sz.add (← partSize sizes q)
+        -- (its parts: the tag, the rest)
+        let v := strip (if q.isAppOfArity ``natToBits 2 then q.getArg! 0 else q)
+        if v.isFVar && !c.names.contains v then c := { c with names := c.names.insert v (arr "addrpart" #[f]) }
+      out := out.push (Json.arr #[toJson off, toJson "addr", Json.null])
+      at_ := at_.add sz
+      base := off; n := 0; i := i + k
+      continue
+    -- `addr_none$00`: an address that is not there (`split_none`)
+    if bitsLit? p == some [false, false] then
+      let f := field "addr" Json.null
+      c := { c with same := c.same.push (arr "=" #[f, arr "none" #[]]) }
+      out := out.push (Json.arr #[toJson off, toJson "addr", Json.null])
+      at_ := at_.add { const := 2 }
+      base := off; n := 0; i := i + 1
+      continue
+    let sz ← partSize sizes p
+    let last := i + 1 == parts.size
+    let len : Json := if sz.terms.isEmpty then toJson sz.const else Json.null
+    let (kind, v?) : String × Option Expr :=
+      if p.isAppOfArity ``natToBits 2 then ("u", some (p.getArg! 0))
+      else if p.isAppOfArity ``twosBits 2 then ("i", some (p.getArg! 0))
+      else if p.isAppOfArity ``Addr.bits 1 then ("std", some p.appArg!)
+      else if p.isAppOfArity ``Field.enc 1 && p.appArg!.isAppOfArity ``Field.dict 1 then ("dict", some p.appArg!.appArg!)
+      else if let some bs := bitsLit? p then (s!"={bitString bs}", none)
+      else if p.isAppOfArity ``List.toArray 2 then ("bit", (litArray? p).bind (·.head?))
+      else if p.isAppOfArity ``Array.push 3 then ("bit", some p.appArg!)
+      else if last && !sz.terms.isEmpty then ("rest", none)
+      else if !sz.terms.isEmpty then ("addr", none)
+      else ("raw", none)
+    let f := field kind len
+    if let some v := v? then
+      if let some k := lit? v then
+        c := { c with same := c.same.push (arr "=" #[f, arr "n" #[numJson k]]) }
+      else c := (c.name (strip v) f)
+      unless c.names.contains p do c := { c with names := c.names.insert p ((c.names[strip v]?).getD f) }
+    else if let some bs := bitsLit? p then
+      c := { c with same := c.same.push (arr "=" #[field "u" len, arr "lit" #[toJson (bitString bs)]]) }
+    else if kind == "rest" then
+      unless c.names.contains p do c := { c with names := c.names.insert p f }
+    else c := c.name p f
+    out := out.push (Json.arr #[toJson off, toJson kind, len])
+    at_ := at_.add sz
+    if sz.terms.isEmpty then n := n + sz.const else base := off; n := 0
+    i := i + 1
+  c := { c with offsets := c.offsets.push (cell, at_, offText base n) }
+  return (c, out)
+
+/-- The length of a part, if it is a literal. -/
+def lenOf (p : Expr) : MetaM (Option Int) := do
+  if p.isAppOfArity ``natToBits 2 || p.isAppOfArity ``twosBits 2 then return lit? (p.getArg! 1)
+  let (n, _) ← sizeOf p
+  return lit? n
+
+/-- The offset `l` in the cell `t` as text: that of a part, or a number of bits after one. -/
+def offsetOf? (c : Ctx) (t : String) (l : Lin) : Option String := Id.run do
+  let mut best : Option (Nat × String) := none
+  for (t', l', o) in c.offsets do
+    if t' != t then continue
+    let some d := l.sub? l' | continue
+    unless d.terms.isEmpty do continue
+    if best.all (d.const < ·.1) then
+      let parts := o.splitOn "~"
+      let last := (parts.getLast!.toNat?.getD 0) + d.const
+      best := some (d.const, "~".intercalate (parts.dropLast ++ [toString last]))
+  return best.map (·.2)
+
+/-- `Cell.bits x` for a cell the path names: the name. -/
+def bitsOfCell? (c : Ctx) (e : Expr) : Option String := do
+  guard (e.isAppOfArity ``Cell.bits 1)
+  c.cells[strip e.appArg!]?
 
 mutual
 
-/-- A cell in words. -/
-def cellText (c : Ctx) : (depth : Nat) → Expr → MetaM String
-  | 0, _ => pure "…"
-  | d + 1, e => do
-    let e := (strip e)
-    if c.data.any (· == e) then return "data"
-    if e.isFVar then return ← varText c e.fvarId!
-    if e.isConstOf ``Cell.empty then return "empty cell"
-    if e.isAppOfArity ``Slice.cell 1 then return ← sliceText c d e.appArg!
-    if e.isAppOfArity ``getElem! 8 && (e.getArg! 6).isAppOfArity ``Cell.refs 1 then
-      let base ← cellText c d (e.getArg! 6).appArg!
-      let (vs, n) := linear (e.getArg! 7)
-      let more ← (vs.filter fun v => !v.isAppOfArity ``Slice.refPos 1).mapM (termText c d)
-      let i := " + ".intercalate (more.toList ++ (if n == 0 && !more.isEmpty then [] else [toString n]))
-      return s!"{base}.ref{if more.isEmpty then i else "(" ++ i ++ ")"}"
-    if e.isAppOfArity ``Cell.mkOrdinary 2 then
-      let segs := joinAmounts (← segments c d (e.getArg! 0))
-      let refs ← refsText c d (e.getArg! 1)
-      return "cell(" ++ ", ".intercalate (segs.toList.map (·.text) ++ refs) ++ ")"
-    if e.isAppOfArity ``Cell.mk 4 then
-      let segs := joinAmounts (← segments c d (e.getArg! 0))
-      let refs ← refsText c d (e.getArg! 1)
-      return "cell(" ++ ", ".intercalate (segs.toList.map (·.text) ++ refs) ++ ")"
-    if e.isAppOfArity ``Slice.toCellRemaining 1 then return ← sliceText c d e.appArg!
-    if e.isAppOfArity ``Slice.prefixCell 2 then return ← prefixText c d (e.getArg! 0) (e.getArg! 1)
-    plain e
-
-/-- The references of a cell in words. -/
-def refsText (c : Ctx) : (depth : Nat) → Expr → MetaM (List String)
-  | 0, _ => pure ["…"]
-  | d + 1, e => do
-    let e := e.consumeMData
-    if e.isAppOfArity ``List.toArray 2 then return ← refsText c d e.appArg!
-    if e.isAppOfArity ``List.nil 1 then return []
-    if e.isAppOfArity ``List.cons 3 then
-      return ("^" ++ (← cellText c d (e.getArg! 1))) :: (← refsText c d (e.getArg! 2))
-    if e.isAppOfArity ``Array.push 3 then
-      return (← refsText c d (e.getArg! 1)) ++ ["^" ++ (← cellText c d (e.getArg! 2))]
-    if e.isAppOfArity ``HAppend.hAppend 6 then
-      return (← refsText c d (e.getArg! 4)) ++ (← refsText c d (e.getArg! 5))
-    if e.isAppOfArity ``Cell.refs 1 then
-      let x := e.appArg!
-      if x.isAppOfArity ``Cell.mk 4 || x.isAppOfArity ``Cell.mkOrdinary 2 then return ← refsText c d (x.getArg! 1)
-      if x.isAppOfArity ``Slice.toCellRemaining 1 then
-        let y := x.appArg!
-        if let some z := wholeOf? y then return ← refsText c d (mkApp e.appFn! z)
-      -- the bits of an address, no reference (`Slice.prefixCell` of a slice and the slice after it)
-      if x.isAppOfArity ``Slice.prefixCell 2 then return []
-      return ["refs of " ++ (← cellText c d x)]
-    return [← plain e]
-
-/-- The bits `e` as fields. -/
-def segments (c : Ctx) : (depth : Nat) → Expr → MetaM (Array Seg)
-  | 0, e => pure #[{ text := "…", term := e }]
-  | d + 1, e => do
-    let e := e.consumeMData
-    if let some (_, nm, _) := c.fields.find? (·.1 == e) then
-      let num := e.isAppOfArity ``natToBits 2
-      return #[{ text := nm, len := if num then (lit? e.appArg!).map Int.toNat else none, term := e,
-                 num := if num then some nm else none }]
-    if let some bs := bitsLit? e then
-      return if bs.isEmpty then #[] else #[{ text := bitsText bs, len := bs.length, term := e, lit := bs }]
-    if e.isAppOfArity ``HAppend.hAppend 6 then
-      return (← segments c d (e.getArg! 4)) ++ (← segments c d (e.getArg! 5))
-    if e.isAppOfArity ``Array.push 3 then
-      let s ← segments c d (e.getArg! 1)
-      let b := e.getArg! 2
-      let one := if b.isConstOf ``Bool.true then some [true] else if b.isConstOf ``Bool.false then some [false] else none
-      let t ← match one with | some b => pure (bitsText b) | none => termText c d b
-      return s.push { text := t, len := some 1, term := b, lit := one }
-    if e.isAppOfArity ``natToBits 2 || e.isAppOfArity ``twosBits 2 then
-      let n := (lit? (e.getArg! 1)).map Int.toNat
-      if let (some n, some v) := (n, lit? (e.getArg! 0)) then
-        let v := (v % (2 ^ n : Nat)).toNat
-        return #[{ text := s!"{v}:u{n}", len := some n, term := e, num := some (toString v),
-                   lit := (List.range n).map fun i => v.testBit (n - 1 - i) }]
-      let len ← match n with | some n => pure (toString n) | none => pure s!"({← termText c d (e.getArg! 1)})"
-      let t ← termText c d (e.getArg! 0)
-      return #[{ text := s!"{t}:{if e.isAppOf ``twosBits then "i" else "u"}{len}", len := n, term := e, num := some t }]
-    if e.isAppOfArity ``Slice.readBits 2 then
-      return #[{ text := ← termText c d e, len := (lit? (e.getArg! 1)).map Int.toNat, term := e }]
-    if e.isAppOfArity ``Cell.bits 1 then
-      let x := e.appArg!
-      if x.isAppOfArity ``Slice.toCellRemaining 1 then
-        let y := x.appArg!
-        -- the whole of a cell written out: its fields
-        if let some b := (wholeOf? y).bind bitsOf? then return ← segments c d b
-        return #[{ text := ← termText c d y, term := e }]
-      if x.isAppOfArity ``Cell.mkOrdinary 2 || x.isAppOfArity ``Cell.mk 4 then return ← segments c d (x.getArg! 0)
-      if x.isAppOfArity ``Slice.prefixCell 2 then
-        -- the address of a standard address read (`LDSTDADDR`): 267 bits
-        return #[{ text := ← cellText c d x, term := e }]
-      return #[{ text := ← cellText c d x, term := e }]
-    if e.isAppOfArity ``Array.extract 4 then
-      let x := e.getArg! 1
-      let (va, a) := linear (e.getArg! 2)
-      let (vb, b) := linear (e.getArg! 3)
-      -- all the bits of a cell of just these bits
-      let n := e.getArg! 3
-      if lit? (e.getArg! 2) == some 0 && n.isAppOfArity ``Slice.bitsRemaining 1 then
-        if (wholeOf? n.appArg!).bind bitsOf? == some x then return ← segments c d x
-      if va.size ≤ 1 && vb.size ≤ 1 then
-        if x.isAppOfArity ``Cell.bits 1 then
-          return #[{ text := s!"{← cellText c d x.appArg!}[{a}:{b}]", len := some (b - a), term := e }]
-        if x.isAppOfArity ``Slice.readBits 2 && a == 0 && lit? (x.getArg! 1) == some (b : Int) then
-          return ← segments c d x
-    -- bits given by a definition (of the data's description): unfolded
-    if let .const n _ := e.getAppFn then
-      if (← getConstInfo n) matches .defnInfo _ then
-        if let some e' ← unfoldDefinition? e then
-          if e'.headBeta.isAppOf ``HAppend.hAppend then return ← segments c d e'.headBeta
-    return #[{ text := ← plain e, term := e }]
-
-/-- An address read at the slice `s` (of the inbound message: the sender). -/
-def addrText (c : Ctx) : (depth : Nat) → Expr → MetaM String
-  | 0, _ => pure "…"
-  | d + 1, s => do
-    let t ← sliceText c d s
-    return if t == "msg[4:]" then "sender" else s!"address at {t}"
-
-/-- The address between the slice `s` and the slice `t` after it: its bits where both are written out. -/
-def prefixText (c : Ctx) : (depth : Nat) → (s t : Expr) → MetaM String
-  | 0, _, _ => pure "…"
-  | d + 1, s, t => do
-    if t.isAppOfArity ``Slice.mk 3 then
-      let p := if s.isAppOfArity ``Slice.mk 3 then linear (s.getArg! 1) else (#[], 0)
-      let q := linear (t.getArg! 1)
-      if p.1 == q.1 && q.2 > p.2 then return rangeText (← sliceText c d s) (toString (q.2 - p.2))
-    addrText c d s
-
-/-- A slice in words: the cell and the position it is at. -/
-def sliceText (c : Ctx) : (depth : Nat) → Expr → MetaM String
-  | 0, _ => pure "…"
+/-- A cell as a tree. -/
+def cellTree (c : Ctx) : (depth : Nat) → Expr → MetaM Json
+  | 0, _ => pure (arr "…" #[])
   | d + 1, e => do
     let e := strip e
-    if e.isFVar then return ← varText c e.fvarId!
+    if let some t := c.cells[e]? then return arr "c" #[toJson t]
+    if let some t := c.names[e]? then return t
+    if e.isConstOf ``Cell.empty then return arr "cell" #[Json.arr #[], Json.arr #[]]
+    if e.isAppOfArity ``Slice.toCellRemaining 1 then return ← sliceTree c d e.appArg!
+    if e.isAppOfArity ``Cell.mkOrdinary 2 || e.isAppOfArity ``Cell.mk 4 then
+      return arr "cell" #[Json.arr (← segs c d (e.getArg! 0)), Json.arr (← refs c d (e.getArg! 1))]
+    if e.isAppOfArity ``Slice.prefixCell 2 then
+      let a ← sliceTree c d (e.getArg! 0)
+      let b ← sliceTree c d (e.getArg! 1)
+      return arr "between" #[a, b]
+    if e.isAppOfArity ``getElem! 8 && (e.getArg! 6).isAppOfArity ``Cell.refs 1 then
+      return arr "ref" #[← cellTree c d (e.getArg! 6).appArg!, ← term c d (e.getArg! 7)]
+    if e.isAppOfArity ``Slice.cell 1 then return ← sliceTree c d e.appArg!
+    other c d e
+
+/-- The references of a cell as trees. -/
+def refs (c : Ctx) : (depth : Nat) → Expr → MetaM (Array Json)
+  | 0, _ => pure #[]
+  | d + 1, e => do
+    let e := e.consumeMData
+    if let some l := litArray? e then return ← l.toArray.mapM (cellTree c d)
+    if e.isAppOfArity ``Array.push 3 then return (← refs c d (e.getArg! 1)).push (← cellTree c d (e.getArg! 2))
+    if e.isAppOfArity ``HAppend.hAppend 6 then return (← refs c d (e.getArg! 4)) ++ (← refs c d (e.getArg! 5))
+    if e.isAppOfArity ``Cell.refs 1 then return #[arr "refs" #[← cellTree c d e.appArg!]]
+    return #[arr "refs" #[← term c d e]]
+
+/-- Bits written out as fields: `[length, term]` each. -/
+def segs (c : Ctx) : (depth : Nat) → Expr → MetaM (Array Json)
+  | 0, _ => pure #[]
+  | d + 1, e => do
+    let parts ← bitsParts e
+    let mut out := #[]
+    let mut i := 0
+    for _ in [0:parts.size] do
+      let some p := parts[i]? | break
+      if let some v := (parts[i + 1]?).bind (amount? p) then
+        out := out.push (Json.arr #[toJson "coins", ← term c d v])
+        i := i + 2
+        continue
+      if let some k := c.addrAt? parts i then
+        let q := parts[i]!
+        if let some (.arr #[.str "addrpart", f]) := c.names[strip (if q.isAppOfArity ``natToBits 2 then q.getArg! 0 else q)]? then
+          out := out.push (Json.arr #[Json.null, f])
+          i := i + k
+          continue
+      out := out ++ (← seg c d p)
+      i := i + 1
+    return out
+
+/-- One part of bits written out. -/
+def seg (c : Ctx) : (depth : Nat) → Expr → MetaM (Array Json)
+  | 0, _ => pure #[]
+  | d + 1, p => do
+    if let some f := c.names[p]? then
+      let len ← if p.isFVar then pure ((f.getArrVal? 4).toOption.getD Json.null) else return #[Json.arr #[toJson (← lenOf p), f]]
+      return #[Json.arr #[len, f]]
+    if let some bs := bitsLit? p then
+      return if bs.isEmpty then #[] else #[Json.arr #[toJson bs.length, arr "lit" #[toJson (bitString bs)]]]
+    if p.isAppOfArity ``natToBits 2 || p.isAppOfArity ``twosBits 2 then
+      let n? := lit? (p.getArg! 1)
+      if let (some n, some v) := (n?.map Int.toNat, lit? (p.getArg! 0)) then
+        let v := (v % (2 ^ n : Nat)).toNat
+        return #[Json.arr #[toJson n, arr "lit" #[toJson (bitString ((List.range n).map fun i => v.testBit (n - 1 - i)))]]]
+      let t ← term c d (p.getArg! 0)
+      return #[Json.arr #[← term1 c d (p.getArg! 1), if p.isAppOf ``twosBits then arr "signed" #[t] else t]]
+    if p.isAppOfArity ``Addr.bits 1 then return #[Json.arr #[toJson 267, ← term c d p.appArg!]]
+    if p.isAppOfArity ``Field.enc 1 && p.appArg!.isAppOfArity ``Field.dict 1 then
+      return #[Json.arr #[toJson 1, ← term c d p.appArg!.appArg!]]
+    if p.isAppOfArity ``List.toArray 2 then
+      if let some l := litArray? p then return ← l.toArray.mapM fun b => return Json.arr #[toJson 1, ← term c d b]
+    if p.isAppOfArity ``Array.push 3 then return #[Json.arr #[toJson 1, ← term c d p.appArg!]]
+    if p.isAppOfArity ``Cell.bits 1 then
+      let x := p.appArg!
+      if x.isAppOfArity ``Cell.mkOrdinary 2 || x.isAppOfArity ``Cell.mk 4 then return ← segs c d (x.getArg! 0)
+      if x.isAppOfArity ``Slice.toCellRemaining 1 then return #[Json.arr #[Json.null, ← sliceTree c d x.appArg!]]
+      return #[Json.arr #[Json.null, ← cellTree c d x]]
+    -- bits given by a definition (of a description of the data): unfolded
+    if let .const n _ := p.getAppFn then
+      if (← getConstInfo n) matches .defnInfo _ then
+        if let some p' ← unfoldDefinition? p then
+          if p'.headBeta.isAppOf ``HAppend.hAppend then return ← segs c d p'.headBeta
+    return #[Json.arr #[Json.null, ← term c d p]]
+
+/-- A length: a number, or a tree. -/
+def term1 (c : Ctx) : (depth : Nat) → Expr → MetaM Json
+  | 0, _ => pure (arr "…" #[])
+  | d + 1, e => do
+    match lit? e with
+    | some n => return numJson n
+    | none => term c d e
+
+/-- A slice as a tree: its cell, the offset it is at by the layout of the cell, its reference. -/
+def sliceTree (c : Ctx) : (depth : Nat) → Expr → MetaM Json
+  | 0, _ => pure (arr "…" #[])
+  | d + 1, e => do
+    let e := strip e
+    if let some t := c.names[e]? then return t
     if e.isAppOfArity ``Slice.ofCell 1 then
       let x := e.appArg!
-      if x.isAppOfArity ``Slice.prefixCell 2 then return ← prefixText c d (x.getArg! 0) (x.getArg! 1)
-      return ← cellText c d x
+      -- the bits of an address, alone in a cell
+      if x.isAppOfArity ``Cell.mkOrdinary 2 && ((litArray? x.appArg!).map (·.isEmpty)).getD false then
+        let s ← segs c d (x.getArg! 0)
+        if let #[Json.arr #[_, t]] := s then return t
+        return arr "bits-of" s
+      if let some t := c.cells[x]? then return arr "slice" #[toJson t, toJson "0", toJson 0]
+      return ← cellTree c d x
     if e.isAppOfArity ``Slice.mk 3 then
-      let nm ← cellText c d (e.getArg! 0)
-      let (vs, n) := linear (e.getArg! 1)
-      let more ← (vs.filter fun v => !v.isAppOfArity ``Slice.bitPos 1).mapM (termText c d)
-      let off := " + ".intercalate (more.toList ++ (if more.isEmpty || n != 0 then [toString n] else []))
-      let (_, k) := linear (e.getArg! 2)
-      if off == "0" && k == 0 then return nm
-      return s!"{nm}[{off}:]"
-    if e.isAppOfArity ``getElem! 8 then return ← termText c d e
-    plain e
+      let x := strip (e.getArg! 0)
+      let r ← linOf (e.getArg! 2)
+      let r : Json := toJson r.const
+      if let some t := c.cells[x]? then
+        let l ← linOf (e.getArg! 1)
+        if let some o := offsetOf? c t l then return arr "slice" #[toJson t, toJson o, r]
+        return arr "slice" #[toJson t, ← term c d (e.getArg! 1), r]
+      return arr "slice" #[← cellTree c d x, ← term1 c d (e.getArg! 1), r]
+    other c d e
 
-/-- A term in words. -/
-def termText (c : Ctx) : (depth : Nat) → Expr → MetaM String
-  | 0, _ => pure "…"
+/-- A term as a tree. -/
+def term (c : Ctx) : (depth : Nat) → Expr → MetaM Json
+  | 0, _ => pure (arr "…" #[])
   | d + 1, e => do
-    let e := strip e
-    if let some n := num? e then return numText n
-    if e.isFVar then return ← varText c e.fvarId!
-    let bin (op : String) (i j : Nat) : MetaM String := do
-      return s!"{← atomText c d (e.getArg! i)} {op} {← atomText c d (e.getArg! j)}"
+    let e := strip (← instantiateMVars e)
+    if let some n := lit? e then return arr "n" #[numJson n]
+    if let some t := c.names[e]? then return t
+    if let some t := c.cells[e]? then return arr "c" #[toJson t]
+    if e.isFVar then return arr "v" #[toJson (toString (← e.fvarId!.getUserName).eraseMacroScopes)]
+    for (n, op) in [(``HSub.hSub, "-"), (``HMul.hMul, "*"), (``HDiv.hDiv, "/"), (``HMod.hMod, "%"), (``HPow.hPow, "^")] do
+      if e.isAppOfArity n 6 then return arr op #[← term c d (e.getArg! 4), ← term c d (e.getArg! 5)]
     if e.isAppOfArity ``HAdd.hAdd 6 then
-      let (vs, n) := linear e
-      -- a position in the bits or the references of a slice
-      if let #[v] := vs then
-        if v.isAppOfArity ``Slice.bitPos 1 && v.appArg!.isFVar then return s!"bit {n} of {← sliceText c d v.appArg!}"
-        if v.isAppOfArity ``Slice.refPos 1 && v.appArg!.isFVar then return s!"reference {n} of {← sliceText c d v.appArg!}"
-      return " + ".intercalate ((← vs.mapM (atomText c d)).toList ++ (if n == 0 then [] else [numText n]))
-    if e.isAppOfArity ``Slice.bitPos 1 && e.appArg!.isFVar then return s!"bit 0 of {← sliceText c d e.appArg!}"
-    if e.isAppOfArity ``Slice.refPos 1 && e.appArg!.isFVar then return s!"reference 0 of {← sliceText c d e.appArg!}"
-    for (n, op) in [ (``HSub.hSub, "-"), (``HMul.hMul, "*"), (``HDiv.hDiv, "/"),
-        (``HMod.hMod, "%"), (``HPow.hPow, "^")] do
-      if e.isAppOfArity n 6 then return ← bin op 4 5
-    if e.isAppOfArity ``Eq 3 then return ← bin "=" 1 2
-    if e.isAppOfArity ``LE.le 4 then return ← bin "≤" 2 3
-    if e.isAppOfArity ``LT.lt 4 then return ← bin "<" 2 3
-    if e.isAppOfArity ``And 2 then return ← bin "and" 0 1
-    if e.isAppOfArity ``Or 2 then return ← bin "or" 0 1
-    if e.isAppOfArity ``bitsToNat 1 then
+      return arr "+" #[← term c d (e.getArg! 4), ← term c d (e.getArg! 5)]
+    -- `(BitVec.ofInt n a &&& BitVec.ofInt n b).toInt`
+    if e.isAppOf ``BitVec.toInt then
       let x := e.appArg!
-      if let some bs := bitsLit? x then return bitsText bs
-      return ← termText c d x
-    if e.isAppOfArity ``Slice.readBits 2 then
-      let s := e.getArg! 0
-      -- the bits of a cell of the code
-      if s.isAppOfArity ``Slice.mk 3 && (s.getArg! 0).isAppOfArity ``Cell.mk 4 then
-        if let (some bs, some a, some n) := (bitsLit? ((s.getArg! 0).getArg! 0), lit? (s.getArg! 1), lit? (e.getArg! 1)) then
-          return bitsText ((bs.drop a.toNat).take n.toNat)
-      let n := e.getArg! 1
-      let t ← sliceText c d s
-      -- all of it, or an amount (`Grams`: its length in bytes read just before)
-      if n.isAppOfArity ``Slice.bitsRemaining 1 && n.appArg! == s then return t
-      if n.isAppOfArity ``HMul.hMul 6 && lit? (n.getArg! 5) == some 8 then
-        if let some l := lengthBefore? s (strip (n.getArg! 4)) then
-          return s!"amount at {← sliceText c d l}"
-      return rangeText t (← termText c d n)
-    if e.isAppOfArity ``getElem! 8 then
-      let xs := e.getArg! 6
-      if xs.isAppOfArity ``Cell.refs 1 then return ← cellText c d e
-      let t ← termText c d xs
-      if let some i := lit? (e.getArg! 7) then
-        if t == "params" then return (paramNames[i.toNat]?).getD s!"params[{i}]"
-        if t == "in_msg" then return (inMsgNames[i.toNat]?).getD s!"in_msg[{i}]"
-      return s!"{t}[{← termText c d (e.getArg! 7)}]"
-    if e.isAppOfArity ``Min.min 4 then
-      return s!"min({← termText c d (e.getArg! 2)}, {← termText c d (e.getArg! 3)})"
-    if e.isAppOfArity ``Array.size 2 then
-      if e.appArg!.isAppOfArity ``Cell.bits 1 then return s!"size of {← cellText c d e.appArg!.appArg!}"
-      return s!"size of {← termText c d e.appArg!}"
+      for (f, op) in [(``HAnd.hAnd, "land"), (``HOr.hOr, "lor"), (``HXor.hXor, "xor")] do
+        if x.isAppOfArity f 6 && (x.getArg! 4).isAppOf ``BitVec.ofInt && (x.getArg! 5).isAppOf ``BitVec.ofInt then
+          return arr "app" #[toJson op, ← term c d (x.getArg! 4).appArg!, ← term c d (x.getArg! 5).appArg!]
+    if e.isAppOfArity ``Neg.neg 3 then return arr "neg" #[← term c d e.appArg!]
+    if e.isAppOfArity ``Min.min 4 then return arr "min" #[← term c d (e.getArg! 2), ← term c d (e.getArg! 3)]
+    if e.isAppOfArity ``Max.max 4 then return arr "max" #[← term c d (e.getArg! 2), ← term c d (e.getArg! 3)]
+    if e.isAppOfArity ``ite 5 then
+      return arr "if" #[← cond c d (e.getArg! 1), ← term c d (e.getArg! 3), ← term c d (e.getArg! 4)]
+    if e.isAppOfArity ``bitsToNat 1 then
+      -- (a number read back from its bits)
+      if let #[q] := (← bitsParts e.appArg!) then
+        if q.isAppOfArity ``natToBits 2 then return ← term c d (q.getArg! 0)
+      let s ← segs c d e.appArg!
+      if let #[Json.arr #[_, t]] := s then return t
+      return arr "bits-of" s
     if e.isAppOfArity ``Spec.loadIntValue 2 then
-      let t ← termText c d e.appArg!
-      return if (e.getArg! 0).isConstOf ``Bool.true then t else s!"signed {t}"
-    if e.isAppOfArity ``cellHash 1 then return s!"hash({← cellText c d e.appArg!})"
-    if e.isAppOfArity ``Array.extract 4 || e.isAppOfArity ``Cell.bits 1 then
-      return ", ".intercalate ((← segments c d e).toList.map (·.text))
-    if let .const n _ := e.getAppFn then
-      -- a field of the data's description (`d.seqno`)
-      if let some info ← getProjectionFnInfo? n then
-        if e.getAppNumArgs == info.numParams + 1 && e.appArg!.isFVar && !info.fromClass then
-          return s!"{← varText c e.appArg!.fvarId!}.{n.getString!}"
-      if e.getAppNumArgs > 0 && !(n.getRoot == `TvmLean && n.components.length ≤ 3) then
-        let t ← inferType e
-        if t.isConstOf ``BitString then return " ".intercalate ((← segments c d e).toList.map (·.text))
+      let t ← term c d e.appArg!
+      return if (e.getArg! 0).isConstOf ``Bool.true then t else arr "signed" #[t]
+    if e.isAppOfArity ``Slice.readBits 2 then
+      return arr "read" #[← sliceTree c d (e.getArg! 0), ← term1 c d (e.getArg! 1)]
+    -- the bits of a cell between two positions
+    if e.isAppOfArity ``Array.extract 4 then
+      if let some t := bitsOfCell? c (e.getArg! 1) then
+        let a ← linOf (e.getArg! 2)
+        if let (some o, some n) := (offsetOf? c t a, (← linOf (e.getArg! 3)).sub? a) then
+          if n.terms.isEmpty then return arr "f" #[toJson t, toJson o, toJson "u", toJson n.const]
+    if e.isAppOfArity ``cellHash 1 then return arr "hash" #[← cellTree c d e.appArg!]
+    if e.isAppOfArity ``Addr.workchain 1 then return arr "workchain" #[← term c d e.appArg!]
+    if e.isAppOfArity ``Addr.hash 1 then return arr "account" #[← term c d e.appArg!]
+    if e.isAppOfArity ``Array.size 2 then
+      let x := e.appArg!
+      if x.isAppOfArity ``Cell.bits 1 then return arr "size" #[← cellTree c d x.appArg!]
+      if x.isAppOfArity ``Cell.refs 1 then return arr "refcount" #[← cellTree c d x.appArg!]
+      return arr "size" #[← term c d x]
+    if e.isAppOfArity ``getElem! 8 then
+      if (e.getArg! 6).isAppOfArity ``Cell.refs 1 then return ← cellTree c d e
+      return arr "at" #[← term c d (e.getArg! 6), ← term c d (e.getArg! 7)]
+    if e.isAppOfArity ``inMsgValue 2 then return arr "inmsg" #[← term1 c d e.appArg!]
+    if e.isAppOfArity ``paramValue 2 then return arr "param" #[← term1 c d e.appArg!]
+    if e.isAppOfArity ``Excno.toInt 1 && e.appArg!.isConst then
+      if let some v := lit? (← withTransparency .default <| whnf e) then return arr "n" #[numJson v]
+    if e.isAppOfArity ``Option.some 2 then return arr "some" #[← term c d e.appArg!]
+    if e.isAppOfArity ``Option.none 1 then return arr "none" #[]
     let ty ← try whnfR (← inferType e) catch _ => pure (mkConst ``Nat)
-    if ty.isConstOf ``Cell then return ← cellText c d e
-    if ty.isConstOf ``Slice then return ← sliceText c d e
-    plain e
+    if ty.isConstOf ``BitString || ty.isAppOfArity ``Array 1 && ty.appArg!.isConstOf ``Bool then
+      let s ← if e.isAppOfArity ``HAppend.hAppend 6 || e.isAppOfArity ``List.toArray 2 || e.isAppOfArity ``natToBits 2 ||
+          e.isAppOfArity ``twosBits 2 || e.isAppOfArity ``Addr.bits 1 || e.isAppOfArity ``Cell.bits 1 then segs c d e else pure #[]
+      if let #[Json.arr #[_, t]] := s then return t
+      if s.size > 1 then return arr "bits-of" s
+    if ty.isConstOf ``Cell then return ← cellTree c d e
+    if ty.isConstOf ``Slice then return ← sliceTree c d e
+    other c d e
 
-/-- A term in words, in parentheses where it is a sum or the like. -/
-def atomText (c : Ctx) : (depth : Nat) → Expr → MetaM String
-  | 0, _ => pure "…"
+/-- Anything else: the function by its name, its arguments as trees. -/
+def other (c : Ctx) : (depth : Nat) → Expr → MetaM Json
+  | 0, _ => pure (arr "…" #[])
   | d + 1, e => do
-    let s ← termText c d e
-    let e := strip e
-    let infx := [``HAdd.hAdd, ``HSub.hSub, ``HMul.hMul, ``HDiv.hDiv, ``HMod.hMod, ``And, ``Or, ``Eq, ``LE.le,
-      ``LT.lt].any e.isAppOf
-    return if infx && (lit? e).isNone then "(" ++ s ++ ")" else s
+    let e := e.consumeMData
+    if e.isFVar then return arr "v" #[toJson (toString (← e.fvarId!.getUserName).eraseMacroScopes)]
+    if e.isLambda || e.isForall || e.isLit || e.isSort then return arr "lean" #[toJson (← plain e)]
+    let .const n _ := e.getAppFn | return arr "lean" #[toJson (← plain e)]
+    -- a field of the data's description (`d.seqno`)
+    if let some info ← getProjectionFnInfo? n then
+      if e.getAppNumArgs == info.numParams + 1 && e.appArg!.isFVar && !info.fromClass then
+        return arr "v" #[toJson s!"{(← e.appArg!.fvarId!.getUserName).eraseMacroScopes}.{n.getString!}"]
+    let args ← (← explicitArgs e).mapM (term c d)
+    return arr "app" (#[toJson n.getString!] ++ args)
+
+/-- A condition as a tree. -/
+def cond (c : Ctx) : (depth : Nat) → Expr → MetaM Json
+  | 0, _ => pure (arr "…" #[])
+  | d + 1, e => do
+    let e := (← instantiateMVars e).consumeMData
+    if e.isAppOfArity ``Not 1 then return arr "not" #[← cond c d e.appArg!]
+    if e.isAppOfArity ``And 2 then return arr "and" #[← cond c d (e.getArg! 0), ← cond c d (e.getArg! 1)]
+    if e.isAppOfArity ``Or 2 then return arr "or" #[← cond c d (e.getArg! 0), ← cond c d (e.getArg! 1)]
+    if e.isAppOfArity ``Decidable.decide 2 then return ← cond c d (e.getArg! 0)
+    if e.isAppOfArity ``Eq 3 || e.isAppOfArity ``BEq.beq 4 then
+      let a := strip e.appFn!.appArg!
+      let b := e.appArg!
+      if b.isConstOf ``Bool.true then return ← cond c d a
+      if b.isConstOf ``Bool.false then return arr "not" #[← cond c d a]
+      if a.isAppOfArity ``Slice.skipStdMessageAddr 1 || a.isAppOfArity ``Slice.skipMessageAddr 2 then
+        let t := arr (if a.isAppOfArity ``Slice.skipStdMessageAddr 1 then "std" else "anyaddr") #[← sliceTree c d (a.getArg! 0)]
+        if b.isAppOf ``Except.ok then return t
+        if b.isAppOf ``Except.error then return arr "not" #[t]
+      if a.isAppOfArity ``Array.size 2 && lit? b == some 0 then
+        if let some (.arr #[.str "f", t, o, .str "rest", _]) := c.names[a.appArg!]? then
+          return arr "nobits" #[arr "slice" #[t, o, toJson (0 : Nat)]]
+        if a.appArg!.isAppOfArity ``Cell.refs 1 then return arr "norefs" #[← cellTree c d a.appArg!.appArg!]
+      if a.isAppOfArity ``Slice.bitsRemaining 1 && lit? b == some 0 then return arr "nobits" #[← sliceTree c d a.appArg!]
+      if a.isAppOfArity ``Slice.refsRemaining 1 && lit? b == some 0 then return arr "norefs" #[← sliceTree c d a.appArg!]
+      return arr "=" #[← term c d a, ← term c d b]
+    if e.isAppOfArity ``Ne 3 then return arr "not" #[arr "=" #[← term c d (e.getArg! 1), ← term c d (e.getArg! 2)]]
+    if e.isAppOfArity ``LE.le 4 then
+      if let (some v, some 16) := (amountLen? (e.getArg! 3), lit? (e.getArg! 2)) then
+        return arr "not" #[arr "fits" #[← term c d v, toJson "coins"]]
+      -- `position ≤ size of the bits`: so many bits there
+      let r := e.getArg! 3
+      if r.isAppOfArity ``Array.size 2 then
+        if let some t := bitsOfCell? c r.appArg! then
+          if let some o := offsetOf? c t (← linOf (e.getArg! 2)) then return arr "reach" #[toJson t, toJson o]
+        if let some (.arr #[.str "f", .str t, .str o, .str "rest", _]) := c.names[r.appArg!]? then
+          let l ← linOf (e.getArg! 2)
+          if l.terms.isEmpty then
+            let parts := o.splitOn "~"
+            return arr "reach" #[toJson t, toJson ("~".intercalate (parts.dropLast ++ [toString ((parts.getLast!.toNat?.getD 0) + l.const)]))]
+          return arr "reach" #[toJson t, toJson o, ← term c d (e.getArg! 2)]
+      return arr "≤" #[← term c d (e.getArg! 2), ← term c d (e.getArg! 3)]
+    if e.isAppOfArity ``LT.lt 4 then
+      if let (some v, some 16) := (amountLen? (e.getArg! 2), lit? (e.getArg! 3)) then
+        return arr "fits" #[← term c d v, toJson "coins"]
+      return arr "<" #[← term c d (e.getArg! 2), ← term c d (e.getArg! 3)]
+    if e.isAppOfArity ``GE.ge 4 then return arr "≤" #[← term c d (e.getArg! 3), ← term c d (e.getArg! 2)]
+    if e.isAppOfArity ``GT.gt 4 then return arr "<" #[← term c d (e.getArg! 3), ← term c d (e.getArg! 2)]
+    if e.isAppOfArity ``chkSignU 4 then
+      return arr "sig" #[← term c d (e.getArg! 1), ← term c d (e.getArg! 3), ← term c d (e.getArg! 2)]
+    if e.isAppOfArity ``Cell.special 1 then return arr "special" #[← cellTree c d e.appArg!]
+    if [``inMsgOk, ``inMsgRange, ``paramOk, ``paramRange].any (e.isAppOfArity · 2) then return arr "c7" #[← term1 c d e.appArg!]
+    if e.isAppOfArity ``Slice.haveBits 2 then return arr "havebits" #[← sliceTree c d (e.getArg! 0), ← term c d (e.getArg! 1)]
+    if e.isAppOfArity ``Slice.haveRefs 2 then return arr "haverefs" #[← sliceTree c d (e.getArg! 0), ← term c d (e.getArg! 1)]
+    if e.isAppOfArity ``isValidStdMsgAddr 1 then return arr "std" #[← term c d (e.getArg! 0)]
+    if e.isAppOfArity ``Builder.canExtendBy 3 || e.isAppOfArity ``Cell.refsDepthOk 1 then return arr "room" #[]
+    if e.isAppOfArity ``MsgAddrOk 2 then return arr "anyaddr" #[← term c d (e.getArg! 1)]
+    if e.isAppOfArity ``Addr.Ok 1 then return arr "width" #[]
+    if e.isConstOf ``True then return arr "true" #[]
+    if e.isConstOf ``False then return arr "false" #[]
+    -- `∀ x, a = C x → False`: what `a` is not
+    if let some (a, w) := notA? e then return arr "nota" #[← term c d a, toJson w]
+    if e.isForall || e.isLambda then return arr "lean" #[toJson (← plain e)]
+    if e.isFVar || e.getAppFn.isFVar then return ← term c d e
+    other c d e
+where
+  notA? : Expr → Option (Expr × String)
+    | .forallE _ t (.const ``False _) _ => do
+      let (_, a, v) ← t.eq?
+      guard !a.hasLooseBVars
+      let v := if v.isAppOfArity ``Value.int 1 then v.appArg! else v
+      let w ← match v.getAppFn with
+        | .const ``Value.int _ | .const ``IntVal.num _ => some "integer"
+        | .const ``IntVal.nan _ => some "nan"
+        | .const ``Value.tuple _ => some "tuple"
+        | .const ``Value.slice _ => some "slice"
+        | .const ``Value.cell _ => some "cell"
+        | .const ``Value.builder _ => some "builder"
+        | .const ``Value.null _ => some "null"
+        | .bvar _ => some "integer"
+        | _ => none
+      return (a, w)
+    | .forallE _ _ b _ => notA? b
+    | _ => none
 
 end
 
-/-- A condition of a path. -/
-structure Cond where
-  /-- What it is about: `sender`, `signature`, `op`, `time`, `message`, `data`, `body`, `size` (enough bits or
-  references to read), `limit` (a new cell or number fits), `env` (the shape of `c7`), `def` (it names a
-  variable), `shape` (the data as given), `version`, `other`. A reading of the words, no proof. -/
-  cls : String
-  text : String
-  raw : String
-  /-- An equality or a truth that holds on the path (not a negation, not an inequality). -/
-  eq : Bool := false
-  /-- Of a `size`: of what, and how many bits. -/
-  need : Option (String × Nat) := none
-
-/-- The variable that an equation `a = b` names: `b` a variable under constructors
-(`Value.int (IntVal.num x)`, `Except.ok x`), with the other side. -/
-def defines? (named : FVarId → Bool) : (depth : Nat) → (a b : Expr) → Option (FVarId × Expr)
-  | 0, _, _ => none
-  | d + 1, a, b =>
-    let a := a.consumeMData
-    let b := b.consumeMData
-    if b.isFVar then (if named b.fvarId! then none else some (b.fvarId!, a))
-    else if [``Value.int, ``IntVal.num, ``Value.tuple, ``Value.cell, ``Value.slice, ``Value.builder].any
-        (b.isAppOfArity · 1) then
-      defines? named d (if a.getAppFn == b.getAppFn && a.getAppNumArgs == 1 then a.appArg! else a) b.appArg!
-    else if b.isAppOfArity ``Except.ok 3 || b.isAppOfArity ``Option.some 2 then defines? named d a b.appArg!
-    else none
-
-/-- `∀ x, a = C x → False`, `a = C → False`: what `a` is not. -/
-def notA? : Expr → Option (Expr × String)
-  | .forallE _ t (.const ``False _) _ => do
-    let (_, a, v) ← t.eq?
-    let v := if v.isAppOfArity ``Value.int 1 then v.appArg! else v
-    let w ← match v.getAppFn with
-      | .const ``Value.int _ | .const ``IntVal.num _ => some "an integer"
-      | .const ``IntVal.nan _ => some "NaN"
-      | .const ``Value.tuple _ => some "a tuple"
-      | .const ``Value.slice _ => some "a slice"
-      | .const ``Value.cell _ => some "a cell"
-      | .const ``Value.builder _ => some "a builder"
-      | .const ``Value.null _ => some "null"
-      | .bvar _ => some "an integer"
-      | _ => none
-    return (a, w)
-  | .forallE _ _ b _ => notA? b
-  | _ => none
-
-/-- A condition in words, or its negation. -/
-def condText (c : Ctx) : (depth : Nat) → (e : Expr) → (neg : Bool) → MetaM String
-  | 0, e, _ => plain e
-  | d + 1, e, neg => do
-    let e := e.consumeMData
-    let n := if neg then "not " else ""
-    if e.isAppOfArity ``Not 1 then return ← condText c d e.appArg! (!neg)
-    -- `∀ x, a = .slice x → False`: `a` is not a slice
-    if !neg then
-      if let some (a, w) := notA? e then return s!"{← termText c 64 a} is not {w} (shape)"
-    if e.isAppOfArity ``Decidable.decide 2 then return ← condText c d (e.getArg! 0) neg
-    if e.isAppOfArity ``Eq 3 || e.isAppOfArity ``BEq.beq 4 then
-      let a := e.appFn!.appArg!
-      let b := e.appArg!
-      if b.isConstOf ``Bool.true then return ← condText c d a neg
-      if b.isConstOf ``Bool.false then return ← condText c d a (!neg)
-      let a' := a
-      let a := strip a
-      if lit? b == some 0 && a.getAppNumArgs == 1 then
-        if a.isAppOf ``Slice.refsRemaining then
-          return s!"{← sliceText c 64 a.appArg!} has {if neg then "" else "no "}references"
-        if a.isAppOf ``Slice.bitsRemaining then
-          return s!"{← sliceText c 64 a.appArg!} {if neg then "has bits" else "is at its end"}"
-      -- the first three bits `100` (`addr_std$10`, no anycast): what `LDSTDADDR` asks of the 267 bits
-      if a.isAppOfArity ``Slice.readBits 2 && lit? (a.getArg! 1) == some 3 then
-        if ← (try withReducible (isDefEq b (toExpr (#[true, false, false] : Array Bool))) catch _ => pure false) then
-          return s!"{rangeText (← sliceText c 64 (a.getArg! 0)) "267"} is {n}a standard address"
-      return s!"{← termText c 64 a'} {if neg then "≠" else "="} {← termText c 64 b}"
-    if e.isAppOfArity ``LE.le 4 then
-      if let (some v, some 16) := (amountLen? (e.getArg! 3), lit? (e.getArg! 2)) then
-        return s!"{← termText c 64 v} {if neg then "fits" else "does not fit"} an amount (range)"
-      return s!"{← termText c 64 (e.getArg! 2)} {if neg then ">" else "≤"} {← termText c 64 (e.getArg! 3)}"
-    if e.isAppOfArity ``LT.lt 4 then
-      if let (some v, some 16) := (amountLen? (e.getArg! 2), lit? (e.getArg! 3)) then
-        return s!"{← termText c 64 v} {if neg then "does not fit" else "fits"} an amount (range)"
-      return s!"{← termText c 64 (e.getArg! 2)} {if neg then "≥" else "<"} {← termText c 64 (e.getArg! 3)}"
-    -- `0 ≤ x ∧ x < 2 ^ k`: the number fits a field
-    if e.isAppOfArity ``And 2 then
-      let lo := e.getArg! 0
-      let hi := e.getArg! 1
-      if lo.isAppOfArity ``LE.le 4 && hi.isAppOfArity ``LT.lt 4 && lo.getArg! 3 == hi.getArg! 2 then
-        if lit? (lo.getArg! 2) == some (-(2 ^ 256)) && lit? (hi.getArg! 3) == some (2 ^ 256) then
-          return s!"{← termText c 64 (hi.getArg! 2)} {if neg then "does not fit" else "fits"} an integer (range)"
-        if let (some 0, some m) := (lit? (lo.getArg! 2), lit? (hi.getArg! 3)) then
-          return s!"{← termText c 64 (hi.getArg! 2)} {if neg then "does not fit" else "fits"} {numText m} (range)"
-    -- its negation as the run has it: `¬(x < 0 ∨ 2 ^ k ≤ x)`
-    if e.isAppOfArity ``Or 2 then
-      let lo := e.getArg! 0
-      let hi := e.getArg! 1
-      if lo.isAppOfArity ``LT.lt 4 && hi.isAppOfArity ``LE.le 4 && lit? (lo.getArg! 3) == some 0 &&
-          lo.getArg! 2 == hi.getArg! 3 then
-        if let some m := lit? (hi.getArg! 2) then
-          return s!"{← termText c 64 (hi.getArg! 3)} {if neg then "fits" else "does not fit"} {numText m} (range)"
-    if e.isAppOfArity ``And 2 || e.isAppOfArity ``Or 2 then
-      let a ← condText c d (e.getArg! 0) neg
-      let b ← condText c d (e.getArg! 1) neg
-      return if e.isAppOf ``And != neg then s!"{a} and {b}" else s!"({a} or {b})"
-    if e.isAppOfArity ``chkSignU 4 then
-      return s!"{n}valid signature {← termText c 64 (e.getArg! 3)} of {← termText c 64 (e.getArg! 1)} \
-        with the key {← termText c 64 (e.getArg! 2)}"
-    if e.isAppOfArity ``Slice.haveRefs 2 || e.isAppOfArity ``Slice.haveBits 2 then
-      return s!"{← sliceText c 64 (e.getArg! 0)} has {if neg then "fewer than" else "at least"} \
-        {← termText c 64 (e.getArg! 1)} {if e.isAppOf ``Slice.haveBits then "bits" else "references"}"
-    if e.isAppOfArity ``isValidStdMsgAddr 1 then
-      return s!"{← sliceText c 64 (e.getArg! 0)} is {n}a standard address"
-    if e.isAppOfArity ``Builder.canExtendBy 3 || e.isAppOfArity ``Cell.refsDepthOk 1 then
-      return s!"{n}a new cell fits"
-    return n ++ (← termText c 64 e)
-
-/-- `n ≤ s.cell.bits.size` (enough bits to read), alone or with a comparison of the bits read: what
-is read, and how many bits it needs. -/
-def needOf (c : Ctx) (e : Expr) : MetaM (Option (String × Nat)) := do
-  let e := e.consumeMData
-  unless e.isAppOfArity ``LE.le 4 && (e.getArg! 3).isAppOfArity ``Array.size 2 &&
-    (e.getArg! 3).appArg!.isAppOfArity ``Cell.bits 1 do return none
-  let (vs, n) := linear (e.getArg! 2)
-  let mut n := n
-  for v in vs do
-    if v.isAppOfArity ``Slice.bitPos 1 then continue
-    let some k := (← termText c 64 v).toNat? | return none
-    n := n + k
-  return some (← cellText c 64 (e.getArg! 3).appArg!.appArg!, n)
-
-/-- The hypothesis `ty` of a path as a condition. -/
-def condOf (c : Ctx) (ty : Expr) : MetaM Cond := do
-  let raw ← plain ty 4000
-  -- (`enough bits ∧ the bits are ...`: the second part says it)
-  let ty' := ty.consumeMData
-  let body? ← do
-    let (inner, neg) := if ty'.isAppOfArity ``Not 1 then (ty'.appArg!.consumeMData, true) else (ty', false)
-    if inner.isAppOfArity ``And 2 && (inner.getArg! 1).isAppOfArity ``Eq 3 then
-      if (← needOf c (inner.getArg! 0)).isSome then pure (some (inner.getArg! 1, neg)) else pure none
-    else pure none
-  let text ← match body? with
-    | some (b, neg) => condText c 64 b neg
-    | none => condText c 64 ty false
-  let has (n : Name) : Bool := (ty.find? (·.isAppOf n)).isSome
-  let hasText (s : String) : Bool := (text.splitOn s).length > 1
-  let isEq := !ty'.isAppOfArity ``Not 1 &&
-    (ty'.isAppOfArity ``Eq 3 && !(ty'.getArg! 2).isConstOf ``Bool.false || body?.isSome)
-  let need ← needOf c ty
-  let cls :=
-    if (ty.find? fun x => x.isAppOfArity ``Cell.special 1).isSome then "shape"
-    else if need.isSome then "size"
-    else if has ``chkSignU then "signature"
-    else if has ``Builder.canExtendBy || has ``Cell.refsDepthOk then "limit"
-    else if (ty.find? fun x => x.isAppOfArity ``LT.lt 4 && (x.getArg! 2).isAppOf ``cellHash).isSome then "limit"
-    else if hasText "(range)" then "limit"
-    else if hasText "(shape)" then "env"
-    else if hasText "size of params" || hasText "size of in_msg" || hasText "params" || hasText "in_msg.size" || hasText "size in_msg" then "env"
-    else if hasText "is a standard address" || hasText "is not a standard address" then "size"
-    else if hasText "sender" then "sender"
-    else if hasText "now" then "time"
-    else if has ``Slice.refsRemaining || has ``Slice.bitsRemaining || has ``Slice.haveRefs || hasText "size" then "size"
-    else if hasText "body[0:32]" then "op"
-    else if hasText "in_msg" || hasText "msg" || hasText "incoming_value" then "message"
-    else if hasText "data" then "data"
-    else if hasText "body" then "body"
-    else if hasText "gv" then "version"
-    else "other"
-  return { cls, text := if need.isSome then s!"{need.get!.1} has at least {need.get!.2} bits" else text, raw, eq := isEq, need }
-
-/-- An output action. -/
-structure Act where
-  kind : String
-  mode : String := ""
-  modeVal : Option Nat := none
-  fields : Array (String × String) := #[]
-  raw : String := ""
-
-/-- The fields of a message that the contract builds (`int_msg_info$0`: bounce, destination, value, the
-rest), read from the fields of its bits as written; else the message as it is. -/
-def messageFields (c : Ctx) (msg : Expr) : MetaM (Array (String × String)) := do
-  unless msg.isAppOfArity ``Cell.mkOrdinary 2 do return #[("message", ← cellText c 64 msg)]
-  let segs := joinAmounts (← segments c 64 (msg.getArg! 0))
-  let refs ← refsText c 64 (msg.getArg! 1)
-  let all := ", ".intercalate (segs.toList.map (·.text) ++ refs)
-  let front := (segs.toList.takeWhile (·.lit.isSome)).flatMap fun s => s.lit.getD []
-  let mut rest := segs.toList.dropWhile (·.lit.isSome)
-  unless front.take 1 == [false] && front.length ≥ 6 && (front.drop 4).take 2 == [false, false] do
-    return #[("message", all)]
-  let after := front.drop 6
-  let mut dest := ""
-  if after.isEmpty then
-    if let s :: r := rest then dest := s.text; rest := r
-  else if after.take 3 == [true, false, false] then
-    match rest with
-    | a :: b :: r => if a.len == some 8 && b.len == some 256 then dest := s!"{a.text} {b.text}"; rest := r
-    | _ => pure ()
-  if dest.isEmpty then return #[("message", all)]
-  let mut out := #[("bounce", toString (front[2]?.getD false)), ("destination", dest)]
-  -- `Grams`: 4 bits of the length in bytes, the amount
-  match rest with
-  | s :: r =>
-    if let some bs := s.lit then
-      if bs.take 4 == [false, false, false, false] then
-        out := out.push ("value", "0")
-        rest := r
-    else if s.text.startsWith "coins " then
-      out := out.push ("value", s.num.getD s.text)
-      rest := r
-  | [] => pure ()
-  return out.push ("rest", ", ".intercalate (rest.map (·.text) ++ refs))
-
-/-- The action list `c5`, the first action first; a list it goes on from (`list`) first. -/
-def actsOf (c : Ctx) : (depth : Nat) → Expr → MetaM (Array Act)
-  | 0, e => return #[{ kind := "list", raw := ← plain e }]
+/-- The action list `c5`, the first action first; a list it goes on from first. -/
+def actions (c : Ctx) : (depth : Nat) → Expr → MetaM (Array Json)
+  | 0, e => return #[Json.mkObj [("kind", toJson "list"), ("raw", toJson (← plain e))]]
   | d + 1, e => do
     let e := e.consumeMData
     if e.isConstOf ``Cell.empty then return #[]
     let raw ← plain e 4000
-    let act (kind : String) (prev : Nat) (mode : Option Nat) (fields : Array (String × String)) : MetaM (Array Act) := do
-      let before ← actsOf c d (e.getArg! prev)
-      match mode with
-      | some i => return before.push { kind, mode := ← termText c 64 (e.getArg! i), modeVal := (lit? (e.getArg! i)).map Int.toNat, fields, raw }
-      | none => return before.push { kind, fields, raw }
-    if e.isAppOfArity ``OutAction.sendMsg 3 then return ← act "send" 1 (some 0) (← messageFields c (e.getArg! 2))
+    let act (kind : String) (prev : Nat) (fields : List (String × Json)) : MetaM (Array Json) := do
+      return (← actions c d (e.getArg! prev)).push (Json.mkObj ([("kind", toJson kind), ("raw", toJson raw)] ++ fields))
+    if e.isAppOfArity ``OutAction.sendMsg 3 then
+      return ← act "send" 1 [("mode", ← term c 64 (e.getArg! 0)), ("message", ← cellTree c 64 (e.getArg! 2))]
     if e.isAppOfArity ``OutAction.reserve 3 then
-      return ← act "reserve" 2 (some 0) #[("amount", ← termText c 64 (e.getArg! 1))]
+      return ← act "reserve" 2 [("mode", ← term c 64 (e.getArg! 0)), ("amount", ← term c 64 (e.getArg! 1))]
     if e.isAppOfArity ``OutAction.reserveExtra 4 then
-      return ← act "reserve" 2 (some 0) #[("amount", ← termText c 64 (e.getArg! 1)), ("extra", ← termText c 64 (e.getArg! 3))]
-    if e.isAppOfArity ``OutAction.setCode 2 then return ← act "setcode" 0 none #[("code", ← cellText c 64 (e.getArg! 1))]
+      return ← act "reserve" 2 [("mode", ← term c 64 (e.getArg! 0)), ("amount", ← term c 64 (e.getArg! 1)), ("extra", ← term c 64 (e.getArg! 3))]
+    if e.isAppOfArity ``OutAction.setCode 2 then return ← act "setcode" 0 [("code", ← cellTree c 64 (e.getArg! 1))]
     if e.isAppOfArity ``OutAction.setLibCode 3 then
-      return ← act "setlibcode" 1 (some 0) #[("code", ← cellText c 64 (e.getArg! 2))]
+      return ← act "setlibcode" 1 [("mode", ← term c 64 (e.getArg! 0)), ("code", ← cellTree c 64 (e.getArg! 2))]
     if e.isAppOfArity ``OutAction.changeLib 3 then
-      return ← act "changelib" 1 (some 0) #[("hash", ← termText c 64 (e.getArg! 2))]
-    return #[{ kind := "list", fields := #[("from", ← cellText c 64 e)], raw }]
+      return ← act "changelib" 1 [("mode", ← term c 64 (e.getArg! 0)), ("library", ← term c 64 (e.getArg! 2))]
+    return #[Json.mkObj [("kind", toJson "list"), ("from", ← term c 64 e), ("raw", toJson raw)]]
 
-/-- The fields of the data at the start by its bits: `data.seqno` where the term is a field of the
-data's description, else `data.field0`, ... by position. -/
-def fieldNames (c : Ctx) (bits : Expr) : MetaM (Array (Expr × String × Option Nat)) := do
-  let segs ← segments { c with fields := #[] } 64 bits
-  return segs.zipIdx.map fun (s, i) =>
-    let nm := s.num.getD ""
-    let nm := if s.lit.isSome then s.text
-      else if nm.startsWith "data." && !nm.contains ' ' && !nm.contains '(' then nm else s!"data.field{i}"
-    (s.term, nm, s.len)
+/-! ## The layouts of a path -/
 
-/-- How many fields of `a` and of `b` from the front make groups that end at the same bit, as pairs of
-their ends; stops at a field whose length is not known. -/
-def commonEnds (a b : Array (Option Nat)) : Array (Nat × Nat) := Id.run do
-  let ends (x : Array (Option Nat)) : Array Nat := Id.run do
-    let mut out := #[]
-    let mut n := 0
-    for l in x do
-      let some k := l | break
-      n := n + k
-      out := out.push n
-    return out
-  let ea := ends a
-  let eb := ends b
+/-- What a path says, its equations of variables used up: its conditions (`none`: used up), its layouts. -/
+structure View where
+  ctx : Ctx
+  conds : Array (Option Expr)
+  body : Expr
+  layouts : Array Json
+  deriving Inhabited
+
+/-- The names of the parts of the cell `x`, `name` of its own, by the conditions `tys` that say its bits and its references
+(`c.bits = ...`, each view of it), and of its references that are cells the path knows. -/
+def nameCell (tys : Array Expr) (sizes : Std.HashMap Expr Expr) : (depth : Nat) → (x : Expr) → (name : String) → (skip : Nat) →
+    (c : Ctx) → (out : Array Json) → MetaM (Ctx × Array Json)
+  | 0, _, _, _, c, out => return (c, out)
+  | d + 1, x, name, skip, c, out => do
+    let mut c := { c with cells := c.cells.insert x name }
+    let mut out := out
+    let rhs (f : Name) : Array Expr := tys.filterMap fun ty => match ty.eq? with
+      | some (_, l, r) => if l.isAppOfArity f 1 && l.appArg! == x then some r else none
+      | none => none
+    for S in rhs ``Cell.bits do
+      let mut parts := appended S
+      let mut start : Lin := {}
+      if skip > 0 then
+        for p in parts.extract 0 skip do start := start.add (← partSize sizes p)
+        parts := parts.extract skip parts.size
+      let (c', l) ← layoutOf c name parts sizes start
+      c := c'
+      out := out.push (Json.mkObj [("cell", toJson name), ("fields", Json.arr l)])
+    for R in rhs ``Cell.refs do
+      let mut i := 0
+      for p in appended R do
+        if let some l := litArray? p then
+          for r in l do
+            if !c.cells.contains r then
+              let (c', out') ← nameCell tys sizes d r s!"{name}^{i}" 0 c out
+              c := c'; out := out'
+            i := i + 1
+        else if p.isAppOfArity ``Field.refs 1 && p.appArg!.isAppOfArity ``Field.dict 1 then i := i + 1
+    return (c, out)
+
+/-- Whether `ty` is the equation `x = t` of one of the variables `xs` that `t` does not mention. -/
+def eqOf? (xs : Array Expr) (ty : Expr) : Option (Expr × Expr) := do
+  let (_, a, b) ← ty.eq?
+  if a.isFVar && xs.contains a && !b.containsFVar a.fvarId! then return (a, b)
+  if b.isFVar && xs.contains b && !a.containsFVar b.fvarId! then return (b, a)
+  none
+
+/-- The conditions `tys` and the outcome `body` of a path over the variables `xs` read (see `View`). `inputs`: the
+parameters of the map, by their names; `known`: what they are called already (the parameters of a loop). -/
+def viewPath (inputs xs : Array Expr) (tys : Array Expr) (body : Expr) (known : Ctx := {}) : MetaM View := do
+  let mut conds : Array (Option Expr) := tys.map some
+  let mut body := body
+  let mut c : Ctx := known
+  let nameOf (x : Expr) : MetaM String := return toString (← x.fvarId!.getUserName).eraseMacroScopes
+  -- the equations of variables used: each variable replaced by its term everywhere
+  let mut data? : Option Expr := none
+  let mut slices : Array (String × Expr) := #[]
+  for _ in [0:conds.size + 1] do
+    let mut found : Option (Nat × Expr × Expr) := none
+    for (t?, i) in conds.zipIdx do
+      let some ty := t? | continue
+      let ty := ty.consumeMData
+      -- (an input stays as it is where it is compared; what it is made of is noted)
+      if let some (x, t) := eqOf? (inputs ++ xs) ty then
+        -- (`now = 5`, `bounced = true`: a condition on an input, not what a variable is)
+        if inputs.contains x && !((t.isAppOfArity ``Option.some 2 && (← nameOf x) == "data") || t.isAppOfArity ``Slice.mk 3 ||
+            (t.isFVar && xs.contains t)) then
+          continue
+        found := some (i, x, t)
+        break
+    let some (i, x, t) := found | break
+    if inputs.contains x then
+      let n ← nameOf x
+      if n == "data" && t.isAppOfArity ``Option.some 2 then data? := some t.appArg!
+      else if t.isAppOfArity ``Slice.mk 3 then slices := slices.push (n, t)
+      else if t.isFVar && xs.contains t then
+        -- the input's name for the variable
+        body := body.replaceFVar t x
+        conds := (conds.set! i none).map (·.map (·.replaceFVar t x))
+        data? := data?.map (·.replaceFVar t x)
+        slices := slices.map fun (n, s) => (n, s.replaceFVar t x)
+        continue
+    conds := (conds.set! i none).map (·.map (·.replaceFVar x t))
+    body := body.replaceFVar x t
+    data? := data?.map (·.replaceFVar x t)
+    slices := slices.map fun (n, s) => (n, s.replaceFVar x t)
+  let tys := conds.filterMap id
+  let mut sizes : Std.HashMap Expr Expr := {}
+  for ty in tys do
+    if let some (_, a, b) := ty.eq? then
+      if a.isAppOfArity ``Array.size 2 && a.appArg!.isFVar then sizes := sizes.insert a.appArg! b
+  for ty in tys do
+    if ty.isAppOfArity ``MsgAddrOk 2 then
+      let ps := appended ty.appArg!
+      if ps.size > 1 then c := { c with addrs := c.addrs.push ps }
+  -- the cells, those of the inputs first
   let mut out := #[]
-  for (n, i) in ea.zipIdx do
-    if let some j := eb.idxOf? n then out := out.push (i + 1, j + 1)
-  return out
+  if let some d := data? then
+    let d := d.consumeMData
+    if d.isFVar then
+      let r ← nameCell tys sizes 32 d "data" 0 c out
+      c := r.1; out := r.2
+    else c := { c with cells := c.cells.insert d "data" }
+  for x in inputs do
+    let n ← nameOf x
+    if c.names.contains x || c.cells.contains x then continue
+    if (← inferType x).isConstOf ``Cell then
+      let r ← nameCell tys sizes 32 x n 0 c out
+      c := r.1; out := r.2
+  for (n, s) in slices do
+    let cell := s.getArg! 0
+    -- what is before the slice: the parts up to its position
+    let r ← nameCell tys sizes 32 cell n 1 c out
+    c := r.1; out := r.2
+    c := { c with names := c.names.insert s (arr "slice" #[toJson n, toJson "0", toJson 0]) }
+    -- (its references count from its first one)
+    let r := s.getArg! 2
+    if r.isFVar && !c.names.contains r then c := { c with names := c.names.insert r (arr "n" #[toJson (0 : Nat)]) }
+  for x in inputs do
+    let n ← nameOf x
+    if c.names.contains x then continue
+    if (← inferType x).isConstOf ``Slice then
+      let cell := mkApp (mkConst ``Slice.cell) x
+      c := { c with names := c.names.insert x (arr "slice" #[toJson n, toJson "0", toJson (0 : Nat)])
+                    cells := c.cells.insert cell n
+                    offsets := c.offsets.push (n, { terms := #[(mkApp (mkConst ``Slice.bitPos) x, 1)] }, "0") }
+  -- the references of a slice the run took one by one (`check_map_ref`; the variable of each is replaced by what it is), those of
+  -- such a reference after it
+  for _ in [0:8] do
+    let mut more := false
+    for ty in tys do
+      let some (_, l, _) := ty.eq? | continue
+      unless l.isAppOfArity ``Cell.bits 1 do continue
+      let x := l.appArg!
+      unless x.isAppOfArity ``getElem! 8 && (x.getArg! 6).isAppOfArity ``Cell.refs 1 && !c.cells.contains x do continue
+      let some n := c.cells[(x.getArg! 6).appArg!]? | continue
+      -- (counted from the first one of the slice)
+      let i ← linOf (x.getArg! 7)
+      if i.terms.all fun (e, _) => (c.names[e]?).any (· == arr "n" #[toJson (0 : Nat)]) || e.isAppOfArity ``Slice.refPos 1 then
+        let p ← nameCell tys sizes 32 x s!"{n}^{i.const}" 0 c out
+        c := p.1; out := p.2
+        more := true
+    unless more do break
+  let mut k := 0
+  for ty in tys do
+    let some (_, l, _) := ty.eq? | continue
+    unless (l.isAppOfArity ``Cell.bits 1 || l.isAppOfArity ``Cell.refs 1) && l.appArg!.isFVar do continue
+    let x := l.appArg!
+    if c.cells.contains x then continue
+    k := k + 1
+    let r ← nameCell tys sizes 32 x s!"cell{k}" 0 c out
+    c := r.1; out := r.2
+  -- what the layouts say is no condition any more
+  let left := conds.map fun t? => t?.bind fun ty => match ty.eq? with
+    | some (_, l, r) =>
+      if l == r || l.isAppOfArity ``Cell.bits 1 || l.isAppOfArity ``Cell.refs 1 || (l.isAppOfArity ``Array.size 2 && l.appArg!.isFVar) then none
+      else some ty
+    | none => some ty
+  return { ctx := c, conds := left, body, layouts := out }
 
-/-- The fields `new` next to the fields `old` they are in the place of: groups of both that take the same bits,
-from the front and from the back; what is left between, if a length is not known, is one group. -/
-def alignFields (old : Array (String × Option Nat)) (new : Array Seg) : Array (String × String × Bool) := Id.run do
-  let front := commonEnds (old.map (·.2)) (new.map (·.len))
-  let back := (commonEnds (old.map (·.2)).reverse (new.map (·.len)).reverse).map
-    fun (i, j) => (old.size - i, new.size - j)
-  let (f1, f2) := front.back?.getD (0, 0)
-  let cuts := front ++ (back.reverse.filter fun (i, j) => i ≥ f1 && j ≥ f2) ++ #[(old.size, new.size)]
-  let mut out := #[]
-  let mut a := (0, 0)
-  for (i, j) in cuts do
-    if i == a.1 && j == a.2 then continue
-    let names := ((old.extract a.1 i).map (·.1)).toList
-    let texts := ((new.extract a.2 j).map (·.text)).toList
-    out := out.push (" ".intercalate names, " ".intercalate texts, names != texts)
-    a := (i, j)
-  return out
+/-- The slice that `a` parses as an address (`REWRITESTDADDR`, `REWRITEVARADDR`: `Slice.parseMessageAddr`, then the workchain and the
+account): `a = .ok (workchain, account)`. -/
+def parsedAddr? (a : Expr) : Option Expr := do
+  guard (a.isAppOf ``bind || a.isAppOf ``Except.bind)
+  let f ← a.find? (·.isAppOfArity ``Slice.parseMessageAddr 2)
+  guard (a.find? fun x => x.isConstOf ``rewriteMessageAddr256 || x.isConstOf ``rewriteMessageAddr).isSome
+  guard !f.hasLooseBVars
+  return f.getArg! 0
 
-/-- The JSON of a condition. -/
-def Cond.json (x : Cond) : Json :=
-  Json.mkObj ([("class", toJson x.cls), ("text", toJson x.text), ("raw", toJson x.raw), ("eq", toJson x.eq)] ++
-    match x.need with
-    | some (b, n) => [("of", toJson b), ("bits", toJson n)]
-    | none => [])
+/-- The variable that an equation `a = b` names: `b` a variable under constructors (`Value.int (IntVal.num x)`), with the
+other side. -/
+def defines? (c : Ctx) : (depth : Nat) → (a b : Expr) → Option (Expr × Expr)
+  | 0, _, _ => none
+  | d + 1, a, b =>
+    let a := a.consumeMData
+    let b := b.consumeMData
+    if b.isFVar then (if c.names.contains b || c.cells.contains b then none else some (b, a))
+    else if [``Value.int, ``IntVal.num, ``Value.tuple, ``Value.cell, ``Value.slice, ``Value.builder].any
+        (b.isAppOfArity · 1) then
+      defines? c d (if a.getAppFn == b.getAppFn && a.getAppNumArgs == 1 then a.appArg! else a) b.appArg!
+    else if b.isAppOfArity ``Except.ok 3 || b.isAppOfArity ``Option.some 2 then defines? c d a b.appArg!
+    else none
 
-/-- The JSON of an action. -/
-def Act.json (a : Act) : Json :=
-  Json.mkObj [("kind", toJson a.kind), ("mode", toJson a.mode), ("modeValue", toJson a.modeVal),
-    ("fields", Json.arr (a.fields.map fun (k, v) => Json.arr #[toJson k, toJson v])), ("raw", toJson a.raw)]
+/-- `v[i]` of the parameters of `c7` and of its tuple of the message as `["param", i]`, `["inmsg", i]`. -/
+def nameParams : (depth : Nat) → (j : Json) → Json
+  | 0, j => j
+  | d + 1, .arr xs =>
+    let xs := xs.map (nameParams d)
+    match xs with
+    | #[.str "at", .arr #[.str "params"], .arr #[.str "n", i]] =>
+      if i == toJson (17 : Nat) then .arr #[.str "inmsgs"] else .arr #[.str "param", i]
+    | #[.str "at", .arr #[.str "inmsgs"], .arr #[.str "n", i]] => .arr #[.str "inmsg", i]
+    | _ => .arr xs
+  | d + 1, .obj kvs => .obj (kvs.foldl (fun m k v => m.insert k (nameParams d v)) ∅)
+  | _, j => j
 
-/-- A term with the definitions of the data's description (`d.encode`, `d.bits`) unfolded down to its
-bits and references. -/
-def unfoldData : (depth : Nat) → Expr → MetaM Expr
-  | 0, e => pure e
-  | d + 1, e => do
-    if e.isAppOfArity ``Cell.mkOrdinary 2 then
-      return mkApp2 e.getAppFn (← unfoldData d (e.getArg! 0)) (e.getArg! 1)
-    if e.isAppOfArity ``HAppend.hAppend 6 then
-      return mkAppN e.getAppFn #[e.getArg! 0, e.getArg! 1, e.getArg! 2, e.getArg! 3, ← unfoldData d (e.getArg! 4), ← unfoldData d (e.getArg! 5)]
-    if let .const n _ := e.getAppFn then
-      unless [``natToBits, ``twosBits, ``Slice.readBits, ``List.toArray, ``Cell.bits, ``Array.extract, ``Cell.empty].contains n do
-        if let some e' ← unfoldDefinition? e then return ← unfoldData d e'.headBeta
-    return e
+/-- What the trees call the fields of the environment that are inputs of a map (`tools/contract-map`): the sender as the field
+of the message it is, the entries of `c7[0]` as such. The other fields of the header are named by the layout of the message. -/
+def envNames : List (Name × Json) :=
+  [(`src, arr "f" #[toJson "msg", toJson "4", toJson "addr", Json.null]), (`bounced, arr "isbounced" #[]), (`bounce, arr "inmsg" #[toJson (0 : Nat)]),
+   (`value, arr "v" #[toJson "val"]), (`balance, arr "v" #[toJson "bal"]), (`now, arr "param" #[toJson (3 : Nat)]),
+   (`blockLt, arr "param" #[toJson (4 : Nat)]), (`lt, arr "param" #[toJson (5 : Nat)]), (`myAddr, arr "param" #[toJson (8 : Nat)]),
+   (`myAddrExact, arr "param" #[toJson (8 : Nat)]), (`configRoot, arr "param" #[toJson (9 : Nat)]), (`storageFees, arr "param" #[toJson (12 : Nat)]),
+   (`prevBlocks, arr "param" #[toJson (13 : Nat)]), (`duePayment, arr "param" #[toJson (15 : Nat)]), (`params, arr "params" #[])]
 
-/-- Whether `e` is the variable named `n`. -/
-def isInput (e : Expr) (n : Name) : MetaM Bool := do
-  unless e.isFVar do return false
-  return (← e.fvarId!.getUserName).eraseMacroScopes == n
-
-/-- The words for a variable `f` of the description of the data (`∃ d : Data, data = some d.encode`):
-`data`, whose fields are `data.seqno`, ...; a variable that is a field itself (`∃ seqno, ...`), `data.seqno`. -/
-def dataVar (f : FVarId) : MetaM String := do
-  let ty ← whnfR (← f.getType)
-  let env ← getEnv
-  let isStruct := match ty.getAppFn with
-    | .const n _ => isStructure env n
-    | _ => false
-  if isStruct then return "data"
-  return s!"data.{(← f.getUserName).eraseMacroScopes}"
-
-/-- A path of `run` as JSON: its conditions in their order with the events between them, its outcome.
-`dataFn`: of a loop, the data at the start as a function of parameters of the loop, by their names. -/
-def pathJson (run : MapRun) (p : MapPath) (dataFn : Option (Array Name × Expr) := none) : MetaM Json := do
+/-- A path of `run` as JSON. `known`: what the arguments of its predicate are called (of a loop, where it is
+entered). -/
+def pathJson (run : MapRun) (p : MapPath) (known : Array (Option Json) := #[]) : MetaM Json := do
   let np := run.params.size
-  forallBoundedTelescope p.type (some (np + p.binders.size)) fun fs body => do
+  forallBoundedTelescope p.type (some (np + p.binders.size)) fun fs body0 => do
     let ps := fs.extract 0 np
     let bs := fs.extract np fs.size
-    let mut c : Ctx := {}
-    -- the data at the start and its fields
-    let setData (c : Ctx) (cell : Expr) : MetaM Ctx := do
-      let mut c := { c with data := some cell }
-      for f in (collectFVars {} cell).fvarIds do c := { c with names := c.names.insert f (← dataVar f) }
-      let cell' ← unfoldData 32 cell
-      if cell'.isAppOfArity ``Cell.mkOrdinary 2 then c := { c with fields := ← fieldNames c (cell'.getArg! 0) }
-      return c
-    let mut data0 : Option Expr := none
-    if let some (names, fn) := dataFn then
-      let args ← names.mapM fun n => ps.findM? fun x => return (← x.fvarId!.getUserName).eraseMacroScopes == n
-      if args.all (·.isSome) then c ← setData c (fn.beta (args.filterMap id))
-    for (b, (isC, _)) in bs.zip p.binders do
-      unless isC do continue
-      let some (_, a, v) := (← inferType b).eq? | continue
-      unless a.isFVar && ps.contains a && v.isAppOfArity ``Option.some 2 do continue
-      unless (← a.fvarId!.getUserName).eraseMacroScopes == `data do continue
-      let cell := v.appArg!
-      data0 := some cell
-      c ← setData c cell
+    let mut c0 : Ctx := {}
+    let nq := ((← forallTelescope body0 fun _ concl => return concl.getAppFn.constName?).bind fun n =>
+      (run.nodes.find? (·.name == n)).map (·.nloops)).getD 0
+    let head ← forallTelescope body0 fun _ concl => return concl.getAppArgs.extract nq concl.getAppNumArgs
+    for (x, j?) in head.zip known do
+      if let some j := j? then
+        if x.isFVar && !c0.names.contains x then c0 := { c0 with names := c0.names.insert x j }
+    for x in ps do
+      if let some (_, j) := envNames.find? (·.1 == (← x.fvarId!.getUserName).eraseMacroScopes) then
+        c0 := { c0 with names := c0.names.insert x j }
+    let isC (i : Nat) : Bool := (p.binders[i]?).any (·.1)
+    let cs := (Array.range bs.size).filter isC
+    let xs := ((Array.range bs.size).filter fun i => !isC i).map (bs[·]!)
+    let tys ← cs.mapM fun i => do instantiateMVars (← inferType bs[i]!)
+    let v ← viewPath ps xs tys body0 c0
+    let mut c := v.ctx
     let mut trail : Array Json := #[]
     for t in p.trail do
       match t with
       | .inr e => trail := trail.push (Json.mkObj [("event", toJson e.what), ("pos", toJson e.pos)])
       | .inl i =>
-        let some b := bs[i]? | continue
-        let ty ← instantiateMVars (← inferType b)
-        if let some (_, a, v) := ty.eq? then
-          if v.isAppOfArity ``Option.some 2 && data0 == some v.appArg! then
-            trail := trail.push ({ cls := "shape", text := "the data is as given", raw := ← plain ty 4000 } : Cond).json
+        let some k := cs.idxOf? i | continue
+        let some ty := (v.conds[k]?).join | continue
+        let raw ← plain ty 4000
+        if let some (_, a, b) := ty.eq? then
+          if let some s := parsedAddr? a then
+            let sT ← sliceTree c 64 s
+            if b.isAppOfArity ``Except.ok 3 && b.appArg!.isAppOfArity ``Prod.mk 4 then
+              for (v, w) in [(strip (b.appArg!.getArg! 2), "workchain"), (strip (b.appArg!.getArg! 3), "account")] do
+                let t := arr w #[sT]
+                if v.isFVar && !c.names.contains v then
+                  c := { c with names := c.names.insert v t }
+                  trail := trail.push (Json.mkObj [("def", t), ("raw", toJson raw)])
+                else trail := trail.push (Json.mkObj [("cond", arr "=" #[t, ← term c 64 v]), ("raw", toJson raw)])
+            else trail := trail.push (Json.mkObj [("cond", arr "not" #[arr "std" #[sT]]), ("raw", toJson raw)])
             continue
-          let names := c.names
-          let named := fun f => names.contains f || ps.any (· == mkFVar f)
-          if a.isAppOfArity ``Slice.skipStdMessageAddr 1 && v.isAppOf ``Except.ok then
-            trail := trail.push ({ cls := "size", text := s!"{rangeText (← sliceText c 64 a.appArg!) "267"} is a standard address", raw := ← plain ty 4000 } : Cond).json
+          if let some (x, t) := (defines? c 8 a b).orElse fun _ => defines? c 8 b a then
+            -- a variable that stands for an entry of a tuple and the like
+            let isC7 := (← plain t) == "c7"
+            let nm ← if isC7 then pure (arr "params" #[]) else pure (nameParams 200 (← term c 64 t))
+            c := { c with names := c.names.insert x nm }
+            trail := trail.push (Json.mkObj [("def", nm), ("raw", toJson raw)])
             continue
-          if let some (f, other) := (defines? named 8 a v).orElse fun _ => defines? named 8 v a then
-            let nm ← if other.isAppOf ``Slice.skipStdMessageAddr || other.isAppOf ``Slice.skipMessageAddr then
-                pure s!"(after the address at {← sliceText c 64 (other.getArg! 0)})"
-              else if ← isInput other `c7 then pure "params"
-              else termText c 64 other
-            trail := trail.push ({ cls := "def", text := s!"{(← f.getUserName).eraseMacroScopes} := {nm}", raw := ← plain ty 4000 } : Cond).json
-            c := { c with names := c.names.insert f nm }
-            continue
-        trail := trail.push (← condOf c ty).json
-    let outcome ← outcomeJson c body
+        trail := trail.push (Json.mkObj [("cond", ← cond c 64 ty), ("raw", toJson raw)])
+    for (f, e) in c.written do c := { c with same := c.same.push (arr "=" #[f, ← term { c with addrs := #[] } 64 e]) }
+    trail := (c.same.map fun s => Json.mkObj [("cond", s), ("raw", toJson "the layouts of the cells")]) ++ trail
     let kind := match p.kind with
       | .commit => "commit"
       | .call _ => "loop"
       | .again => "again"
+      | .outer => "outer"
       | .unmapped _ => "unmapped"
       | .fail => "fail"
-    return Json.mkObj [("constructor", toJson (if p.ctor.isAnonymous then "" else toString p.ctor)), ("kind", toJson kind),
+    let outcome ← outcomeJson c v.body
+    return nameParams 200 <| Json.mkObj [("constructor", toJson (if p.ctor.isAnonymous then "" else toString p.ctor)), ("kind", toJson kind),
       ("why", toJson (match p.kind with | .unmapped w => w | _ => "")),
-      ("pos", toJson p.pos), ("trail", Json.arr trail), ("outcome", outcome)]
+      ("pos", toJson p.pos), ("trail", Json.arr trail), ("layouts", Json.arr v.layouts), ("outcome", outcome)]
 where
-  /-- The fields of the bits of the cell `e`, with their lengths. -/
-  segsJson (c : Ctx) (e : Expr) : MetaM Json := do
-    unless e.isAppOfArity ``Cell.mkOrdinary 2 do return Json.null
-    let segs := joinAmounts (← segments c 64 (e.getArg! 0))
-    return Json.arr (segs.map fun s => Json.arr #[toJson (s.num.getD s.text), toJson s.len])
   /-- The outcome of a path. -/
   outcomeJson (c : Ctx) (body : Expr) : MetaM Json := forallTelescope body fun es concl => do
     let a := concl.getAppArgs
     let ec := a[a.size - 3]!
-    let mut o : List (String × Json) := [("exit", toJson (← termText c 64 ec))]
+    let mut o : List (String × Json) := [("exit", ← term c 64 ec)]
     match p.kind with
     | .commit =>
       let c4 := a[a.size - 2]!
       let c5 := a[a.size - 1]!
-      let mut fields : Array Json := #[]
-      let c4' ← unfoldData 32 c4
-      if c4'.isAppOfArity ``Cell.mkOrdinary 2 && !c.fields.isEmpty then
-        let new ← segments c 64 (c4'.getArg! 0)
-        for (n, t, ch) in alignFields (c.fields.map (·.2)) new do
-          fields := fields.push (Json.mkObj [("name", toJson n), ("new", toJson t), ("changed", toJson ch)])
       let mut extra := #[]
       for e in es do
         let ty ← inferType e
-        if ← isProp ty then extra := extra.push (toJson (← condText c 64 ty false))
-      o := o ++ [("extra", Json.arr extra), ("dataUnchanged", toJson (c.data == some c4)),
-        ("data", toJson (← cellText { c with data := none } 64 c4')),
-        ("dataSegments", ← segsJson { c with data := none } c4'),
-        ("dataFields", Json.arr fields), ("dataRaw", toJson (← plain c4 8000)),
-        ("actions", Json.arr ((← actsOf c 300 c5).map Act.json)), ("actionsRaw", toJson (← plain c5 8000))]
-    | .call _ | .again =>
+        if ← isProp ty then extra := extra.push (← cond c 64 ty)
+      o := o ++ [("extra", Json.arr extra), ("data", ← cellTree c 64 c4), ("dataRaw", toJson (← plain c4 8000)),
+        ("actions", Json.arr (← actions c 300 c5)), ("actionsRaw", toJson (← plain c5 8000))]
+    | .call _ | .again | .outer =>
       -- the loop's node and its arguments, the action list by its actions
-      let h ← inferType es[3]!
+      let h := (← inferType es[3]!).headBeta
       let some n := h.getAppFn.constName? | pure ()
-      let names := ((run.nodes.find? (·.name == n)).map (·.params)).getD #[]
+      let some node := run.nodes.find? (·.name == n) | pure ()
       let mut args : Array Json := #[]
-      for (e, nm) in (h.getAppArgs.extract 0 (h.getAppNumArgs - 3)).zip names do
-        let mut arg := [("name", toJson (toString nm)), ("new", toJson (← termText c 64 e))]
-        if nm == `acts then
-          let l ← actsOf c 300 e
-          arg := arg ++ [("actions", Json.arr (l.map Act.json))]
+      for (e, nm) in (h.getAppArgs.extract node.nloops (h.getAppNumArgs - 3)).zip node.params do
+        let mut arg := [("name", toJson (toString nm)), ("new", ← term c 64 e)]
+        if nm == `acts then arg := arg ++ [("actions", Json.arr (← actions c 300 e))]
         args := args.push (Json.mkObj arg)
       o := o ++ [("loop", toJson (toString n)), ("args", Json.arr args), ("continues", toJson (← plain h 4000))]
     | _ => pure ()
     return Json.mkObj o
 
-/-- The loops of a map: a node each, its ends (with the nodes after the loop unfolded) as paths whose
-outcome is one of the loop's predicate. -/
+/-- The loops of a map: a node each, its ends (with the nodes after the loop and in it unfolded) as paths whose
+outcome is one of the loop's predicate. A loop in a loop has its predicate as a parameter: it is taken where the
+loop around goes on in it. -/
 def loopRuns (run : MapRun) : MetaM (Array (MapNode × Array MapPath)) := do
   let table := run.nodes.foldl (fun t n => t.insert n.name n) ({} : Std.HashMap Name MapNode)
-  let mut out := #[]
-  for n in run.nodes do
-    unless n.loop do continue
+  let out ← IO.mkRef (#[] : Array (MapNode × Array MapPath))
+  -- the loops to go through, with the predicates of those around
+  let todo ← IO.mkRef ((run.nodes.reverse.filter fun n => n.loop && n.nloops == 0).toList.map fun n => (n, (#[] : Array Expr)))
+  let done ← IO.mkRef ({} : Std.HashSet Name)
+  for _ in [0:100000] do
+    let (n, qs) :: rest := ← todo.get | break
+    todo.set rest
+    if (← done.get).contains n.name then continue
+    done.modify (·.insert n.name)
     let ends ← IO.mkRef (#[] : Array MapPath)
-    forallBoundedTelescope (← getConstInfo n.name).type (some n.nparams) fun ps _ => do
+    let seen ← IO.mkRef {}
+    let ty ← instantiateForall (← getConstInfo n.name).type qs
+    forallBoundedTelescope ty (some (n.nparams - n.nloops)) fun ps _ => do
       for l in n.leaves do
-        let ty ← instantiateForall l.type ps
+        let ty ← instantiateForall l.type (qs ++ ps)
         forallBoundedTelescope ty (some (l.nvars + l.nconds)) fun fs body => do
           -- the arguments of the loop on this end: its parameters, the state of its head
-          let head ← forallTelescope body fun _ concl => return concl.getAppArgs.extract 0 (n.nparams + n.nidx)
+          let head ← forallTelescope body fun _ concl => return concl.getAppArgs.extract n.nloops (n.nparams + n.nidx)
+          let node := mkAppN (mkConst n.name) qs
           let acc := l.acc {} fs
           let add (acc : MapAcc) (l : NodeLeaf) (body : Expr) : MetaM Unit := do
-            let ty ← instantiateMVars (← mkForallFVars (ps ++ acc.fs) (← pathOutcome n.name head body))
-            ends.modify (·.push { kind := l.kind, ctor := l.ctor, type := ty, binders := acc.binders,
+            -- a loop in this one
+            if let .call c := l.kind then
+              if let some m := table[c]? then
+                if m.nloops > 0 then
+                  let qs' ← forallBoundedTelescope body (some 4) fun es _ => do
+                    return (← inferType es[3]!).getAppArgs.extract 0 m.nloops
+                  if qs'.all (!·.hasFVar) then todo.modify (·.concat (m, qs'))
+            let ty ← instantiateMVars (← mkForallFVars (ps ++ acc.fs) (← outcomeOf node head body))
+            -- (back at the head from a node in the body: again)
+            let kind ← if l.kind != .outer then pure l.kind else forallBoundedTelescope body (some 4) fun es _ => do
+              return if (← inferType es[3]!).headBeta.isAppOf n.name then .again else .outer
+            ends.modify (·.push { kind, ctor := l.ctor, type := ty, binders := acc.binders,
                                   trail := acc.trail, via := acc.via, pos := l.pos })
           match ← l.rest? table body with
-          | some (c, args) => walkNode table add 1000 c args acc
+          | some (c, args) => walkNode table seen add 1000 c args acc
           | none => add acc l body
-    out := out.push (n, ← ends.get)
-  return out
+    out.modify (·.push (n, ← ends.get))
+  return ← out.get
+where
+  /-- `body` with `node` applied to `head` in the place of its predicate; the predicate of a loop around, a function,
+  applied. -/
+  outcomeOf (node : Expr) (head : Array Expr) (body : Expr) : MetaM Expr := forallTelescope body fun es concl => do
+    let a := concl.getAppArgs
+    let ty := mkAppN node (head ++ a.extract (a.size - 3) a.size)
+    if h : es.size = 4 then
+      let hTy := (← inferType es[3]).headBeta
+      if hTy.getAppFn.isConst && hTy.getAppFn.constName! != ``Eq then
+        return ← mkForallFVars (es.extract 0 3) (mkForall `rest .default hTy ty)
+    mkForallFVars es ty
+
+/-- What the arguments of the loops entered by the paths `ps` (as JSON) are called there, by the names of the loops: an
+argument the entries do not agree on has no name. -/
+def entries (ps : Array Json) (acc : Std.HashMap String (Array (Option Json))) : Std.HashMap String (Array (Option Json)) := Id.run do
+  let mut acc := acc
+  for p in ps do
+    let .ok o := p.getObjVal? "outcome" | continue
+    let (.ok (.str n), .ok (.arr args)) := (o.getObjVal? "loop", o.getObjVal? "args") | continue
+    if (p.getObjVal? "kind").toOption != some (.str "loop") then continue
+    let new := args.map fun a => (a.getObjVal? "new").toOption
+    acc := acc.insert n <| match acc[n]? with
+      | none => new
+      | some old => (old.zip new).map fun (a, b) => if a == b then a else none
+  return acc
 
 /-- A map as JSON. -/
 def runJson (run : MapRun) : MetaM Json := do
   let mut paths := #[]
   for p in run.paths do paths := paths.push (← pathJson run p)
-  -- the data at the start as a function of the variables that describe it, for the loops
-  let mut dataFn : Option (Array Name × Expr) := none
-  if let some p := run.paths[0]? then
-    dataFn ← forallTelescope p.type fun fs _ => do
-      for f in fs do
-        let some (_, a, v) := (← inferType f).eq? | continue
-        unless v.isAppOfArity ``Option.some 2 do continue
-        unless ← isInput a `data do continue
-        let xs := (collectFVars {} v.appArg!).fvarIds
-        return some (← xs.mapM fun x => return (← x.getUserName).eraseMacroScopes, ← mkLambdaFVars (xs.map mkFVar) v.appArg!)
-      return none
+  let mut known := entries paths {}
   let mut loops := #[]
+  -- (a node is made before those that go on in it: `loopRuns` has the last first)
   for (n, ends) in ← loopRuns run do
-    let sub : MapRun := { run with params := n.params.extract 0 n.nparams }
+    let sub : MapRun := { run with params := n.params.extract 0 (n.nparams - n.nloops) }
+    let names := (known[toString n.name]?).getD #[]
     let mut ps := #[]
-    for p in ends do ps := ps.push (← pathJson sub p dataFn)
+    for p in ends do ps := ps.push (← pathJson sub p ((names.extract 0 n.nfixed)))
+    known := entries ps known
     loops := loops.push (Json.mkObj [("name", toJson (toString n.name)), ("pos", toJson n.pos),
-      ("params", toJson (n.params.map toString)), ("nparams", toJson n.nparams), ("paths", Json.arr ps)])
+      ("params", toJson (n.params.map toString)), ("nparams", toJson n.nfixed), ("inside", toJson (decide (n.nloops > 0))), ("paths", Json.arr ps)])
   let axs ← collectAxioms (run.ns ++ `complete)
   return Json.mkObj [("namespace", toJson (toString run.ns)), ("params", toJson (run.params.map toString)),
     ("inductive", toJson (toString run.path)), ("theorem", toJson (toString (run.ns ++ `complete))),
@@ -921,7 +996,7 @@ elab "#contract_map_json " file:str : command => Elab.Command.liftTermElabM do
   let runs := mapExt.getState (← getEnv)
   let mut out := #[]
   for r in runs do out := out.push (← runJson r)
-  IO.FS.writeFile file.getString (Json.mkObj [("maps", Json.arr out)]).pretty
+  IO.FS.writeFile file.getString (Json.mkObj [("maps", Json.arr out)]).compress
   logInfo m!"{runs.size} maps written to {file.getString}"
 
 end TvmLean.Check.Report
