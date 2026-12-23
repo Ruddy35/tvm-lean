@@ -773,6 +773,83 @@ def splitRaw (g : MVarId) (b n hle : Expr) : TacticM Unit := g.withContext do
   replaceMainGoal [← cleanHyps g' vs]
   cleanGoal #[]
 
+/-- The conditions of the path that say what bits read are: the read, the literal bits and the proof, those
+of a conjunction too. -/
+def litHyps : MetaM (Array (Expr × Expr × Expr)) := do
+  let mut out := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let mut todo := [(d.toExpr, ← instantiateMVars d.type, 8)]
+    while !todo.isEmpty do
+      let (h, ty, fuel) := todo.head!
+      todo := todo.tail!
+      if fuel > 0 && ty.isAppOfArity ``And 2 then
+        todo := (← mkAppM ``And.left #[h], ty.getArg! 0, fuel - 1) :: (← mkAppM ``And.right #[h], ty.getArg! 1, fuel - 1) :: todo
+      else if let some (_, a, b) := ty.eq? then
+        if (litArray? b).isSome && (a.isAppOfArity ``Array.extract 4 || a.isAppOfArity ``Slice.readBits 2) then
+          out := out.push (a, b, h)
+  return out
+
+/-- Whether the literal bits `l` are the tag `100` of a standard address without anycast. -/
+def isStdTag (l : Expr) : Bool :=
+  match litArray? l with
+  | some [x, y, z] => x.isConstOf ``Bool.true && y.isConstOf ``Bool.false && z.isConstOf ``Bool.false
+  | _ => false
+
+/-- A read that a condition of the path says the first bits of: 267 bits of a rest that starts with `100`, or
+of any other slice (of a message), are an address (`LDSTDADDR`); a rest whose first bits are known starts
+with them. `true` if the goal was changed. -/
+def splitKnownTag : TacticM Bool := withMainContext do
+  let g ← getMainGoal
+  let t ← instantiateMVars (← g.getType)
+  let hyps ← litHyps
+  for (r, l, h) in hyps do
+    unless isStdTag l do continue
+    if r.isAppOfArity ``Array.extract 4 then
+      let b := r.getArg! 1
+      unless b.isFVar && (r.getArg! 2).nat? == some 0 && (← hypOf? ``Array.size b).isNone do continue
+      let some hle ← leSize? (mkNatLit 267) b | continue
+      let (g', vs, facts) ← splitBy g (← mkAppM ``split_addr #[b, h, hle]) [`addr, `rest]
+      let g' ← subst g' facts[0]!
+      replaceMainGoal [← cleanHyps g' vs]
+      cleanGoal #[]
+      return true
+    else
+      let s := r.getArg! 0
+      let some e := t.find? (fun x => x.isAppOfArity ``Slice.readBits 2 && x.getArg! 0 == s && (x.getArg! 1).nat? == some 267)
+        | continue
+      let some (c, p, _) ← slicePartsR? s | continue
+      let size ← mkAppM ``Array.size #[mkApp (mkConst ``Cell.bits) c]
+      let hle ← try linProof (← mkAppM ``LE.le #[← mkAppM ``HAdd.hAdd #[p, mkNatLit 267], size]) (← factsAbout size)
+        catch _ => continue
+      let pf ← mkAppM ``readBits_addr #[s, h, ← mkExpectedTypeHint hle (← mkAppM ``LE.le
+        #[← mkAppM ``HAdd.hAdd #[mkApp (mkConst ``Slice.bitPos) s, mkNatLit 267],
+          ← mkAppM ``Array.size #[mkApp (mkConst ``Cell.bits) (mkApp (mkConst ``Slice.cell) s)]])]
+      let (h, g1) ← (← g.assert `hstd (← inferType pf) pf).intro1P
+      let #[s1] ← g1.cases h #[{ varNames := [`addr, `haddr] }] | throwError "check_layout_split: cases"
+      let #[s2] ← s1.mvarId.cases s1.fields[1]!.fvarId! #[{ varNames := [`haddrBits, `haddrOk] }]
+        | throwError "check_layout_split: cases"
+      discard <| pure e
+      replaceMainGoal [← replaceTerm s2.mvarId s2.fields[0]!]
+      return true
+  for (r, l, h) in hyps do
+    if isStdTag l || !r.isAppOfArity ``Array.extract 4 then continue
+    let b := r.getArg! 1
+    unless b.isFVar && (r.getArg! 2).nat? == some 0 && (← hypOf? ``Array.size b).isNone do continue
+    let some hle ← leSize? (r.getArg! 3) b | continue
+    let (g', vs, facts) ← splitBy1 g (← mkAppM ``split_lit #[h, hle]) `rest
+    let g' ← subst g' facts
+    replaceMainGoal [← cleanHyps g' #[vs]]
+    cleanGoal #[]
+    return true
+  return false
+where
+  /-- `∃ b', b = l ++ b'` taken apart. -/
+  splitBy1 (g : MVarId) (pf : Expr) (n : Name) : MetaM (MVarId × FVarId × FVarId) := do
+    let (h, g1) ← (← g.assert `hsplit (← inferType pf) pf).intro1P
+    let #[s] ← g1.cases h #[{ varNames := [n, `h] }] | throwError "splitBy1"
+    return (s.mvarId, s.fields[0]!.fvarId!, s.fields[1]!.fvarId!)
+
 /-- `check_layout_split`: a read of an unknown rest in the goal, of a cell the run knows by
 hypotheses, splits the rest (the module's docstring). Fails if there is none. -/
 elab "check_layout_split" : tactic => withMainContext do
@@ -843,6 +920,8 @@ elab "check_layout_split" : tactic => withMainContext do
       evalTactic (← `(tactic| dsimp only))
       setGoals (gOk ++ (← getGoals))
       return
+  -- bits whose first ones a condition of the path says
+  if ← splitKnownTag then return
   -- bits read at the start of a rest
   let isPart (x : Expr) := x.isAppOfArity ``Array.extract 4 && (x.getArg! 1).isFVar &&
     (x.getArg! 0).isConstOf ``Bool && !x.hasLooseBVars
@@ -852,6 +931,10 @@ elab "check_layout_split" : tactic => withMainContext do
   t.forEach fun x => do
     if isCut x then seen.modify fun a => if a.contains x then a else a.push x
   cuts := ← seen.get
+  -- (bits compared with a literal in a condition not decided yet are not split: `splitKnownTag` after it)
+  cuts := cuts.filter fun e => (t.find? fun x => match x.eq? with
+    | some (_, l, r) => l == e && (litArray? r).isSome
+    | none => false).isNone
   for e in cuts do
     let b := e.getArg! 1
     let n := e.getArg! 3

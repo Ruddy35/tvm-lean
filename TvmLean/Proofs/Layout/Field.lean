@@ -511,6 +511,29 @@ theorem isValidStd {c : Cell} {p r : Nat} (h : c.bits.extract p (p + 3) = #[true
   simp only [isValidStdMsgAddr, e, t]
   simp [Slice.refsRemaining, Slice.bitsRemaining, hn, hr]
 
+/-- **The 267 bits `LDSTDADDR` reads of any slice**, a standard address by its first three bits. -/
+theorem readBits_addr (s : Slice) (h : s.readBits 3 = #[true, false, false]) (hn : s.bitPos + 267 ≤ s.cell.bits.size) :
+    ∃ x : Addr, s.readBits 267 = x.bits ∧ x.Ok := by
+  have hs : (s.readBits 267).size = 267 := by simp [Slice.readBits]; omega
+  have h3 : (s.readBits 267).extract 0 3 = #[true, false, false] := by
+    rw [← h]
+    simp only [Slice.readBits, Array.extract_extract]
+    congr 1 <;> omega
+  obtain ⟨x, b', e, hx⟩ := split_addr _ h3 (by omega)
+  have hb : b'.size = 0 := by
+    have := congrArg Array.size e
+    rw [hs, Array.size_append, Addr.bits_size] at this
+    omega
+  refine ⟨x, ?_, hx⟩
+  rw [e, Array.eq_empty_of_size_eq_zero hb, Array.append_empty]
+
+/-- The rest starts with bits a condition of the path says (`SDBEGINS`, the tag of an optional address). -/
+theorem split_lit {b l : BitString} {n : Nat} (h : b.extract 0 n = l) (_hn : n ≤ b.size) :
+    ∃ b' : BitString, b = l ++ b' := by
+  refine ⟨b.extract n b.size, ?_⟩
+  rw [← h, Array.extract_append_extract]
+  simp [Nat.max_eq_right _hn]
+
 /-- Two addresses of the same bits. -/
 theorem Addr.bits_inj {a b : Addr} (ha : a.Ok) (hb : b.Ok) (h : a.bits = b.bits) : a = b := by
   have h1 : (twosBits a.workchain 8 ++ natToBits a.hash 256) = twosBits b.workchain 8 ++ natToBits b.hash 256 :=
