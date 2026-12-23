@@ -1269,11 +1269,12 @@ def finishLeaf (g : MVarId) (args : Array Syntax) : TacticM (Option MessageData)
   let r ← closeLeaf g args
   progressLine s!"the end of a path at {← describePos (← g.getTag)}: \
     {if r.isSome then "not closed" else "closed"} in {(← IO.monoMsNow) - t0} ms"
+  -- the report of a path not closed as the run goes: the verdict comes at the end of the run only
+  if let some m := r then
+    if check.progress.get (← getOptions) then progressLine ((← m.toString).take 20000)
   if check.debug.get (← getOptions) then
     logInfo m!"check: the end of a path at {← describePos (← g.getTag)}: \
       {if r.isSome then "not closed" else "closed"}"
-    -- with `check.progress` too, the report of a path not closed as the run goes
-    if let some m := r then progressLine ((← m.toString).take 60000)
   if r.isSome then return r
   let pf ← instantiateMVars (mkMVar g)
   let left ← (← getMVarsNoDelayed pf).filterM fun m => return !(← m.isAssigned)

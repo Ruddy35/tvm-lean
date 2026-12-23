@@ -34,6 +34,10 @@ def assignOptField (a1 b1 : Expr) : MetaM Unit := do
   unless f.isAppOfArity ``Layout.Field.dict 1 || f.isAppOfArity ``Layout.Field.optStdAddr 1 do return
   let r ← instantiateMVars f.appArg!
   unless r.isMVar do return
+  -- an address (`LDOPTSTDADDR`, or read from a message)
+  if f.isAppOfArity ``Layout.Field.optStdAddr 1 && a1.isAppOfArity ``Layout.Addr.bits 1 then
+    discard <| isDefEq r (← mkAppM ``Option.some #[a1.appArg!])
+    return
   let some (_, x :: _) := (if a1.isAppOfArity ``List.toArray 2 then a1.appArg!.listLit? else none) | return
   let α := (← whnfR (← inferType r)).appArg!
   if x.isConstOf ``Bool.true then discard <| isDefEq r (← mkAppM ``Option.some #[← mkFreshExprMVar α])

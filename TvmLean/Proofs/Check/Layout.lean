@@ -200,7 +200,7 @@ def cut (e i j : Expr) : (fuel : Nat := 256) → MetaM (Option (Expr × Expr))
   | fuel + 1 => do
     let li ← linOf i
     let lj ← linOf j
-    let α := ← elemType e
+    let α ← elemType e
     if (li.sub? lj).isSome then
       let r ← mkAppOptM ``List.toArray #[α, ← mkAppOptM ``List.nil #[α]]
       return some (r, ← mkAppM ``cut_none #[e, ← linLe j i])
@@ -552,19 +552,17 @@ simproc ↓ [check_run_simp, check_close] layoutRest (Slice.toCellRemaining _) :
   if Exec.isClosed e then return .continue
   let some (c, p, r) ← slicePartsR? e.appArg! | return .continue
   unless (← partsOf? c false).isSome && (← partsOf? c true).isSome do return .continue
-  let q ← mkAppM ``Array.size #[mkApp (mkConst ``Cell.bits) c]
-  let s ← mkAppM ``Array.size #[mkApp (mkConst ``Cell.refs) c]
   -- the ends as the sizes of the known parts
   let some (n, hn) ← sizeCell c false | return .continue
   let some (m, hm) ← sizeCell c true | return .continue
   let some (b, hb) ← cutCell c p n false | return .continue
   let some (rs, hr) ← cutCell c r m true | return .continue
-  let cutEq (a i j j' h : Expr) : MetaM Expr := do
-    let f ← withLocalDeclD `x (mkConst ``Nat) fun x => do mkLambdaFVars #[x] (← mkAppM ``Array.extract #[a, i, x])
-    let _ := (j, j')
+  let toEnd (proj : Name) (i h : Expr) : MetaM Expr := do
+    let f ← withLocalDeclD `x (mkConst ``Nat) fun x => do
+      mkLambdaFVars #[x] (← mkAppM ``Array.extract #[mkApp (mkConst proj) c, i, x])
     mkCongrArg f h
-  let hb ← mkEqTrans (← cutEq (mkApp (mkConst ``Cell.bits) c) p q n hn) hb
-  let hr ← mkEqTrans (← cutEq (mkApp (mkConst ``Cell.refs) c) r s m hm) hr
+  let hb ← mkEqTrans (← toEnd ``Cell.bits p hn) hb
+  let hr ← mkEqTrans (← toEnd ``Cell.refs r hm) hr
   let pf ← mkAppM ``congr #[← mkCongrArg (mkConst ``Cell.mkOrdinary) hb, hr]
   stepOf e (some (mkApp2 (mkConst ``Cell.mkOrdinary) b rs, pf))
 
@@ -608,7 +606,7 @@ def tailAt? (e : Expr) (lp : Lin) : (fuel : Nat := 64) → MetaM (Option (Expr �
   | fuel + 1 => do
     if e.isFVar then
       unless lp.isZero do return none
-      let α := ← elemType e
+      let α ← elemType e
       let z ← mkAppOptM ``List.toArray #[α, ← mkAppOptM ``List.nil #[α]]
       return some (z, e, ← mkAppM ``tail_self #[e])
     if e.isAppOfArity ``HAppend.hAppend 6 then
@@ -857,9 +855,12 @@ elab "check_layout_split" : tactic => withMainContext do
       setGoals (gs ++ (← getGoals))
       return
     let used (f : Name) := (t.find? fun x => x.isAppOfArity f 1 && x.appArg! == e).isSome
+    -- (a signed read of a width that may be 0, `LDVARINT16`: the bits as they are)
+    let hn? ← if used ``bitsToIntSignedTwos then
+        observing? do linProof (← mkAppM ``LT.lt #[mkNatLit 0, n]) (← atomFacts (← linOf n))
+      else pure none
     let kind : ReadKind :=
-      if isFlag then .flag else if used ``bitsToNat then .uint
-      else if used ``bitsToIntSignedTwos && n.nat? != some 0 then .int else .raw
+      if isFlag then .flag else if used ``bitsToNat then .uint else if hn?.isSome then .int else .raw
     match kind with
     | .flag =>
       let pf ← mkAppM ``split_bit #[b, hle]
@@ -890,7 +891,7 @@ elab "check_layout_split" : tactic => withMainContext do
       cleanGoal #[hread]
       if ln.terms.isEmpty then replaceMainGoal [← (← getMainGoal).tryClear facts[1]!]
     | .int =>
-      let hn ← linProof (← mkAppM ``LT.lt #[mkNatLit 0, n])
+      let some hn := hn? | throwError "check_layout_split: int"
       let pf ← mkAppM ``split_int #[b, n, hn, hle]
       let (g', vs, facts) ← splitBy g pf [`x, `rest]
       let g' ← subst g' facts[0]!
@@ -1027,7 +1028,7 @@ elab "check_layout_empty" : tactic => withMainContext do
     let pf? ← try some <$> linProof p (← factsAbout s) catch _ => pure none
     if let some pf := pf? then
       let e ← mkAppM ``eq_nil_of_size #[pf]
-      let α := ← elemType b
+      let α ← elemType b
       let z ← mkAppOptM ``List.toArray #[α, ← mkAppOptM ``List.nil #[α]]
       let (h, g') ← (← g.assert `hempty (← mkEq b z) e).intro1P
       let g' ← subst g' h
