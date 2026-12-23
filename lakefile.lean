@@ -209,6 +209,9 @@ lean_exe "tvm-lean-tests" where
 lean_exe "tvm-lean-tx-test" where
   root := `Apps.TxTest
 
+lean_exe "tvm-lean-replay" where
+  root := `Apps.Replay
+
 lean_exe "tvm-lean-tests-subset" where
   root := `Apps.TestsSubset
 
