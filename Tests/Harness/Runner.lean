@@ -208,6 +208,11 @@ private def runSuite (opts : RunnerOpts) (suite : InstrSuite) : IO SuiteRunResul
     for spec in suite.fuzz do
       let fuzzOut ← runFuzzSpec spec suite.oracle
       out := { out with fuzzCases := out.fuzzCases + fuzzOut.total + fuzzOut.advanced }
+      if fuzzOut.total < fuzzOut.count then
+        out := { out with
+          failures := out.failures + 1
+          failureLines := out.failureLines.push
+            s!"[FAIL][fuzz] {suite.id.name}: seed={fuzzOut.seed.toNat} ran {fuzzOut.total} of its {fuzzOut.count} cases" }
       if fuzzOut.failures.size > 0 then
         out := { out with failures := out.failures + fuzzOut.failures.size }
         for fail in fuzzOut.failures do
