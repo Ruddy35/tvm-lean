@@ -25,6 +25,7 @@ import TvmLean.Proofs.Exec.Spec.LoopBrk
 import TvmLean.Proofs.Exec.Closure
 import TvmLean.Proofs.Check.Attr
 import TvmLean.Proofs.Check.Closers
+import TvmLean.Proofs.Check.MapsTo
 import TvmLean.Proofs.Tx.Acts
 import TvmLean.Proofs.Exec.Spec.SendMsg
 import TvmLean.Proofs.Exec.Spec.Runvm
@@ -845,10 +846,11 @@ macro_rules
 
 /-! ## The ends of the paths -/
 
-/-- The parts of `Keeps P r` (or `KeepsActs P A r`): `P` and `r`. -/
+/-- The parts of `Keeps P r` (or `KeepsActs P A r`, `MapsTo κ Q r`): `P` (or `Q`) and `r`. -/
 def keepsParts? (t : Expr) : MetaM (Option (Expr × Expr)) := do
   let t ← instantiateMVars t
   if t.isAppOfArity ``KeepsActs 3 then return some (t.getArg! 0, t.getArg! 2)
+  if t.isAppOfArity ``MapsTo 3 then return some (t.getArg! 1, t.getArg! 2)
   unless t.isAppOfArity ``Keeps 2 do return none
   return some (t.getArg! 0, t.getArg! 1)
 
