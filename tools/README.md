@@ -184,6 +184,43 @@ three that must fail, `NOT PROVED` with the rule named: `layout/vault/vaultbug-r
 `layout/vault/vaultleak-rules.lean`, which pays to an address of the message, and `layout/vault/vault-sent-false.lean`, false
 rules on the messages of the sound contract.
 
+### The rules for any contract: `--standard`
+
+```sh
+tools/contract-check/contract-check CODE --standard --name Vault --out DIR/Vault.lean
+```
+
+No file is asked for: the bytecode is enough. The tool finds where in the data the contract keeps its keys, counters and
+addresses, and states and proves who may do what (TvmLean/Proofs/Tx/Standard.lean, tools/contract-check/standard.py):
+
+* an external message takes effect only if signed with a key of the data; one that took effect once never does again
+  (`no_replay`, over any later transactions, while the account is not deployed anew);
+* each field of the data, the rest of it, the code: never changes, or only by a message signed with such a key or sent from
+  such an address (`Tx.Authorised`), and which;
+* who makes the contract send messages; to whom it sends (an address of the data, back to the sender), and whether a stranger
+  can take out more than he brought;
+* the data always keeps the form the code reads, so that no message leaves data the contract cannot read.
+
+The runs are followed twice at least. The first time (`Tx.Probe`, TvmLean/Proofs/Check/Standard.lean) every path that commits
+is asked which of this holds of it with which places; the places decide nothing, a rule with wrong ones is not proved. Then the
+rules that all paths allow are proved as any `rule`, with the form of the data as the invariant. A rule not shown there is
+dropped, named, and the rest proved again. If the tool cannot follow one kind of message to its end, or tick-tock, nothing is
+said of the contract as a whole, but the rules of the other kind are proved of every transaction with such a message
+(`obeys_ext`, `obeys_int`; TvmLean/Proofs/Tx/KindRules.lean), whatever the data. `--timeout` is the time for all of it.
+
+The result, in `DIR`: `Vault.lean` (`VaultExt.lean`, `VaultInt.lean`: of one kind), the module with the theorems;
+`Vault.standard.md` and `Vault.standard.ru.md`, a page for people, which ends with what it does not say; `Vault.standard.json`.
+`shown`: the kernel checked it, on the three standard axioms, and the statement is read back from the compiled module.
+`NOT shown`: with the paths that do it unauthorised as far as the tool sees; no proof of a fault. What the messages do, path by
+path, is in the words of `tools/contract-map` and is no part of the proof. A line `rules standard` in an `Inv.lean` does the same
+with that file's invariant.
+
+What is not stated: that the contract accepts any message at all; what a message costs that is accepted and then fails; that
+the holder of a key means well.
+
+Each rule is broken by a contract of `tools/contract-check/examples/standard`: `guarded.tolk` has them all, `faulty.tolk` is the
+same without the checks, `wallet3-noseqno.fif` is wallet v3 without the comparison of the seqno (only the replay is not shown).
+
 `--precheck` prints, before a proof, which instructions and control-flow patterns of the code
 symbolic execution does not cover (`tools/spec-coverage`, below).
 

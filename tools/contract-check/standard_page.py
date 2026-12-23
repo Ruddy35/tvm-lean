@@ -1,0 +1,316 @@
+"""The result of `contract-check --standard` (standard.py) for people: a page in English or in Russian, and a few lines for the
+terminal. A reading of the theorems, no proof: next to every sentence is the name of its rule in the module."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "contract-map"))
+import report as rep  # noqa: E402
+import words as w  # noqa: E402
+from words import T  # noqa: E402
+
+
+def field_of(r: dict, s) -> str:
+    s = json.loads(json.dumps(s))
+    for i, f in enumerate(json.loads(json.dumps(r["fields"]))):
+        if f["place"] == s:
+            return f"`field{i}`"
+    return T("a field of the data", "поле данных")
+
+
+def kind_words(kind: str, part) -> str:
+    if part == "coins":
+        return T("an amount", "сумма")
+    if part == "optAddr":
+        return T("an address or none", "адрес или пусто")
+    if kind == "addr":
+        return T("an address", "адрес")
+    if kind == "bits":
+        return T(f"{part} bits", f"{part} бит")
+    return T(f"a number, {part} bits", f"число, {part} бит")
+
+
+def who_words(r: dict, who: list) -> str:
+    """By whom: messages, of whom."""
+    out = []
+    for k, x in who:
+        if k == "signer":
+            out.append(T(f"a message signed with the key in {field_of(r, x[0])}", f"сообщение с подписью ключа из {field_of(r, x[0])}"))
+        elif k == "sender":
+            out.append(T(f"a message from the address in {field_of(r, x)}", f"сообщение от адреса из {field_of(r, x)}"))
+        else:
+            out.append(T(f"a message from a contract with the code in reference {x} of the data",
+                         f"сообщение от контракта с кодом из ссылки {x} данных"))
+    return T(" or ", " или ").join(dict.fromkeys(out))
+
+
+def sentence(r: dict, x: dict, scope: str = "all") -> str:
+    """What the rule `x` says, whether it is shown or not; `scope`: of the messages of one kind only."""
+    who, topic = x["who"], x["topic"]
+    m = who_words(r, who)
+    if topic == "external":
+        m = m.replace("a message signed", "signed") if w.LANG == "en" else m
+        return (T(f"An external message takes effect only if it is {m}.", f"Внешнее сообщение срабатывает, только если это {m}.")
+                if who else T("No external message takes effect.", "Ни одно внешнее сообщение не срабатывает.") if x["status"] != "NOT shown" or x.get("none")
+                else T("An external message takes effect only if it is signed with a key of the data.",
+                       "Внешнее сообщение срабатывает, только если подписано ключом из данных."))
+    if topic == "replay" and scope != "all":
+        f = field_of(r, x["place"]) if "place" in x else T("of the data", "из данных")
+        return T(f"It takes effect only if it carries the counter {f}, which then grows.",
+                 f"Оно срабатывает, только если несёт счётчик {f}, и тот после этого растёт.")
+    if topic == "replay":
+        f = field_of(r, x["place"]) if "place" in x else ""
+        return T("An external message that took effect once never does again" + (f": it carries the counter {f}, which then grows and never becomes smaller." if f else "."),
+                 "Сработавшее внешнее сообщение не сработает второй раз" + (f": оно несёт счётчик {f}, а тот после этого растёт и никогда не уменьшается." if f else "."))
+    if topic == "data":
+        return (T(f"The data changes only by {m}.", f"Данные меняет только {m}.") if who else
+                T("The data never changes.", "Данные никогда не меняются.") if x["status"] != "NOT shown" else
+                T("That only someone the data names (a key, an address) can change the data.", "Что данные меняет только тот, кто назван в данных (ключ, адрес)."))
+    if topic == "field":
+        f = f"`field{x['field']}`"
+        return (T(f"{f} changes only by {m}.", f"{f} меняет только {m}.") if who else
+                T(f"{f} never changes.", f"{f} никогда не меняется.") if x["status"] != "NOT shown" else
+                T(f"That only someone the data names (a key, an address) can change {f}.", f"Что {f} меняет только тот, кто назван в данных (ключ, адрес)."))
+    if topic == "rest":
+        return (T(f"The rest of the data changes only by {m}.", f"Остальные данные меняет только {m}.") if who else
+                T("The rest of the data never changes.", "Остальные данные никогда не меняются.") if x["status"] != "NOT shown" else
+                T("That only someone the data names (a key, an address) can change the rest of the data.", "Что остальные данные меняет только тот, кто назван в данных (ключ, адрес)."))
+    if topic == "send":
+        return (T(f"Only {m} makes the contract send anything.", f"Отправить что-либо контракт заставляет только {m}.") if who else
+                T("The contract sends nothing.", "Контракт ничего не отправляет.") if x["status"] != "NOT shown" else
+                T("That only someone the data names (a key, an address) can make the contract send messages.", "Что отправлять сообщения контракт заставляет только тот, кто назван в данных (ключ, адрес)."))
+    if topic == "back":
+        return (T(f"But for {m}, the contract sends only back to the sender.", f"На любое сообщение, кроме такого: {m}, — контракт отправляет что-либо только обратно отправителю.") if who else
+                T("The contract sends only back to the sender.", "Контракт отправляет только обратно отправителю."))
+    if topic == "within":
+        return (T(f"But for {m}, no message it sends carries more than the message it answers brought.",
+                  f"На любое сообщение, кроме такого: {m}, — ни одно ответное не несёт больше, чем принесло входящее.") if who else
+                T("No message it sends carries more than the message it answers brought.",
+                  "Ни одно отправленное сообщение не несёт больше, чем принесло входящее."))
+    if topic == "to":
+        to = ", ".join(field_of(r, s) for s in x["places"])
+        return T(f"Whatever the contract sends goes to the address in {to}.", f"Всё, что контракт отправляет, идёт на адрес из {to}.")
+    if topic == "code":
+        return (T(f"The code changes only by {m}.", f"Код меняет только {m}.") if who else
+                T("That only someone the data names (a key, an address) can change the code.", "Что код меняет только тот, кто назван в данных (ключ, адрес)."))
+    return x["name"]
+
+
+def rows(r: dict, part: dict) -> list[tuple[str, str, str, list]]:
+    """The statements of one part (a proof over all kinds of transaction, or over one): (status, sentence, the rule's name, the
+    paths)."""
+    out = [(x["status"], sentence(r, x, part["scope"]), x["name"], x["paths"]) for x in part["rules"]]
+    thm = "reachable" if part["scope"] == "all" else "obeys_" + part["scope"]
+    if part["codeFixed"]:
+        out.append(("shown", T("The code never changes.", "Код никогда не меняется."), thm, []))
+    if part["form"]:
+        out.append(("shown", T("The data always keeps the form the code reads (the fields below): no message leaves data the code cannot read.",
+                               "Данные всегда сохраняют вид, который читает код (поля ниже): ни одно сообщение не оставит данных, которых код не прочтёт."),
+                    "reachable", []))
+    elif part["proved"] and part["scope"] == "all" and r["fields"] and not r["invariant"]:
+        out.append(("NOT shown", T("That the data always keeps the form the code reads.", "Что данные всегда сохраняют вид, который читает код."), "Inv", []))
+    return out
+
+
+def trusted(r: dict, part: dict) -> list[str]:
+    """The fields the rules shown rest on (keys, addresses) that are not shown to be safe themselves."""
+    norm = lambda x: json.loads(json.dumps(x))
+    used = [norm(y[0] if k == "signer" else y) for x in part["rules"] if x["status"] == "shown" for k, y in x["who"] if k != "sibling"]
+    kept = {x["field"]: x for x in part["rules"] if x["topic"] == "field"}
+    whole = next((x for x in part["rules"] if x["topic"] == "data"), None)
+    out = []
+    for i, f in enumerate(norm(r["fields"])):
+        x = kept.get(i, whole)
+        if f["place"] in used and x is not None and x["status"] != "shown":
+            out.append(f"`field{i}`")
+    return out
+
+
+def brief(r: dict) -> str:
+    """The lines for the terminal."""
+    w.LANG = "en"
+    good = [p for p in r["parts"] if p["proved"]]
+    out = [f"PROVED: every rule marked `shown` ({', '.join(p['module'] for p in good)})" +
+           ("" if good[0]["scope"] == "all" else ", of the kinds of message named only") if good else
+           "NOT PROVED: no rule was shown" + ("" if r["probe"]["complete"] else " (the tool could not follow every path)")]
+    for part in r["parts"]:
+        if part["scope"] != "all":
+            out.append({"ext": "  an external message:", "int": "  an internal message:"}[part["scope"]])
+        for status, text, name, paths in rows(r, part):
+            s = status if part["proved"] or status == "NOT shown" else "not run"
+            out.append(f"  {s:<10} {text.replace('`', '')} [{name}]" + (f" on {', '.join(paths)}" if paths else ""))
+    return "\n".join(out)
+
+
+def offsets(after: list) -> list[str]:
+    """The offsets the trees of a path may give the field after the parts `after` (TvmLean/Proofs/Check/MapReport.lean): an
+    address that may be none has the length of the path at hand, or none known."""
+    outs = [("", 0)]
+    for part in after:
+        new = []
+        for base, n in outs:
+            here = f"{base}~{n}" if base else str(n)
+            if isinstance(part, int):
+                new.append((base, n + part))
+            elif part == "optAddr":
+                new += [(base, n + 267), (base, n + 2), (here, 0)]
+            else:
+                new.append((here, 0))
+        outs = new
+    return [f"{base}~{n}" if base else str(n) for base, n in outs]
+
+
+def map_of(r: dict) -> dict:
+    """The paths of the probe as the maps `tools/contract-map/report.py` puts in words, the fields named as here."""
+    w.NAMES = w.Names()
+    maps: dict = {}
+    for p in r["paths"]:
+        k = "ext" if p["kind"] == "external" else "int"
+        t = json.loads(json.dumps(p["path"]))
+        if "trail" not in t:
+            continue
+        t["constructor"] = p["id"]
+        # (that a number is one of 257 bits: every number is)
+        t["trail"] = [c for c in t["trail"] if "cond" not in c or not any(
+            w.num(x) is not None and abs(w.num(x)) == 2 ** 256 for x in w.walk(c["cond"]) if w.tag(x) == "n")]
+        if k == "ext":
+            # (an external message that commits without ACCEPT leaves nothing: such a run is no transaction)
+            t["trail"].append({"event": "ACCEPT"})
+        maps.setdefault(k, {"namespace": k, "paths": [], "loops": [], "axioms": []})["paths"].append(t)
+    for m in maps.values():
+        for p in m["paths"]:
+            rep.prepare(p)
+            for l in p["layouts"]:
+                if l["cell"] != "body":
+                    w.NAMES.see(l)
+    for i, f in enumerate(r["fields"]):
+        for off in offsets(f["place"][0]):
+            w.NAMES.given.setdefault(("data", off), f"field{i}")
+    rep.name_args(maps)
+    w.NAMES.finish()
+    return maps
+
+
+def page(r: dict, lang: str) -> str:
+    w.LANG = lang
+    r = json.loads(json.dumps(r))
+    name = r["name"]
+    out = [f"# {name}: " + T("what is proved of it", "что о нём доказано"), ""]
+    out.append(T(f"From the bytecode alone (`{r['code']}`, code hash `{r['hash'][:16]}…`): no source, no description by the author.",
+                 f"Только по байткоду (`{r['code']}`, хэш кода `{r['hash'][:16]}…`): без исходника и описаний автора."))
+    out.append("")
+    good = [p for p in r["parts"] if p["proved"]]
+    if not r["probe"]["complete"]:
+        out += [T("**The tool could not follow every path of this code: nothing is said of the contract as a whole.** " if good else
+                  "**The tool could not follow every path of this code: nothing is proved.** What it saw is below, as a hint only.",
+                  "**Инструмент не смог пройти все пути этого кода: о контракте целиком ничего не утверждается.** " if good else
+                  "**Инструмент не смог пройти все пути этого кода: ничего не доказано.** Ниже то, что он увидел, только как подсказка."), ""]
+    for part in r["parts"]:
+        scope = part["scope"]
+        all_rows = rows(r, part)
+        shown = [x for x in all_rows if x[0] == "shown"]
+        what = {"ext": T("an external message", "внешнего сообщения"), "int": T("an internal message", "внутреннего сообщения")}.get(scope)
+        if part["proved"]:
+            out += ["## " + (T("Proved", "Доказано") if scope == "all" else T(f"Proved of {what}", f"Доказано для {what}")), "",
+                    T("For every state the contract can reach, every message and every order of transactions, checked by the Lean 4 kernel:",
+                      "Для всех состояний, в которые контракт может попасть, любых сообщений и любого порядка транзакций; проверено ядром Lean 4:")
+                    if scope == "all" else
+                    T(f"For every transaction with {what}, whatever is in the data, checked by the Lean 4 kernel. Of other messages nothing is said, "
+                      "so that `never` and `only` here mean: not by such a message.",
+                      f"Для любой транзакции от {what}, что бы ни было в данных; проверено ядром Lean 4. О других сообщениях ничего не сказано: "
+                      "«никогда» и «только» здесь значат «не таким сообщением»."), ""]
+            out += [f"- {t} <sub>({n})</sub>" for _, t, n, _ in shown] + [""]
+        elif r["probe"]["complete"] or scope != "all":
+            out += ["## " + T("Nothing proved", "Ничего не доказано") + ("" if scope == "all" else ": " + what), "",
+                    T("The run that proves the rules did not finish; the tool's report is in the JSON (`failure`).",
+                      "Запуск, доказывающий правила, не прошёл; отчёт — в JSON (`failure`)."), ""]
+        bad = [x for x in all_rows if x[0] == "NOT shown"]
+        if bad:
+            out += ["## " + T("Not shown", "Не показано") + ("" if scope == "all" else ": " + what), "",
+                    T("The tool did not show these; on the paths named the message does it without them, as far as the tool sees. That is no "
+                      "proof of a fault: a contract may mean it so. Look at the paths.",
+                      "Этого инструмент не показал: на названных путях сообщение делает это без них, насколько он видит. Это не "
+                      "доказательство ошибки: так может быть и задумано. Смотрите пути."), ""]
+            for _, t, n, ps in bad:
+                more = f" <sub>({n}" + (": " + ", ".join(ps[:12]) + (" …" if len(ps) > 12 else "") if ps else "") + ")</sub>"
+                out.append(f"- {t}{more}")
+            out.append("")
+        weak = trusted(r, part)
+        if part["proved"] and weak:
+            f = ", ".join(weak)
+            out += [T(f"**Mind {f}**: the rules above rest on what is there, and it is not shown that only the right messages change it: "
+                      "whoever can change it can do all they allow.",
+                      f"**Обратите внимание на {f}**: правила выше опираются на то, что там записано, а что это меняют только те, кому можно, "
+                      "не показано: кто может его изменить, может и всё, что они разрешают."), ""]
+    try:
+        does = rep.summary(map_of(r))
+    except Exception as ex:  # (the words are a help: the statements stand without them)
+        does = [T("The tool could not put the paths in words", "Инструмент не смог описать пути словами") + f": {type(ex).__name__} {ex}", ""]
+    loops = [p["id"] for p in r["paths"] if any(a.get("kind") == "list" and w.tag(a.get("from")) == "v"
+                                                for a in p["path"].get("outcome", {}).get("actions", []))]
+    if loops:
+        does.append(T(f"On {', '.join(loops)} the contract also sends messages it puts together in a loop: tools/contract-map tells which.",
+                      f"На {', '.join(loops)} контракт ещё отправляет сообщения, которые собирает в цикле: какие, скажет tools/contract-map."))
+        does.append("")
+    if does:
+        out += ["## " + T("What the messages do, path by path", "Что делают сообщения, по путям"), "",
+                T("As the tool read it off the code; of these only what stands under Proved is proved.",
+                  "Как инструмент прочёл по коду; из этого доказано только то, что стоит в разделе «Доказано»."), ""] + does
+    if r["fields"]:
+        out += ["## " + T("What it stores", "Что хранит"), "",
+                T("| field | bits before it | what it is |", "| поле | перед ним | что это |"), "|---|---|---|"]
+        for i, f in enumerate(r["fields"]):
+            after, part = f["place"]
+            fixed = sum(x for x in after if isinstance(x, int))
+            var = [x for x in after if not isinstance(x, int)]
+            names = {"coins": T("an amount", "сумма"), "optAddr": T("an address or none", "адрес или пусто")}
+            pos = str(fixed) + ("" if not var else " + " + " + ".join(names[v] for v in var))
+            out.append(f"| `field{i}` | {pos} | {kind_words(f['kind'], part)} |")
+        out += ["", T("Only the fields the code reads one after another from the start of the data; the names are ours.",
+                      "Только поля, которые код читает подряд с начала данных; имена наши."), ""]
+    if r["notes"]:
+        out += ["## " + T("Seen, not proved", "Замечено, не доказано"), ""] + [f"- {T(*n)}" for n in r["notes"]] + [""]
+    out += ["## " + T("What this page does not say", "О чём эта страница не говорит"), "",
+            "- " + T("Whether the holder of a key or of an address is who you think, and what they sign.",
+                     "Тот ли человек владеет ключом или адресом, что вы думаете, и что он подписывает."),
+            "- " + T("Whether the contract can always be used: that a message is accepted is not stated.",
+                     "Всегда ли контрактом можно пользоваться: что сообщение будет принято, не утверждается."),
+            "- " + T("What a message costs that the contract accepts and then fails on: it pays the gas, and nothing else changes. "
+                     "Here a message `takes effect` when its run ends well; tools/contract-map lists the ways to fail.",
+                     "Сколько стоит сообщение, которое контракт принял, а потом упал: он платит газ, больше ничего не меняется. "
+                     "Здесь сообщение «срабатывает», когда запуск кончился успешно; способы упасть перечисляет tools/contract-map."),
+            "- " + T("Faults of another kind (arithmetic, prices, other contracts it talks to).",
+                     "Об ошибках другого рода (арифметика, цены, другие контракты, с которыми он общается)."),
+            "- " + T("What happens when the account is deleted and deployed anew: it starts from its first data, and an old message may "
+                     "be accepted again.",
+                     "Что будет, если счёт удалён и развёрнут заново: он начинает с первых данных, и старое сообщение может сработать снова."),
+            "- " + T("The sum of several messages sent at once: a rule on amounts is about each of them.",
+                     "О сумме нескольких сообщений, отправленных сразу: правило о суммах — о каждом из них."),
+            "- " + T("An internal message may be sent twice by its sender: the replay rule is about external ones.",
+                     "Внутреннее сообщение отправитель может послать дважды: правило о повторе — о внешних."), ""]
+    out += ["## " + T("How it was checked", "Как проверено"), ""]
+    for part in good:
+        thms = {"ext": "`obeys_ext`", "int": "`obeys_int`"}.get(part["scope"], "`reachable`, `obeys`, `obeys_tickTock`" + (
+            ", `no_replay`" if any(
+                x["topic"] == "replay" and x["status"] == "shown" for x in part["rules"]) else ""))
+        out.append("- " + T(f"The theorems {thms} of the module `{Path(part['module']).name}`, written by the tool; axioms: `propext`, "
+                            "`Classical.choice`, `Quot.sound`.",
+                            f"Теоремы {thms} модуля `{Path(part['module']).name}`, который написал инструмент; аксиомы: `propext`, "
+                            "`Classical.choice`, `Quot.sound`."))
+        if not part["codeFixed"]:
+            out.append("- " + T("They are about the time while the code is this one: what a new code does nobody knows here.",
+                                "Они — о времени, пока код этот: что будет делать новый код, здесь неизвестно."))
+        if part["form"]:
+            out.append("- " + T("They hold from a start state whose data has the form above; check the account's data with `--data`.",
+                                "Они верны от начального состояния, данные которого имеют вид, указанный выше; данные счёта проверяет `--data`."))
+    out.append("- " + T(f"{len(r['paths'])} paths of internal and external messages that take effect; {r['seconds']} s in all.",
+                        f"{len(r['paths'])} путей внешних и внутренних сообщений, которые срабатывают; всего {r['seconds']} с."))
+    return "\n".join(out) + "\n"
+
+
+if __name__ == "__main__":
+    # standard_page.py RESULT.standard.json [en|ru]: the page again
+    print(page(json.load(open(sys.argv[1])), sys.argv[2] if len(sys.argv) > 2 else "en"))
