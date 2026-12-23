@@ -75,6 +75,16 @@ example (P : Value → Slice → Prop) (c : Cell) (a : Addr) (rest : BitString) 
       · rw [if_neg h]; trivial
   · rw [if_neg (by omega)]; trivial
 
+/-- A number read past bits the code skipped (`SDSKIPFIRST`). -/
+example (P : Nat → Prop) (c : Cell) (a : Addr) (rest : BitString) (hb : c.bits = a.bits ++ rest)
+    (h : 32 ≤ rest.size) (h' : 96 ≤ rest.size)
+    (g : ∀ (f : BitString) x (r : BitString), c.bits = a.bits ++ (f ++ (natToBits x 64 ++ r)) → f.size = 32 → P x) :
+    P (bitsToNat (Slice.readBits ⟨c, 299, 0⟩ 64)) := by
+  simp only [check_run_simp]
+  check_layout_split
+  check_layout_split
+  exact g _ _ _ hb (by assumption)
+
 /-- The sender's address: any slice of a message. -/
 example (P : Slice → Prop) (sl : Slice) (g : ∀ a : Addr, a.Ok → P (Slice.ofCell (Cell.mkOrdinary a.bits #[]))) :
     match Slice.skipStdMessageAddr ⟨sl.cell, sl.bitPos + 32, sl.refPos⟩ with

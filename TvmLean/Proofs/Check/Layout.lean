@@ -622,6 +622,20 @@ def tailAt? (e : Expr) (lp : Lin) : (fuel : Nat := 64) → MetaM (Option (Expr �
       return some (← mkAppM ``HAppend.hAppend #[S, A], b, ← mkAppOptM ``tail_cons #[none, S, none, none, none, h])
     return none
 
+/-- The variable of the known bits `e` that `lp` is inside of, and the offset in it (not 0): a part the
+code passed without reading (`SDSKIPFIRST`). -/
+def insideTail? (e : Expr) (lp : Lin) : (fuel : Nat := 64) → MetaM (Option (Expr × Expr))
+  | 0 => return none
+  | fuel + 1 => do
+    if e.isFVar then
+      if lp.isZero then return none
+      return some (e, ← lp.toExpr)
+    if e.isAppOfArity ``HAppend.hAppend 6 then
+      let (a, _) ← sizeOf (e.getArg! 4)
+      let some lp' := lp.sub? (← linOf a) | return none
+      return ← insideTail? (e.getArg! 5) lp' fuel
+    return none
+
 /-- The hypotheses that mention `x`, as facts for `omega`. -/
 def factsAbout (x : Expr) : MetaM (List Expr) := do
   let mut facts := []
@@ -751,6 +765,14 @@ def atomFacts (l : Lin) : MetaM (List Expr) := do
   for (e, _) in l.terms do r := r ++ (← factsAbout e)
   return r
 
+/-- `b` split after its first `n` bits, which the code passes without reading them. -/
+def splitRaw (g : MVarId) (b n hle : Expr) : TacticM Unit := g.withContext do
+  let pf ← mkAppM ``split_raw #[b, n, hle]
+  let (g', vs, facts) ← splitBy g pf [`field, `rest]
+  let g' ← subst g' facts[0]!
+  replaceMainGoal [← cleanHyps g' vs]
+  cleanGoal #[]
+
 /-- `check_layout_split`: a read of an unknown rest in the goal, of a cell the run knows by
 hypotheses, splits the rest (the module's docstring). Fails if there is none. -/
 elab "check_layout_split" : tactic => withMainContext do
@@ -788,6 +810,12 @@ elab "check_layout_split" : tactic => withMainContext do
             replaceMainGoal [gOk, gErr]
             evalTactic (← `(tactic| all_goals dsimp only))
             return
+        -- past bits the code did not read
+        if let some (b, n) ← insideTail? bs (← linOf p) then
+          if (← hypOf? ``Array.size b).isNone then
+            if let some hle ← leSize? n b then
+              splitRaw g b n hle
+              return
     -- a standard address read from any other slice (of a message): the address a variable
     if std then
       let pf ← mkAppM ``skipStd_any #[e.appArg!]
@@ -816,8 +844,9 @@ elab "check_layout_split" : tactic => withMainContext do
       setGoals (gOk ++ (← getGoals))
       return
   -- bits read at the start of a rest
-  let isCut (x : Expr) := x.isAppOfArity ``Array.extract 4 && (x.getArg! 1).isFVar &&
-    (x.getArg! 0).isConstOf ``Bool && (x.getArg! 2).nat? == some 0 && !x.hasLooseBVars
+  let isPart (x : Expr) := x.isAppOfArity ``Array.extract 4 && (x.getArg! 1).isFVar &&
+    (x.getArg! 0).isConstOf ``Bool && !x.hasLooseBVars
+  let isCut (x : Expr) := isPart x && (x.getArg! 2).nat? == some 0
   let mut cuts : Array Expr := #[]
   let seen ← IO.mkRef (#[] : Array Expr)
   t.forEach fun x => do
@@ -913,13 +942,20 @@ elab "check_layout_split" : tactic => withMainContext do
       cleanGoal #[hread]
       if n.nat?.isSome then
         replaceMainGoal [← (← (← getMainGoal).tryClear facts[1]!).tryClear facts[2]!]
-    | .raw =>
-      let pf ← mkAppM ``split_raw #[b, n, hle]
-      let (g', vs, facts) ← splitBy g pf [`field, `rest]
-      let g' ← subst g' facts[0]!
-      replaceMainGoal [← cleanHyps g' vs]
-      cleanGoal #[]
+    | .raw => splitRaw g b n hle
     return
+  -- a read past bits the code did not read (`SDSKIPFIRST`): those split off first
+  let parts ← IO.mkRef (#[] : Array Expr)
+  t.forEach fun x => do
+    if isPart x && !isCut x then parts.modify fun a => if a.contains x then a else a.push x
+  for e in ← parts.get do
+    let b := e.getArg! 1
+    let n := e.getArg! 2
+    -- (its bounds free of other reads of a rest)
+    if ((e.getArg! 2).find? isPart).isSome || (← hypOf? ``Array.size b).isSome then continue
+    if let some hle ← leSize? n b then
+      splitRaw g b n hle
+      return
   -- a reference read at the start of a rest
   let isGet (x : Expr) := x.isAppOfArity ``GetElem?.getElem! 8 && (x.getArg! 6).isFVar && !x.hasLooseBVars &&
     (x.getArg! 0).isAppOfArity ``Array 1 && (x.getArg! 0).appArg!.isConstOf ``Cell
