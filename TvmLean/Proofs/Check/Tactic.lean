@@ -826,13 +826,17 @@ elab "check_split" : tactic => do
     return
   -- the numbers of exceptions the run does not know are in `0..15` (`excnoBounds`)
   let g ← excnoBounds g c
-  if let some (h, g') ← Exec.assertByOmega? g (mkNot c) then
-    let g'' ← g'.withContext (rewriteIte g' t e (mkFVar h) false)
-    replaceMainGoal [← g''.tryClear h]
-    return
-  if let some (h, g') ← Exec.assertByOmega? g c then
-    let g'' ← g'.withContext (rewriteIte g' t e (mkFVar h) true)
-    replaceMainGoal [← g''.tryClear h]
+  -- decided by a hypothesis, or by linear arithmetic from the hypotheses linked with it and the bounds of the
+  -- numbers read from bits in it (`omega` with the whole context, twice for each split, takes most of a split)
+  let decided? ← g.withContext do
+    if let some d ← decideByHyps c then return some d
+    unless (c.find? fun x => isArith x 1).isSome do return none
+    let more := (← Exec.readBitsBounds c).map (·.1)
+    if let some h ← omegaLinked? (mkNot c) more then return some (false, h)
+    if let some h ← omegaLinked? c more then return some (true, h)
+    return none
+  if let some (b, h) := decided? then
+    replaceMainGoal [← g.withContext (rewriteIte g t e h b)]
     return
   let (sPos, sNeg) ← g.byCasesDec c (e.getArg! 2) `h
   let gPos ← sPos.mvarId.withContext (rewriteIte sPos.mvarId t e (mkFVar sPos.fvarId) true)
