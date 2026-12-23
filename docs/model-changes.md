@@ -241,6 +241,7 @@ and its budget»); случаи на обеих сторонах каждой г
 | `Exec/Common.lean` (`VM.throwToHandler`) | **ошибка газа до версии 4:** `THROW*` списывает цену исключения с проверкой в любой версии. Случаи — `gas-before-v4/handler-nargs/*` | `throw_exception`: `consume_gas_chk` (vm.cpp:389, 399) |
 | `Exec/Common.lean` (`VM.getGasPrices`) | **ошибка:** `gas_prices#dd` после `gas_flat_pfx#d1` не разбирается (`cell_und`): после неудачи с `#de` C++ читает срез сначала. Видно в `GETGASFEE`, `GETGASFEESIMPLE` на `c7`, который составил контракт. Случаи — `flat-gas-prices/*` | `Config::do_get_gas_limits_prices` (mc-config.cpp:776-807) |
 | `Exec/Flow/Runvm.lean` (`VM.payFreeGas`, `VmState.loseLibraries`) | **ошибка:** `RUNVM` с изоляцией газа отдаёт библиотеки дочерней VM раньше, чем платит бесплатный газ; если газ на этом кончился, VM остаётся без них (до версии 10 — без самих библиотек, всегда — без счёта загруженных), и её родитель тоже. Случаи — `lost-libraries/*` | `run_child_vm` (vm.cpp:733-749), `restore_parent_vm` (vm.cpp:776-777) |
+| `Model/Value/IntVal.lean` (`logOpLost`, `IntVal.logOpCpp`), `Exec/Arith/{And,Or,Xor,ContExt}.lean` | **ошибка C++, которую модель теперь повторяет:** у `AND`, `OR`, `XOR` и тихих форм результат теряется (NaN; без `Q` — `int_ov`), если операнд под вершиной короче вершины в 52-битных цифрах, а результат длиннее обоих. Случаи — `digits/*` | `log_op_any` (bigint.hpp:938-941) |
 
 ## 2. Тотальность (поведение не меняется)
 

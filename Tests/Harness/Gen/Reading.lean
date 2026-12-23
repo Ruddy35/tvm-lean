@@ -21,6 +21,8 @@ Oracle cases for the differences found by reading the model next to C++ (`docs/a
 * `lost-libraries`: a child VM that runs out of gas paying its free gas in `RUNVM` with isolated gas ends
   without its libraries, and so does its parent (vm.cpp:733-749, 776-777): a library cell is not found
   after it, before version 10.
+* `digits`: `AND`, `OR`, `XOR` of numbers whose result needs one more digit of base 2^52 than the operand
+  on the top of the stack, which has more digits than the other: NaN (`log_op_any`, bigint.hpp:938-941).
 -/
 
 namespace Tests.Gen.Reading
@@ -114,6 +116,24 @@ private def lostLibraries (suite : String) : Array OracleCase := Id.run do
           initLibraries := #[Tests.Gen.VmCore.libCollection #[lib]] }
   return out
 
+/-- Pairs around the largest numbers of 1 to 4 digits (`2^(52 n - 1)`), the shorter one below. -/
+private def digitPairs : Array (Int × Int) := Id.run do
+  let mut out : Array (Int × Int) := #[]
+  for n in [1, 2, 3, 4] do
+    let edge : Int := 2 ^ (52 * n - 1)
+    for y in [edge - 1, edge, edge + 1, -edge - 1, -edge, -edge + 1, -(2 ^ 51 * ((2 ^ (52 * n) - 1) / (2 ^ 52 - 1))),
+        (2 ^ 51 - 1) * ((2 ^ (52 * n) - 1) / (2 ^ 52 - 1))] do
+      for x in ([-1, -2, -2 ^ 51, 0, 1, 2 ^ 51 - 1, -(2 ^ 103), 2 ^ 103 - 1] : List Int) do
+        out := out.push (x, y)
+  return out
+
+private def digits (suite : String) (op : Instr) : Array OracleCase :=
+  (Array.range digitPairs.size).flatMap fun j =>
+    let (x, y) := digitPairs[j]!
+    #[(s!"pair{j}", x, y), (s!"pair{j}-swapped", y, x)].map fun (n, a, b) =>
+      { name := s!"oracle/reading/digits/{n}", instr := { name := suite }, program := #[op],
+        initStack := #[iv a, iv b] }
+
 /-- The cases of the suite named `suite`. -/
 def casesFor (suite : String) : Array OracleCase :=
   match suite with
@@ -141,6 +161,12 @@ def casesFor (suite : String) : Array OracleCase :=
   | "RUNVM" => lostLibraries suite
   | "GETGASFEE" => gasPriceCases suite (.tonEnvOp .getGasFee)
   | "GETGASFEESIMPLE" => gasPriceCases suite (.tonEnvOp .getGasFeeSimple)
+  | "AND" => digits suite .and_
+  | "OR" => digits suite .or
+  | "XOR" => digits suite .xor
+  | "QAND" => digits suite (.contExt .qand)
+  | "QOR" => digits suite (.contExt .qor)
+  | "QXOR" => digits suite (.contExt .qxor)
   | _ => #[]
 
 end Tests.Gen.Reading
