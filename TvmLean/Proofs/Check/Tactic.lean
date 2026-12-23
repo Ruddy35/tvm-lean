@@ -27,6 +27,7 @@ import TvmLean.Proofs.Check.Attr
 import TvmLean.Proofs.Check.Closers
 import TvmLean.Proofs.Check.Conds
 import TvmLean.Proofs.Check.Disch
+import TvmLean.Proofs.Check.CodeValue
 import TvmLean.Proofs.Check.AppendMatch
 import TvmLean.Proofs.Check.MapsTo
 import TvmLean.Proofs.Tx.Acts
@@ -617,7 +618,7 @@ elab "check_mark_pos" : tactic => withMainContext do
     -- has no place in the code to decode it from again
     let mut instr := ""
     if Exec.isClosed code then
-      try instr := instrAt (← Exec.evalSlice code) catch _ => pure ()
+      try instr := instrAt (← codeValue code) catch _ => pure ()
     g.setTag (posTag ("_" ++ instr.replace "|" "/") [] b r)
 
 /-- The code positions described (`describePos`), by their tags. -/
@@ -650,7 +651,7 @@ where describe : MetaM String := do
     let mut e := mkConst root
     for k in path do
       e ← mkAppOptM ``getElem! #[none, none, none, none, none, none, ← mkAppM ``Cell.refs #[e], mkNatLit k]
-    instr := instrAt (← Exec.evalSlice (mkApp3 (mkConst ``Slice.mk) e (mkNatLit bit) (mkNatLit refs)))
+    instr := instrAt (← codeValue (mkApp3 (mkConst ``Slice.mk) e (mkNatLit bit) (mkNatLit refs)))
   catch _ => pure ()
   return s!"cell {cellDesc}, bit {bit}: {instr}"
 
@@ -1105,7 +1106,7 @@ def stuckAt (t : Expr) : MetaM (Option String) := do
     let code ← whnfR (cc.getArg! 0)
     if Exec.isClosed code then
       try
-        let sl ← Exec.evalSlice code
+        let sl ← codeValue code
         let instr := instrAt sl
         let cellS ← match ← cellPath? (code.getArg! 0) with
           | some (root, path) => pure s!"cell {root}{String.join (path.map fun k => s!".refs[{k}]!")}"

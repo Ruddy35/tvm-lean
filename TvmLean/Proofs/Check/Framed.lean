@@ -134,7 +134,7 @@ def nextInstr? (t : Expr) : MetaM (Option (Instr × Expr)) := do
   let i? ← match (← decodedInstrs.get)[code]? with
     | some i? => pure i?
     | none =>
-      let sv ← Exec.evalSlice code
+      let sv ← codeValue code
       let i? := if sv.bitsRemaining == 0 then none else (decodeCp0WithBits sv).toOption.map (·.1)
       decodedInstrs.modify (·.insert code i?)
       pure i?
@@ -250,7 +250,7 @@ def exactStep? (left : Bool := false) : TacticM Bool := do
           out := out ++ [g]
           continue
         setGoals [g]
-        evalTactic (← `(tactic| check_step []))
+        evalTactic (← `(tactic| first | check_fast_step [] | check_step []))
         stepped := true
         out := out ++ (← getGoals)
       unless stepped do throwError "check_framed: no step"
@@ -281,6 +281,11 @@ def rewriteVarAddrAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext d
   evalTactic (← `(tactic| first | obtain ⟨wc, a, $rflI:ident⟩ := h | rcases h with ⟨wc, a, $rflI:ident⟩ | $rflI:ident))
   evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
+/-- Whether the slice `s` is of a cell whose bits are a variable: no read of it is decided. -/
+def anyBits (s : Expr) : Bool :=
+  s.isAppOfArity ``Slice.ofCell 1 && (s.appArg!.isFVar ||
+    (s.appArg!.isAppOf ``Cell.mkOrdinary && ((s.appArg!.getAppArgs[0]?.map (·.isFVar)).getD false)))
+
 /-- `REWRITESTDADDR`/`REWRITESTDADDRQ` (`i`) from the state `S` on a slice the run does not know
 (the sender's address): its step itself where that runs it through (`exactStep?`), else by
 `vm_rewrite_std_addr_any`, the runs with any workchain and address (and, for `REWRITESTDADDRQ`,
@@ -290,7 +295,9 @@ def rewriteStdAddrAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext d
   let some top ← stackEntry? S 0 | throwError "check_framed: the stack"
   unless top.isAppOfArity ``Value.slice 1 do throwError "check_framed: no slice"
   if Exec.isClosed top.appArg! then throwError "check_framed: a slice the run knows"
-  if ← exactStep? then return
+  -- (an address of which no bit is known, a field of a layout: every kind of address is a case of the step itself)
+  unless anyBits top.appArg! do
+    if ← exactStep? then return
   evalTactic (← `(tactic| vm_rewrite_std_addr_any))
   evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))

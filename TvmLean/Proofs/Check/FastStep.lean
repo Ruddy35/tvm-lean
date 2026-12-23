@@ -90,7 +90,7 @@ def codeFacts (code : Expr) : MetaM CodeFacts := do
     if (f.bitsNe.getUsedConstants ++ f.verEq.getUsedConstants ++ f.dec.getUsedConstants).all env.contains then
       return f
   let some (cellE, _, _) ← Exec.sliceParts? code | throwError "check_fast_step: the code is not a slice"
-  let sv ← Exec.evalSlice code
+  let sv ← codeValue code
   if sv.bitsRemaining == 0 then throwError "check_fast_step: no instruction"
   let (decE, some (iE, nE, restE)) ← timed "decodeExprs" (Exec.decodeExprs cellE sv) | throwError "check_fast_step: no instruction"
   let b := sv.bitsRemaining
@@ -145,7 +145,7 @@ def endFacts (code : Expr) : MetaM EndFacts := do
       | none => #[]
     if (f.bits.getUsedConstants ++ f.refs.getUsedConstants ++ more).all env.contains then return f
   let some (cellE, _, _) ← Exec.sliceParts? code | throwError "check_fast_step: the code is not a slice"
-  let sv ← Exec.evalSlice code
+  let sv ← codeValue code
   unless sv.bitsRemaining == 0 do throwError "check_fast_step: not the end of a cell"
   let bits ← Exec.kernelEq (← mkAppM ``Slice.bitsRemaining #[code]) (mkNatLit 0)
   let hrefs ← Exec.kernelEq (← mkAppM ``Slice.refsRemaining #[code]) (mkNatLit sv.refsRemaining)
@@ -692,7 +692,9 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
     let mut rs := regs.getAppArgs
     let mut saved := false
     for j in [0:7] do
+      -- (a field of `OrdCregs.empty`, of the code after a loop, `loopAfter`: unfolded)
       let c ← whnfR (cregs.getArg! j)
+      let c ← if c.isAppOf ``Option.some || c.isAppOf ``Option.none then pure c else whnfD c
       if c.isAppOfArity ``Option.some 2 then
         rs := rs.set! j c.appArg!
         saved := true
@@ -752,7 +754,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
       mkLambdaFVars xs (← mkExpectedTypeHint pf body)
     return mkApp rule hex
   -- the end of a cell: the implicit `RET`, the implicit `JMPREF`
-  if (← Exec.evalSlice code).bitsRemaining == 0 then
+  if (← codeValue code).bitsRemaining == 0 then
     let f ← timed "endFacts" (endFacts code)
     match f.next with
     | none =>
