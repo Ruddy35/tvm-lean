@@ -634,6 +634,21 @@ def keyBitsSize? (e : Expr) : (fuel : Nat := 64) → MetaM (Option Nat)
       if rhs.appArg! == e then return ← lit (lhs.getArg! 1)
     return none
 
+/-- A proof of `key.size = m`, the length of a dictionary's key as the run writes it. -/
+def keySize? (key m : Expr) : TacticM (Option Expr) := do
+  let gEq ← mkFreshExprSyntheticOpaqueMVar (← mkEq (← mkAppM ``Array.size #[key]) m)
+  -- each way within a budget of its own, the cheap ones first (`rfl` at the default transparency unfolds
+  -- the bits of the key until the budget runs out; `simp` closes the length of fields, `twosBits w 8 ++
+  -- natToBits h 256`, alone: `<;> omega`)
+  let sizeTacs : Array (TSyntax `tactic) := #[← `(tactic| assumption),
+    ← `(tactic| (simp only [natToBits_size, twosBits_size, Array.size_append,
+      Array.size_extract, Slice.readBits] <;> omega)),
+    ← `(tactic| exact dictKeyBits?_size (by assumption)),
+    ← `(tactic| omega), ← `(tactic| (simp; done)), ← `(tactic| rfl)]
+  for t in sizeTacs do
+    if ← closesWith gEq.mvarId! t 20000 then return some (← instantiateMVars gEq)
+  return none
+
 /-- `check_dict_facts`: what the map of a dictionary says of the walks the run has split on.
 
 * For a walk `dictNearestWithCells … = .ok r` or `dictMinMaxWithCells … = .ok r` (`DICT*GETNEXT*`,
@@ -703,24 +718,11 @@ elab "check_dict_facts" : tactic => withMainContext do
         -- already known (an earlier split of the path): nothing to show again
         if let some r := newRoot? then
           if known.contains (← instantiateMVars (mkApp2 (mkConst ``Dict.WF) r m)) then break
-        let gEq ← mkFreshExprSyntheticOpaqueMVar (← mkEq (← mkAppM ``Array.size #[key]) m)
-        -- the length of the key, each way within a budget of its own, the cheap ones first (`rfl`
-        -- at the default transparency unfolds the bits of the key until the budget runs out; `simp`
-        -- closes the length of fields, `twosBits w 8 ++ natToBits h 256`, alone: `<;> omega`)
-        let sizeTacs : Array (TSyntax `tactic) := #[← `(tactic| assumption),
-          ← `(tactic| (simp only [natToBits_size, twosBits_size, Array.size_append,
-            Array.size_extract, Slice.readBits] <;> omega)),
-          ← `(tactic| exact dictKeyBits?_size (by assumption)),
-          ← `(tactic| omega), ← `(tactic| (simp; done)), ← `(tactic| rfl)]
-        let mut shown := false
-        for t in sizeTacs do
-          if shown then break
-          if ← closesWith gEq.mvarId! t 20000 then shown := true
-        unless shown do
+        let some hk ← keySize? key m | do
           debugNote "check_dict_facts: the length of a key not shown"
           continue
         let pf ← mkAppM (if isSet then ``Dict.WF.setRes else ``Dict.WF.delRes)
-          #[hwf, ← instantiateMVars gEq, mkFVar d.fvarId]
+          #[hwf, hk, mkFVar d.fvarId]
         let fty ← instantiateMVars (← inferType pf)
         if known.contains fty then break
         known := known.push fty
