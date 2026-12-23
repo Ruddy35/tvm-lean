@@ -74,6 +74,10 @@ invariant. Every step and every check has a bound, and a line every 5 minutes sa
 stand. `--only runs_ext,...` checks some kinds of transaction only, `--cut N` sets how often a path is
 cut into auxiliary theorems.
 
+A step is taken by the specification of its instruction and one theorem for its exceptions and gas
+(TvmLean/Proofs/Check/FastStep.lean); where that does not apply, or everywhere with `--no-fast`, by
+`simp` over the goal, several times slower.
+
 `--data BOC` gives the account's data: that it satisfies the invariant is proved first and the values
 of the parameters are printed. Without it the tool warns: of an account whose data does not satisfy
 the invariant the theorem says nothing. What was proved is read from the compiled module by

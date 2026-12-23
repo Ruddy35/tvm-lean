@@ -366,6 +366,10 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
         header_imports.append("import TvmLean.Proofs.Check.MsgAddr")
         # builders as structure instances
         header_imports.append("import TvmLean.Proofs.Check.BuilderNorm")
+        # the steps by the specifications of the instructions, without `simp` over the goal
+        header_imports.append("import TvmLean.Proofs.Check.FastStep")
+        # the constant bits of the code written out (opcodes, parts of messages)
+        header_imports.append("import TvmLean.Proofs.Check.CodeBits")
         # the layout of the data, found by the run
         header_imports.append("import TvmLean.Proofs.Check.Layout")
     # rules on the transactions (`rule R`): the runs in the environment of the transaction
@@ -483,6 +487,8 @@ theorem preserves{pbind} : {prem} →
         cut_opt = f"\nset_option check.cut {args.cut} in" if args.cut is not None else ""
         if args.progress:
             cut_opt += "\nset_option check.progress true in"
+        if args.no_fast:
+            cut_opt += "\nset_option check.fastStep false in"
         if args.max_steps is not None:
             cut_opt += f"\nset_option check.maxSteps {args.max_steps} in"
         if args.step_heartbeats is not None:
@@ -1043,6 +1049,8 @@ def main() -> None:
                     "longer step ends its path, reported where it stands")
     ap.add_argument("--max-steps", type=int, help="at most this many steps of each run (`check.maxSteps`): "
                     "the paths not ended then are reported where they stand")
+    ap.add_argument("--no-fast", action="store_true", help="every step by `simp` over the goal "
+                    "(`check.fastStep false`: slower by an order; to compare the two)")
     ap.add_argument("--recheck", action="store_true", help="send every declaration of the module to the kernel "
                     "again (an Inv file can turn the kernel's check off)")
     ap.add_argument("--no-check", action="store_true", help="only generate the module")

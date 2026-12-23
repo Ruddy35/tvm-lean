@@ -1,7 +1,7 @@
 import TvmLean.Proofs.Check.Tactic
 import TvmLean.Proofs.Check.Attr
 import TvmLean.Proofs.Check.Forget
-import TvmLean.Proofs.Exec.Framed
+import TvmLean.Proofs.Exec.JoinFuel
 import TvmLean.Proofs.Exec.FramedDict
 import TvmLean.Proofs.Exec.FramedDictSlice
 import TvmLean.Proofs.Exec.FramedConfig
@@ -115,6 +115,10 @@ macro_rules
       | exact keepsActs_of_not_committed $r $h
       | exact mapsTo_of_not_committed $r $h)
 
+/-- The instructions decoded (`nextInstr?`), by the code (a closed slice; none at the end of a cell):
+several tactics ask for it at each step, and each evaluation compiles the term. -/
+initialize decodedInstrs : IO.Ref (Std.HashMap Expr (Option Instr)) ← IO.mkRef {}
+
 /-- The instruction the run of the goal `t` (`Keeps P (VmState.runWith exec fuel S)` or `KeepsActs P A
 (VmState.runWith exec fuel S)`, no `if` left around the run) is about to run, decoded from its code,
 which must be closed; with the state `S`. No proof made. -/
@@ -127,11 +131,14 @@ def nextInstr? (t : Expr) : MetaM (Option (Instr × Expr)) := do
   unless cc.isAppOfArity ``Continuation.ordinary 4 do return none
   let code := cc.getArg! 0
   unless Exec.isClosed code do return none
-  let sv ← Exec.evalSlice code
-  if sv.bitsRemaining == 0 then return none
-  match decodeCp0WithBits sv with
-  | .ok (i, _, _) => return some (i, S)
-  | .error _ => return none
+  let i? ← match (← decodedInstrs.get)[code]? with
+    | some i? => pure i?
+    | none =>
+      let sv ← Exec.evalSlice code
+      let i? := if sv.bitsRemaining == 0 then none else (decodeCp0WithBits sv).toOption.map (·.1)
+      decodedInstrs.modify (·.insert code i?)
+      pure i?
+  return i?.map (·, S)
 
 /-- The top `k + 1`-th entry of the stack of the state `S` (written out as `Array.push`es). -/
 def stackEntry? (S : Expr) (k : Nat) : MetaM (Option Expr) := do
@@ -182,7 +189,7 @@ def ctosAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
     throwError "check_ctos_any: a cell the run knows"
   evalTactic (← `(tactic| vm_ctos_any))
   evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
-  evalTactic (← `(tactic| (intro sl g lc ll fuel hfuel; simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| (intro sl g lc ll fuel hfuel; simp only [Framed.after]; vm_forget_unused)))
 
 /-- `DICTGET`/`DICTIGET`/`DICTUGET` (`i`, not `REF`) from the state `S` on a dictionary the run does not know:
 by `vm_dict_get_any`, the runs with a value found (any slice) and with none. -/
@@ -194,7 +201,7 @@ def dictGetAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   if i matches .dictGet false _ _ then evalTactic (← `(tactic| vm_dict_get_slice_any))
   else evalTactic (← `(tactic| vm_dict_get_any))
   evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
-  evalTactic (← `(tactic| all_goals (intros; simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (intros; simp only [Framed.after]; vm_forget_unused)))
 
 /-- `CONFIGPARAM`/`CONFIGOPTPARAM` (`i`) on a configuration the run does not know (`c7` any): by
 `vm_config_param_any`, the runs with the parameter found (any cell) and with none. -/
@@ -208,7 +215,7 @@ def configParamAny (i : Instr) : TacticM Unit := withMainContext do
   -- takes for a new hypothesis, not for the substitution
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| rcases h with $rflI:ident | ⟨c, $rflI:ident⟩))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- The step of the instruction itself at the main goal (`check_step`), kept if it runs the
 instruction through: no goal left with an instruction unreduced (`execInstr`). A fuel that is a
@@ -272,7 +279,7 @@ def rewriteVarAddrAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext d
   evalTactic (← `(tactic| simp only [Framed.RewriteOk] at h))
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| first | obtain ⟨wc, a, $rflI:ident⟩ := h | rcases h with ⟨wc, a, $rflI:ident⟩ | $rflI:ident))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- `REWRITESTDADDR`/`REWRITESTDADDRQ` (`i`) from the state `S` on a slice the run does not know
 (the sender's address): its step itself where that runs it through (`exactStep?`), else by
@@ -291,7 +298,7 @@ def rewriteStdAddrAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext d
   -- `rfl` by `mkIdent`, as in `rewriteVarAddrAny`: a hygienic `rfl` would name a hypothesis
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| first | obtain ⟨wc, a, $rflI:ident⟩ := h | rcases h with ⟨wc, a, $rflI:ident⟩ | $rflI:ident))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- A hypothesis says the dictionary of the root cell `rc` well formed: it mentions `Dict.WF` and
 `rc`. -/
@@ -328,7 +335,7 @@ def dictMinMaxAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
       rcases h with ⟨v, k, $rflI:ident⟩ | ⟨r, v, k, $rflI:ident⟩ | $rflI:ident | ⟨r, $rflI:ident⟩))
   else
     evalTactic (← `(tactic| rcases h with ⟨v, k, $rflI:ident⟩ | $rflI:ident))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- `DICT*GETNEXT`/`PREV` (`i`, any form) from the state `S` on a dictionary the run does not know: by
 `vm_dict_near_any`, the runs with a key found (any value and key) and with none. -/
@@ -343,7 +350,7 @@ def dictNearAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   evalTactic (← `(tactic| try simp only [Framed.NearOk] at h))
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| rcases h with ⟨v, k, $rflI:ident⟩ | $rflI:ident))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- A set (`i`: `DICT{,I,U}SET{,REF,B}` in any mode, `DICT{,I,U}REPLACEB`) from the state `S` on a
 dictionary the run does not know and of which no `Dict.WF` is known (a dictionary known well formed
@@ -371,7 +378,7 @@ def dictSetAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
     evalTactic (← `(tactic| rcases h with $rflI:ident | ⟨c, $rflI:ident⟩))
   else
     evalTactic (← `(tactic| rcases h with ⟨f, $rflI:ident⟩ | ⟨c, f, $rflI:ident⟩))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- `DICT{,I,U}GETOPTREF` from the state `S` on a dictionary the run does not know: by
 `vm_dict_getoptref_any`, the runs with a cell found (any) and with none. -/
@@ -385,7 +392,7 @@ def dictGetOptRefAny (S : Expr) : TacticM Unit := withMainContext do
   evalTactic (← `(tactic| try simp only [Framed.OptRefOk] at h))
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| rcases h with $rflI:ident | ⟨c, $rflI:ident⟩))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- `DICT{,I,U}SETGETOPTREF` from the state `S` on a dictionary the run does not know, or on the
 empty one (null; no specification has it): by `vm_dict_setgetoptref_any`, the runs with each new
@@ -401,7 +408,7 @@ def dictSetGetOptRefAny (S : Expr) : TacticM Unit := withMainContext do
   evalTactic (← `(tactic| try simp only [Framed.SetGetOptRefOk] at h))
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| rcases h with $rflI:ident | ⟨c, $rflI:ident⟩ | ⟨r, $rflI:ident⟩ | ⟨r, c, $rflI:ident⟩))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- A framed step on a dictionary (at the stack's position 1) the run does not know, or on the empty
 one if `null` (`PFXDICT*`: their private, recursive walks do not compute on null either): the
@@ -426,7 +433,7 @@ def dictAny (S : Expr) (null : Bool) (tac : TSyntax `tactic) (ok : Name) : Tacti
     evalTactic (← `(tactic| rcases h with $rflI:ident | ⟨c, $rflI:ident⟩))
   else
     evalTactic (← `(tactic| rcases h with ⟨f, $rflI:ident⟩ | ⟨c, f, $rflI:ident⟩))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- `GETEXTRABALANCE` on any balance: by `vm_extra_balance_any`, the runs with any integer pushed and any
 counters of the cheap calls. -/
@@ -436,7 +443,7 @@ def extraBalanceAny : TacticM Unit := withMainContext do
   evalTactic (← `(tactic| intro s' g lc ll ec fg fuel hfuel h))
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| rcases h with ⟨x, $rflI:ident⟩))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.afterC]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.afterC]; vm_forget_unused)))
 
 /-- A BLS form with a count on the stack the run does not know (at the stack's position 0, 1 for
 `BLS_AGGREGATEVERIFY`, 2 for `BLS_FASTAGGREGATEVERIFY`): by `vm_bls_any`, the runs with some entries
@@ -455,7 +462,7 @@ def blsAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   evalTactic (← `(tactic| simp only [Framed.BlsSliceOk, Framed.BlsIntOk] at h))
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| rcases h with ⟨s0, v, hb, $rflI:ident⟩))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- The instruction the run in the main goal is about to run (`nextInstr?`), with the state. -/
 def mainNextInstr (what : String) : TacticM (MVarId × Instr × Expr) := withMainContext do

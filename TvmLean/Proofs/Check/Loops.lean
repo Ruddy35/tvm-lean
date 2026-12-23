@@ -252,7 +252,7 @@ invariant there by `solveInvUser`. -/
   throwError "check_loop_close_user: no loop head to close"
 
 /-- The holes of a loop head `S` for a loop invariant of the user: those of `loopHolesX` (the gas,
-the loaded cells and libraries, the counters of jumps and steps, `c5`), the top `k` stack entries
+the loaded cells and libraries, the counters of jumps, steps and signature checks, `c5`), the top `k` stack entries
 as values (the deepest first), which the iterations may change in any way, with `data` the data
 `c4` (next), and of a `REPEAT` loop the count of its iterations left (the last). -/
 def loopHolesV (S : Expr) (k : Nat) (data : Bool := false) :
@@ -263,7 +263,7 @@ def loopHolesV (S : Expr) (k : Nat) (data : Bool := false) :
     let some i := fields.idxOf? n | throwError "check_loop: no field {n}"
     return i
   let args := S.getAppArgs
-  let plainNames := [`gas, `loadedCells, `loadedLibraries, `chainJumps, `steps]
+  let plainNames := [`gas, `loadedCells, `loadedLibraries, `chainJumps, `steps, `chksgnCounter, `freeGasConsumed]
   let plain ← plainNames.mapM idx
   let mut vals : Array Expr := plain.toArray.map (args[·]!)
   let iRegs ← idx `regs

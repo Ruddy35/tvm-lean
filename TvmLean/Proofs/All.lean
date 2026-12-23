@@ -233,6 +233,12 @@ import TvmLean.Proofs.Exec.Spec.InMsgAny
 import TvmLean.Proofs.Exec.Spec.ParamAny
 import TvmLean.Proofs.Exec.Spec.TypeErrors
 import TvmLean.Proofs.Check.DataHolds
+import TvmLean.Proofs.Exec.FineStep
+import TvmLean.Proofs.Exec.JoinFuel
+import TvmLean.Proofs.Check.Conds
+import TvmLean.Proofs.Check.Disch
+import TvmLean.Proofs.Check.FastStep
+import TvmLean.Proofs.Check.CodeBits
 
 /-!
 # All proof modules together

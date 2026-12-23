@@ -25,6 +25,8 @@ import TvmLean.Proofs.Exec.Spec.LoopBrk
 import TvmLean.Proofs.Exec.Closure
 import TvmLean.Proofs.Check.Attr
 import TvmLean.Proofs.Check.Closers
+import TvmLean.Proofs.Check.Conds
+import TvmLean.Proofs.Check.Disch
 import TvmLean.Proofs.Check.AppendMatch
 import TvmLean.Proofs.Check.MapsTo
 import TvmLean.Proofs.Tx.Acts
@@ -481,6 +483,18 @@ register_option check.progress : Bool := {
     (`/dev/stderr`) as it goes: the paths open, the code position, the time"
 }
 
+/-- The time the parts of the steps took (`timed`): the count and the nanoseconds of each. -/
+initialize partTimes : IO.Ref (Std.HashMap String (Nat × Nat)) ← IO.mkRef {}
+
+/-- `m`, its time added to that of the part `part` (`partTimes`), which `check_paths` reports at its end
+with `check.progress`. -/
+def timed {m : Type → Type} [Monad m] [MonadLiftT BaseIO m] {α : Type} (part : String) (x : m α) : m α := do
+  let t0 ← (IO.monoNanosNow : BaseIO Nat)
+  let r ← x
+  let dt := (← (IO.monoNanosNow : BaseIO Nat)) - t0
+  (partTimes.modify fun t => t.alter part fun v => some (((v.getD (0, 0)).1 + 1, (v.getD (0, 0)).2 + dt)) : BaseIO Unit)
+  return r
+
 /-! ## Taking the invariant apart -/
 
 /-- The hypothesis `h` with its type's head definition unfolded if it is one of `names`. -/
@@ -756,12 +770,25 @@ def rewriteIte (g : MVarId) (t e : Expr) (h : Expr) (pos : Bool) : MetaM MVarId 
   return g'.mvarId!
 
 /-- `check_split`: `vm_split` (TvmLean/Proofs/Exec/Tactic.lean) for an `if` of the goal by `rewriteIte`
-instead of `split` and `simp`, whose time grows with the whole goal: the condition decided by linear
+instead of `split` and `simp`, whose time grows with the whole goal: the condition decided by the
+hypotheses as they stand (`decideByHyps`, TvmLean/Proofs/Check/Conds.lean), else by linear
 arithmetic from the context (`assertByOmega?`, with the bounds of the load gas), or the goal split
 on it (`byCasesDec` with the `if`'s own instance), each branch with its hypothesis `h`; a check of
 the gas split at once, its condition not kept. A `match`, or a condition made of `True` and
 `False`, by `vm_split`. -/
 elab "check_split" : tactic => do
+  -- a condition the path has decided already
+  let decided ← withMainContext do
+    let g ← getMainGoal
+    let t ← instantiateMVars (← g.getType)
+    let some e ← findSplit? t | throwError "check_split: no `if` or `match` to split"
+    unless e.isAppOfArity ``ite 5 || e.isAppOfArity ``dite 5 do return false
+    let c := e.getArg! 1
+    unless c.hasFVar do return false
+    let some (b, h) ← decideByHyps c | return false
+    replaceMainGoal [← rewriteIte g t e h b]
+    return true
+  if decided then return
   evalTactic (← `(tactic| vm_load_bounds))
   withMainContext do
   let g ← getMainGoal
@@ -823,6 +850,11 @@ TvmLean/Proofs/Check/Framed.lean: instructions on cells the run does not know), 
 `check_one_step`; none here (it fails). -/
 syntax "check_extra_step" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
 
+/-- `check_fast_step [hints]`: the step of the run by the specification of its instruction and one theorem
+for the rest of it (its elaborator: TvmLean/Proofs/Check/FastStep.lean; it fails without that module,
+and `check_step` takes the step). -/
+syntax (name := checkFastStep) "check_fast_step" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
+
 /-- `check_rule_close [hints]`: closes the rules on the transaction at the end of a path (`commitPath`,
 `RunsRule`), or leaves the parts it does not show, their tags the names of the rules (its elaborator:
 TvmLean/Proofs/Check/Rules.lean). -/
@@ -862,6 +894,7 @@ macro_rules
       | check_havoc
       | check_step_finish
       | (check_split <;> (try vm_prune_cheap) <;> (try check_dict_facts))
+      | check_fast_step [$args,*]
       | (vm_not_at_loop_head; check_mark_pos; check_step [$args,*])
       | (vm_not_at_loop_head; vm_fuel <;> try simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt])
       | (vm_has_run; check_step_simp [$args,*])
@@ -1208,6 +1241,43 @@ def closeData (gP : MVarId) (args : Array Syntax) : TacticM (List MVarId) := do
         | none => left := left ++ [g'']
   return left
 
+/-- Shows `gP`, made of `∃` and `∧`, by the hypotheses as they stand: the data of a path that did not
+touch it satisfies the invariant because it did before. The witnesses are what unifies (at reducible
+transparency); nothing is unfolded or simplified. Whether it did (nothing kept if not). -/
+def closeByHyps (gP : MVarId) : MetaM Bool := do
+  let s ← saveState
+  let rec split (g : MVarId) : (depth : Nat) → MetaM (Array MVarId)
+    | 0 => return #[g]
+    | depth + 1 => g.withContext do
+      let ty ← whnfR (← instantiateMVars (← g.getType))
+      if ty.isAppOfArity ``Exists 2 then
+        let α := ty.getArg! 0
+        let w ← mkFreshExprMVar α
+        let g' ← mkFreshExprSyntheticOpaqueMVar (mkApp (ty.getArg! 1) w).headBeta (← g.getTag)
+        g.assign (mkAppN (mkConst ``Exists.intro [← getLevel α]) #[α, ty.getArg! 1, w, g'])
+        return ← split g'.mvarId! depth
+      if ty.isAppOfArity ``And 2 then
+        let a ← mkFreshExprSyntheticOpaqueMVar (ty.getArg! 0) (← g.getTag)
+        let b ← mkFreshExprSyntheticOpaqueMVar (ty.getArg! 1) (← g.getTag)
+        g.assign (mkApp4 (mkConst ``And.intro) (ty.getArg! 0) (ty.getArg! 1) a b)
+        return (← split a.mvarId! depth) ++ (← split b.mvarId! depth)
+      return #[g]
+  for g in ← split gP 256 do
+    let ok ← g.withContext do
+      let ty ← instantiateMVars (← g.getType)
+      for d in ← getLCtx do
+        if d.isImplementationDetail then continue
+        if ← withReducible (isDefEq ty d.type) then
+          g.assign d.toExpr
+          return true
+      return false
+    unless ok do
+      s.restore
+      return false
+  unless (← instantiateMVars (mkMVar gP)).hasExprMVar do return true
+  s.restore
+  return false
+
 /-- With the option `check.progress`: the line `s` to the process's standard error itself
 (`/dev/stderr`), which the elaborator does not capture as it does `IO.getStderr` for the messages of
 a command: seen as the run goes. -/
@@ -1290,7 +1360,8 @@ def commitPath (g : MVarId) (args : Array Syntax) (what : String)
     gP := gC.mvarId!
   let sargs : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Parser.Tactic.simpErase,
     `Lean.Parser.Tactic.simpLemma] "," := ⟨args⟩
-  let mut left ← closeData gP args
+  let mut left : List MVarId := []
+  unless ← closeByHyps gP do left ← closeData gP args
   if gR?.isSome && !left.isEmpty then
     let hintTac ← `(tactic| check_data_close [$sargs,*])
     left ← left.filterM fun h => return (← tryTac h hintTac 200000) != some []
@@ -1999,6 +2070,7 @@ syntax (name := checkPaths) "check_paths" " [" Lean.Parser.Tactic.simpArg,* "]" 
       ("check_havoc", ← `(tactic| check_havoc)),
       ("check_step_finish", ← `(tactic| check_step_finish)),
       ("check_split", ← `(tactic| (check_split <;> (try vm_prune_cheap) <;> (try check_dict_facts)))),
+      ("check_fast_step", ← `(tactic| check_fast_step [$args,*])),
       ("check_step", ← `(tactic| (vm_not_at_loop_head; check_mark_pos; check_step [$args,*]))),
       ("vm_fuel", ← `(tactic| (vm_not_at_loop_head; vm_fuel <;>
         try simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt]))),
@@ -2020,6 +2092,9 @@ syntax (name := checkPaths) "check_paths" " [" Lean.Parser.Tactic.simpArg,* "]" 
       progressLine s!"cuts: {(← memo.thms.get).fold (fun n _ v => n + v.size) 0} theorems made, \
         {← memo.hits.get} reused, {(← memo.positions.get).size} positions, \
         {(← memo.visited.get).size} visited"
+      let parts := (← partTimes.get).toArray.qsort fun a b => a.2.2 > b.2.2
+      progressLine s!"parts of the steps (times nest): {", ".intercalate (parts.toList.map fun (p, n, t) =>
+        s!"{p} {t / 1000000} ms / {n}")}"
     if fails.isEmpty then setGoals [] else throwReports fails
   | _ => throwUnsupportedSyntax
 

@@ -301,7 +301,7 @@ elab "check_havoc" : tactic => withMainContext do
 
 /-- The loop head `S` (a `VmState.mk` application) with the parts an iteration of a loop changes as
 holes: the gas, the loaded cells, the loaded libraries (loads of unknown cells, `check_havoc`), the
-counters of jumps and steps, `c5`, the payloads of the top `k` stack entries (as many as there are
+counters of jumps, steps and signature checks, `c5`, the payloads of the top `k` stack entries (as many as there are
 written out, as `Exec.loopHoles`, with the loaded libraries), and of a `REPEAT` loop the count of
 its iterations left (`c0`, the last hole). The values of the holes in `S`, the function that
 fills them, the index of the jump counter's hole and of `c5`'s. -/
@@ -312,7 +312,7 @@ def loopHolesX (S : Expr) (k : Nat) : MetaM (Array Expr × (Array Expr → Expr)
     let some i := fields.idxOf? n | throwError "check_loop: no field {n}"
     return i
   let args := S.getAppArgs
-  let plainNames := [`gas, `loadedCells, `loadedLibraries, `chainJumps, `steps]
+  let plainNames := [`gas, `loadedCells, `loadedLibraries, `chainJumps, `steps, `chksgnCounter, `freeGasConsumed]
   let plain ← plainNames.mapM idx
   let mut vals : Array Expr := plain.toArray.map (args[·]!)
   let iRegs ← idx `regs
