@@ -345,6 +345,17 @@ def refsStorage (slices : List Slice) (maxCells : Nat) : Nat × Nat × Nat :=
   let depth := refs.foldl (fun d r => Nat.max d (((m.get? r.hashBytes).map (·.merkleDepth)).getD 0)) 0
   (if c > maxCells then maxCells + 1 else c, b, depth)
 
+/-- `refsStorage` for compiled code: one memo for the statistic and the depths. -/
+def Compiled.refsStorage (slices : List Slice) (maxCells : Nat) : Nat × Nat × Nat :=
+  let refs := slices.flatMap fun s => (s.cell.refs.extract s.refPos s.cell.refs.size).toList
+  let (memo, m) := collectCellsM refs .empty
+  let (c, b) := cellsAndBits m
+  (if c > maxCells then maxCells + 1 else c, b, rootsDepth m refs memo 0)
+
+@[csimp] theorem Compiled.refsStorage_eq : @Tx.refsStorage = @Compiled.refsStorage := by
+  funext slices maxCells
+  simp only [Tx.refsStorage, Compiled.refsStorage, rootsDepth_eq, collectCellsM_snd]
+
 /-- `try_action_send_msg` (`redoing`: 1 moves the `StateInit` into a reference, 2 also the body).
 Returns the code: 0, -1 (invalid), -2 (to redo), `errFailActionPhase` or a result code. -/
 def Tx.actionSendMsg (t : Tx) (ap : ActionPhase) (sl : SizeLimits) (mode0 : Nat) (msgCell : Cell) (redoing0 : Nat) :
