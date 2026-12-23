@@ -104,6 +104,7 @@ lean_lib TvmLeanProofs where
     `TvmLean.Proofs.Contracts.Wallet3Run.ExternalOld, `TvmLean.Proofs.Contracts.Wallet3Induction,
     `TvmLean.Proofs.Tx.NoSetCode, `TvmLean.Proofs.Exec.IteInst, `TvmLean.Proofs.Exec.Havoc,
     `TvmLean.Proofs.Tx.InMsg, `TvmLean.Proofs.Check.InMsg,
+    `TvmLean.Proofs.Tx.Env, `TvmLean.Proofs.Tx.Inputs, `TvmLean.Proofs.Tx.InputsProof,
     `TvmLean.Proofs.Exec.FramedStdAddr, `TvmLean.Proofs.Check.StackNorm, `TvmLean.Proofs.Check.MsgAddr,
     `TvmLean.Proofs.Check.BuilderNorm, `TvmLean.Proofs.Check.AppendMatch, `TvmLean.Proofs.Check.Layout,
     `TvmLean.Proofs.Layout.Field, `TvmLean.Proofs.Layout.MsgAddr, `TvmLean.Proofs.Layout.Pilot,
