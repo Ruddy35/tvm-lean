@@ -40,9 +40,11 @@ contract-check generates one Lean module (`--out`, default a temporary file) wit
 * the contents of `Inv.lean` (its imports moved to the top);
 * the runs of the code from every state the compute phase may start it from, one theorem per kind
   of transaction (`runs_ext`, `runs_extOld`, `runs_int`, `runs_intOld`, `runs_tt`, `runs_ttOld`: an
-  external message, an internal message, tick-tock; global version from 4 and below), each proved
-  by `ran_case [hints]` (TvmLean/Proofs/Check/Tactic.lean), or with `--single` one theorem
-  `preserves` proved by `ran_preserves [hints]`;
+  external message, an internal message, tick-tock; global version from 4 and below): the first two
+  from `runs_extAll`, the runs of any global version at once, proved by `ran_case [hints]`
+  (TvmLean/Proofs/Check/Tactic.lean; an instruction of a later version splits the run where it does not
+  know whether it has it), the others alike; with `--by-version` each of the six by itself, with
+  `--single` one theorem `preserves` proved by `ran_preserves [hints]`;
 * `preserves`: the obligation of `Reachable.code_fixed`, and `reachable`: for every shard account
   reachable by transactions under any configuration from start states and deployments that satisfy
   the invariant (the theorem's hypotheses `hstart` and `hdeploy`), an active account has the code
@@ -97,7 +99,7 @@ TvmLean/Proofs/Check/InMsg.lean); `reachable` is the same theorem (not with `--s
 
 `--only runs_ext,runs_int,...`: only the runs of these kinds of transaction (no theorem over all
 transactions: a quicker look at one kind). `--split`: the same theorems checked in parts, the six
-runs at once in processes of their own, `reachable` over them (`check_split`): in one module Lean
+runs (three, or six with `--by-version`) at once in processes of their own, `reachable` over them (`check_split`): in one module Lean
 checks them one after another, since each run evaluates the code literal, a definition of that
 module (TON Storage: its two runs of internal messages take nearly all the time). `--cut N`: cut the paths every N steps into auxiliary
 theorems (`check.cut`, default 40; 0: no cut). `--single`: one theorem `preserves` by
@@ -339,7 +341,7 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
     params = d.get("params", "")
     pnames = binder_names(params)
     for n in pnames:
-        if n in RESERVED or n in {k[0] for k in KINDS} | {"preserves", "reachable", "codeBoc", "codeHash"}:
+        if n in RESERVED or n in {k[0] for k in KINDS} | {all_versions(k[0]) for k in KINDS} | {"preserves", "reachable", "codeBoc", "codeHash"}:
             die(f"a parameter of the invariant may not be named `{n}`"
                 f" ({RESERVED.get(n, 'a name of the generated module')}): rename it in the Inv file")
     P = d["invariant"]
@@ -380,6 +382,10 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
         header_imports.append("import TvmLean.Proofs.Check.DictVals")
         # any slice (a message) read by a layout too
         header_imports.append("import TvmLean.Proofs.Check.SliceView")
+        # a cut counted from the end of it (a signature at the end of a request)
+        header_imports.append("import TvmLean.Proofs.Check.TailView")
+        # the numbers of `AND` and `OR` of flags, an integer field read back
+        header_imports.append("import TvmLean.Proofs.Check.Flags")
         # the invariants of loops, found by running them
         header_imports.append("import TvmLean.Proofs.Check.AutoLoop")
     # rules on the transactions (`rule R`): the runs in the environment of the transaction
@@ -507,9 +513,14 @@ theorem preserves{pbind} : {prem} →
             cut_opt += f"\nset_option check.maxSteps {args.max_steps} in"
         if args.step_heartbeats is not None:
             cut_opt += f"\nset_option check.stepHeartbeats {args.step_heartbeats} in"
+        made: set[str] = set()
         for thm, stack, g, binders, desc in KINDS:
             if only is not None and thm not in only:
                 continue
+            # the runs of any global version once, for both theorems of a kind of transaction
+            every, given = all_versions(thm), not args.by_version
+            ran = "ran_rule" if rules else "ran_case"
+            opened = "" if rules else N("«bal» «val» «msg» «body» «h»" if "msg" in binders else "«bal» «addr» «tock»")
             if "msg" in binders:
                 binders += " msg.special = false →"
             binders, stack = (N(re.sub(r"\b(bal|val|msg|body|addr|tock)\b", r"«\1»", t)) for t in (binders, stack))
@@ -528,14 +539,35 @@ theorem preserves{pbind} : {prem} →
                 stmt = f"TvmLean.Check.RunsKeepActs code {Pfull} ({acts}) ({stack}) {g}"
                 doc = (f"The runs of {desc}: a run that commits keeps the invariant, and every `SETCODE` "
                        "it commits installs a code satisfying the condition.")
-            parts["runs"][thm] = f"""set_option maxHeartbeats 0 in
+            text = f"""set_option maxHeartbeats 0 in
 set_option maxRecDepth 100000 in{cut_opt}
 /-- {doc} -/
 theorem {thm}{pbind} : {binders}
     {stmt} := by
-  {"ran_rule" if rules else "ran_case"} [{hints}]{loops}
+  {ran} [{hints}]{loops}
 """
-            out.append(parts["runs"][thm])
+            if given:
+                assert stmt.endswith(g)
+                doc_all = doc.replace(desc, desc.split(",")[0] + ", any global version")
+                done = every in made
+                made.add(every)
+                applied = f"(@{every}{' ' + papp if papp else ''}{' ' + opened if opened else ''})"
+                text = ("" if done else f"""set_option maxHeartbeats 0 in
+set_option maxRecDepth 100000 in{cut_opt}
+/-- {doc_all} -/
+theorem {every}{pbind} : {binders}
+    {stmt[:-len(g)]}(0 ≤ ·) := by
+  {ran} [{hints}]{loops}
+
+""") + f"""/-- {doc} -/
+theorem {thm}{pbind} : {binders}
+    {stmt} :=
+  {f"fun {opened} => " if opened else ""}{applied}.anyVersion
+"""
+            # (`--split`: both theorems of a kind in one part)
+            part = next((k for k in parts["runs"] if given and all_versions(k) == every), thm)
+            parts["runs"][part] = parts["runs"].get(part, "") + text
+            out.append(text)
         args_app = (" " + papp) if papp else ""
         if only is not None:
             out.append(f"end {ns}\n")
@@ -777,11 +809,17 @@ def summary(msg: list[str]) -> str:
     return "; ".join(f"{n} {what}" for n, what in counts if n)
 
 
+def all_versions(thm: str) -> str:
+    """The theorem of the runs of any global version that `thm` (`runs_ext`, `runs_extOld`) follows from."""
+    return thm.removesuffix("Old") + "All"
+
+
 def report(output: str, module: str) -> str:
     """For each theorem that fails, its error: the paths `ran_case` reports, counted by what stopped
     them, or what else Lean says."""
     where = theorem_at(module)
     descs = {thm: desc for thm, _, _, _, desc in KINDS}
+    descs |= {all_versions(thm): desc.split(",")[0] + ", any global version" for thm, desc in list(descs.items())}
     lines = []
     for lineno, msg in errors_of(output):
         thm = where.get(lineno)
@@ -1103,6 +1141,8 @@ def main() -> None:
     ap.add_argument("--single", action="store_true", help="one theorem `preserves` by `ran_preserves`")
     ap.add_argument("--only", help="only these runs (comma-separated: runs_ext, runs_extOld, runs_int, "
                     "runs_intOld, runs_tt, runs_ttOld), without the theorems that need all of them")
+    ap.add_argument("--by-version", action="store_true", help="the runs from global version 4 on and below it by "
+                    "themselves, not all versions at once (twice the time)")
     ap.add_argument("--cut", type=int, help="cut the paths every N steps into auxiliary theorems "
                     "(`check.cut`; 0: no cut; default that of TvmLean/Proofs/Check/Tactic.lean)")
     ap.add_argument("--progress", action="store_true", help="print each step of the runs to the "

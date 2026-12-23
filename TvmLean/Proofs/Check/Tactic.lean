@@ -173,6 +173,15 @@ def RunsKeepActs (code : Cell) (P : Option Cell → Prop) (A : Cell → Prop) (s
       KeepsActs P (fun _ c5 => A c5) (VmState.runWith execInstr fuel
         (start code (data.getD Cell.empty) stack c7 gl gm gc gv libs mdd mll lc))
 
+/-- The runs of any global version, of some. -/
+theorem RunsKeep.anyVersion {code : Cell} {P : Option Cell → Prop} {stack : Stack} {G : Nat → Prop}
+    (h : RunsKeep code P stack (0 ≤ ·)) : RunsKeep code P stack G :=
+  fun data hP c7 gl gm gc gv _ => h data hP c7 gl gm gc gv (Nat.zero_le gv)
+
+@[inherit_doc RunsKeep.anyVersion] theorem RunsKeepActs.anyVersion {code : Cell} {P : Option Cell → Prop} {A : Cell → Prop}
+    {stack : Stack} {G : Nat → Prop} (h : RunsKeepActs code P A stack (0 ≤ ·)) : RunsKeepActs code P A stack G :=
+  fun data hP c7 gl gm gc gv _ => h data hP c7 gl gm gc gv (Nat.zero_le gv)
+
 /-- The stack of a tick-tock transaction (`ComputeStack`). -/
 def tickTockStack (bal addr tock : Int) : Stack :=
   #[.int (.num bal), .int (.num addr), .int (.num tock), .int (.num (-2))]

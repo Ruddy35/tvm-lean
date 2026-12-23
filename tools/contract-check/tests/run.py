@@ -306,7 +306,7 @@ def wallet3_proved():
 @test(full=True)
 def wallet3_seqno_zero_not_proved():
     check(WALLET3, str(EXAMPLES / "wallet3-seqno-zero.lean"), code=1,
-          want=("NOT PROVED", "run to its end, the invariant not shown there", "runs_ext "), never=("stopped by a budget",))
+          want=("NOT PROVED", "run to its end, the invariant not shown there", "runs_extAll "), never=("stopped by a budget",))
 
 
 @test(full=True)
