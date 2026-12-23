@@ -14,7 +14,8 @@ Oracle cases for the differences found by reading the model next to C++ (`docs/a
 * `gas-before-v4`: before version 4 `consume_gas` only subtracts, and the `gas.check()` that ends the step
   finds a negative gas after the jump of the instruction was made (vm.cpp:483-485): the stack gas of a
   closure, or an exception the jump raises, is charged first. The limits sweep over the point where the
-  instruction itself runs out.
+  instruction itself runs out. `THROW*` charge the exception with `consume_gas_chk` in every version
+  (vm.cpp:389, 399).
 -/
 
 namespace Tests.Gen.Reading
@@ -87,6 +88,10 @@ def casesFor (suite : String) : Array OracleCase :=
   | "TRY" => sweep suite "nargs" (#[pi 1] ++ closure (k #[pi 0]) 3 ++ #[k #[], .try_]) 70 60
   | "IFNOTJMP" => sweep suite "nargs" (#[pi 0] ++ closure (k #[pi 0]) 3 ++ #[.ifnotjmp]) 60 60
   | "JMPX" => sweep suite "nargs" (closure (k #[pi 0]) 3 ++ #[.jmpx]) 40 70
+  | "THROW" =>
+      sweep suite "handler-nargs" (closure (k #[pi 0]) 3 ++ #[.popCtr 2, .throw 77]) 60 170
+  | "THROWARG" =>
+      sweep suite "handler-nargs" (closure (k #[pi 0]) 3 ++ #[.popCtr 2, pi 5, .throwArg 77]) 80 170
   | _ => #[]
 
 end Tests.Gen.Reading

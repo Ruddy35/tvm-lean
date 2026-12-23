@@ -77,11 +77,14 @@ def VM.chargeDictSetCreates (newRoot? : Option Cell) (created : Nat) (path : Cel
   VM.chargeCellCreates created
 
 /-- C++ `VmState::throw_exception` called by an instruction: `raise` makes the exception stack and
-continuation, then the exception gas is charged (out of gas at once) and the jump to `c2` fails with
-stk_und if `c2` expects more arguments than the stack holds (`adjust_jump_cont`). -/
+continuation, then the exception gas is charged (`consume_gas_chk`, vm.cpp:378, 388: out of gas at once
+in every version) and the jump to `c2` fails with stk_und if `c2` expects more arguments than the stack
+holds (`adjust_jump_cont`). -/
 def VM.throwToHandler (raise : VmState → VmState) : VM Unit := do
   modify raise
-  VM.consumeGas exceptionGasPrice
+  modify fun st => st.consumeGas exceptionGasPrice
+  if (← get).gas.remaining < 0 then
+    throw .outOfGas
   if (← get).excHandlerNeedsMoreArgs then
     throw .stkUnd
 
