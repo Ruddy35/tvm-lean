@@ -228,6 +228,10 @@ import TvmLean.Proofs.Exec.Spec.PopSave
 import TvmLean.Proofs.Exec.Spec.CryptoRistMul
 import TvmLean.Proofs.Exec.Spec.DictPfx
 import TvmLean.Proofs.Exec.Spec.DictDelGet
+import TvmLean.Proofs.Exec.FramedDictSlice
+import TvmLean.Proofs.Exec.Spec.InMsgAny
+import TvmLean.Proofs.Exec.Spec.ParamAny
+import TvmLean.Proofs.Exec.Spec.TypeErrors
 
 /-!
 # All proof modules together

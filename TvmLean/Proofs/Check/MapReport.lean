@@ -499,6 +499,10 @@ def condText (c : Ctx) : (depth : Nat) → (e : Expr) → (neg : Bool) → MetaM
           return s!"{← sliceText c 64 a.appArg!} has {if neg then "" else "no "}references"
         if a.isAppOf ``Slice.bitsRemaining then
           return s!"{← sliceText c 64 a.appArg!} {if neg then "has bits" else "is at its end"}"
+      -- the first three bits `100` (`addr_std$10`, no anycast): what `LDSTDADDR` asks of the 267 bits
+      if a.isAppOfArity ``Slice.readBits 2 && lit? (a.getArg! 1) == some 3 then
+        if ← (try withReducible (isDefEq b (toExpr (#[true, false, false] : Array Bool))) catch _ => pure false) then
+          return s!"{rangeText (← sliceText c 64 (a.getArg! 0)) "267"} is {n}a standard address"
       return s!"{← termText c 64 a'} {if neg then "≠" else "="} {← termText c 64 b}"
     if e.isAppOfArity ``LE.le 4 then
       if let (some v, some 16) := (amountLen? (e.getArg! 3), lit? (e.getArg! 2)) then

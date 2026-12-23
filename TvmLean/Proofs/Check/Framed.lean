@@ -3,6 +3,7 @@ import TvmLean.Proofs.Check.Attr
 import TvmLean.Proofs.Check.Forget
 import TvmLean.Proofs.Exec.Framed
 import TvmLean.Proofs.Exec.FramedDict
+import TvmLean.Proofs.Exec.FramedDictSlice
 import TvmLean.Proofs.Exec.FramedConfig
 import TvmLean.Proofs.Exec.FramedAddr
 import TvmLean.Proofs.Exec.FramedStdAddr
@@ -183,14 +184,15 @@ def ctosAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| (intro sl g lc ll fuel hfuel; simp only [Framed.after]; vm_clear_unused)))
 
-/-- `DICTIGET`/`DICTUGET` (`i`, not `REF`) from the state `S` on a dictionary the run does not know:
+/-- `DICTGET`/`DICTIGET`/`DICTUGET` (`i`, not `REF`) from the state `S` on a dictionary the run does not know:
 by `vm_dict_get_any`, the runs with a value found (any slice) and with none. -/
 def dictGetAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
-  unless i matches .dictGet true _ false do throwError "check_dict_get_any: not DICTIGET/DICTUGET"
+  unless i matches .dictGet _ _ false do throwError "check_dict_get_any: not DICTGET/DICTIGET/DICTUGET"
   let some root ← stackEntry? S 1 | throwError "check_dict_get_any: the stack"
   unless root.isAppOfArity ``Value.cell 1 do throwError "check_dict_get_any: no cell"
   if Exec.isClosed root.appArg! then throwError "check_dict_get_any: a dictionary the run knows"
-  evalTactic (← `(tactic| vm_dict_get_any))
+  if i matches .dictGet false _ _ then evalTactic (← `(tactic| vm_dict_get_slice_any))
+  else evalTactic (← `(tactic| vm_dict_get_any))
   evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| all_goals (intros; simp only [Framed.after]; vm_clear_unused)))
 
@@ -481,7 +483,7 @@ not know (`FramedStep.of?`). -/
 inductive FramedStep where
   /-- `CTOS` (`ctosAny`). -/
   | ctos
-  /-- `DICTIGET`/`DICTUGET` (`dictGetAny`). -/
+  /-- `DICTGET`/`DICTIGET`/`DICTUGET` (`dictGetAny`). -/
   | dictGet
   /-- `CONFIGPARAM`/`CONFIGOPTPARAM` (`configParamAny`). -/
   | configParam
@@ -519,7 +521,7 @@ inductive FramedStep where
 tools/spec-coverage counts as run by a framed step (its class `framed`). -/
 def FramedStep.of? : Instr → Option FramedStep
   | .ctos => some .ctos
-  | .dictGet true _ false => some .dictGet
+  | .dictGet _ _ false => some .dictGet
   | .tonEnvOp (.configParam _) => some .configParam
   | .tonEnvOp (.rewriteVarAddr _) => some .rewriteVarAddr
   | .tonEnvOp (.rewriteStdAddr _) => some .rewriteStdAddr
