@@ -10,10 +10,11 @@ The summary fails if a task is missing or failed, if the versions did not all ru
 cases, or if a shard's log has no summary line: a check that lost cases does not pass.
 Estimates (seconds of one core) only order the queue: the longest first.
 """
-import json, re, sys
+import json, os, re, sys
 from pathlib import Path
 
-ENV = ". $HOME/ws/env.sh; "
+# TASKS_DIR: the working copy on the servers to run in, e.g. ws/wt/int (scripts/server/on.sh); default ws/tvm-lean
+ENV = f'. $HOME/ws/env.sh; cd $HOME/{os.environ.get("TASKS_DIR", "ws/tvm-lean")} && '
 FUZZ, TX_FUZZ = 8, 3000
 # example -> code, estimate (docs/project/status.md), extra arguments
 CONTRACTS = {
@@ -51,7 +52,7 @@ def contracts(names):
         src = f"list:tools/txoracle/contracts.txt#{code}.code" if code else f"tools/contract-check/examples/{n}.boc"
         name = "".join(w.title() for w in n.split("-"))
         emit(f"cc-{n}", f"LEAN_NUM_THREADS=1 tools/contract-check/contract-check '{src}' tools/contract-check/examples/{n}.lean "
-             f"--name {name} --out $HOME/ws/runs/cc/{n}/Check.lean {args}", est, 2 if args else 1)
+             f"--name {name} --out $HOME/ws/runs/cc-{os.path.basename(os.environ.get("TASKS_DIR", "tvm-lean"))}/{n}/Check.lean {args}", est, 2 if args else 1)
 
 
 def summary(d):
