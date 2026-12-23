@@ -145,8 +145,19 @@ account either applies no committed run (code and data as they were, nothing sen
 environment `msgEnv configRoot sa inMsg now lt prevBlocks`, a function of the very inputs of the transaction
 (TvmLean/Proofs/Tx/Inputs.lean: the body and the sender are those of `inMsg`, the balance that of the account after the
 fees and the credit, ...), of which `R` holds. A path where a rule is not shown is reported with the rule's name.
-Examples, without a lemma or a hint: `layout/wallet3-rules.lean`, `layout/vault/vault-rules.lean` (a Tolk contract), and
-`layout/vault/vaultbug-rules.lean`, where anyone may set the owner: `NOT PROVED`, on the path of that message.
+
+The messages sent: `∀ o, Tx.Sent env actions o → ...` speaks of every message `o : Tx.OutMsg` that a `SENDRAWMSG` of the
+action list sends (`o.dest`, `o.value`, `o.bounce`, `o.body`, ...; TvmLean/Proofs/Tx/OutMsg.lean), and `obeys` says that the
+transaction's messages are these and the bounce, bit for bit (`Tx.Sends`). At the end of a path the header is read from the
+bits the contract wrote (TvmLean/Proofs/Check/Sent.lean); of a message it did not build itself (one a signed body carries)
+nothing is known. With a line `code K` beside the rules (a contract that installs codes) `obeys` is of the transactions
+while the code is the checked one.
+
+Examples, without a lemma or a hint: `layout/wallet3-rules.lean`, `layout/vault/vault-rules.lean` (a Tolk contract; every
+message goes to the owner with at most the amount asked for), `layout/upgradable-wallet-rules.lean` (with `code K`), and
+three that must fail, `NOT PROVED` with the rule named: `layout/vault/vaultbug-rules.lean`, where anyone may set the owner,
+`layout/vault/vaultleak-rules.lean`, which pays to an address of the message, and `layout/vault/vault-sent-false.lean`, false
+rules on the messages of the sound contract.
 
 `--precheck` prints, before a proof, which instructions and control-flow patterns of the code
 symbolic execution does not cover (`tools/spec-coverage`, below).
@@ -305,7 +316,7 @@ account before them, the message, the configuration, the libraries, the block's 
 seed, the previous blocks) and runs them through the reference C++ and through the model:
 
 ```bash
-python3 -m venv venv && venv/bin/pip install pynacl pycryptodomex pyarrow   # pyarrow: outcomes.py only
+python3 -m venv venv && venv/bin/pip install pynacl pycryptodomex
 curl -o global.config.json https://ton.org/global.config.json
 venv/bin/python tools/replay/collect.py --servers global.config.json --out DIR --plan plan.json
 venv/bin/python tools/replay/cpp.py --data DIR          # C++ against the chain; TVMLEAN_EMULATOR_LIB
@@ -313,13 +324,6 @@ lake build tvm-lean-replay
 .lake/build/bin/tvm-lean-replay --data DIR DIR/cases/*.jsonl > DIR/model.jsonl
 venv/bin/python tools/replay/report.py --cases DIR/cases --model DIR/model.jsonl
 ```
-
-Where to look for a rare outcome: `outcomes.py` reads the columns that tell the outcome of every transaction of the
-mainnet (4.16 billion, 2 hours) from a public index and writes the counts by version and a plan of examples for
-`collect.py`. `cpp.py` notes what every case exercises (`features.py`: actions and modes, forms of messages and states),
-`report.py --features` counts it; `coverage.py` prints the outcomes of the C++ code, how often they happened and how many
-were replayed; `classify.py` names the reason of every difference between C++ and the chain; `fixture.py` adds a small case
-for every rare outcome to the fixture. Results: [docs/audit/replay.md](../docs/audit/replay.md).
 
 `collect.py` asks public servers only: the liteservers of the global configuration that keep all blocks and
 states (2019 to October 2026 and the last day) and, for what they do not hold, the liteserver queries of

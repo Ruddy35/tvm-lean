@@ -1,6 +1,7 @@
 import TvmLean.Proofs.Tx.Induction
 import TvmLean.Proofs.Tx.InputsProof
 import TvmLean.Proofs.Tx.ActionOut
+import TvmLean.Proofs.Tx.Upgrade
 
 /-!
 # Rules on the transactions of an account
@@ -17,11 +18,13 @@ the owner").
   the environment of the transaction;
 * `EmulateRun.txEffect`, `TickTockRun.txEffect`: every transaction of the model has it, the environment the one
   computed from its inputs (`msgEnv`, `tickTockEnv`, TvmLean/Proofs/Tx/Inputs.lean);
-* `Obeys C P R e t₀ tf`: no committed run took effect, or the run that did, of the code `C` from data
+* `Obeys C P K R e t₀ tf`: no committed run took effect, or the run that did, of the code `C` from data
   satisfying `P` in `e`, satisfies `R`; from the obligation on runs (`KeepsRule`), **one step**: `EmulateRun.obeys`;
-* `Reachable.good_rule`, `Reachable.emulate_obeys`, `Reachable.emulateTickTock_obeys`: **over all
-  reachable states**: the invariant holds in every reachable shard account and every transaction from
-  one obeys the rule.
+* **over all reachable states**: `Reachable.good_rule`: the invariant holds in every reachable shard account, for a code
+  that never changes; `ReachableWhile.good_rule`: while the code is `C`, for one that installs codes satisfying a
+  condition `K`. `Good.emulate_obeys`, `Good.emulateTickTock_obeys`: every transaction of the model from a shard account
+  where the invariant holds obeys the rule; so `Reachable.emulate_obeys`, `ReachableWhile.emulate_obeys` and their
+  `emulateTickTock` twins, over all reachable states.
 -/
 
 namespace TvmLean.Tx
@@ -39,27 +42,28 @@ the data it ran with, and no message is sent but a bounce. -/
 def Untouched (t₀ tf : Tx) : Prop :=
   (tf.accStatus = .active → Source t₀ tf tf.newCode tf.newData) ∧ Quiet tf
 
-/-- Every message the transaction ending in `tf` sends is of a `SENDRAWMSG` action of the action list `c5`, or
-the bounce of its message. -/
-def Sends (c5 : Cell) (tf : Tx) : Prop :=
-  ∃ t : Tx, (∀ m ∈ t.outMsgs, SentBy c5 m) ∧ (tf = t ∨ t.bouncePhaseRun = .ok (some tf))
+/-- Every message the transaction ending in `tf` sends is one that a `SENDRAWMSG` action of the action list `c5` sends
+(`SentBy`: the cell of an `OutMsg` whose source, destination, value, body, ... are those `SentAs` says), or the bounce of
+its message. -/
+def Sends (e : Env) (c5 : Cell) (tf : Tx) : Prop :=
+  ∃ t : Tx, (∀ m ∈ t.outMsgs, SentBy e c5 m) ∧ (tf = t ∨ t.bouncePhaseRun = .ok (some tf))
 
 /-- A committed run of the code `code` from the data `data` in the environment `e` took effect in the
 transaction from `t₀` to `tf`: the data is its `c4`, the code that of the `SETCODE`s of its `c5`, and the
 messages those of the `SENDRAWMSG`s of `c5`, and the bounce. -/
 def TookEffect (e : Env) (code : Cell) (data : Option Cell) (c4 c5 : Cell) (t₀ tf : Tx) : Prop :=
   e.WF ∧ Source t₀ tf (some code) data ∧ RanIn e code data c4 c5 ∧ tf.newData = some c4 ∧
-    NewCode c5 (some code) tf.newCode ∧ Sends c5 tf
+    NewCode c5 (some code) tf.newCode ∧ Sends e c5 tf
 
 /-- Without a `SENDRAWMSG` action nothing is sent but the bounce. -/
-theorem Sends.quiet {c5 : Cell} {tf : Tx} (h : Sends c5 tf) (hno : ∀ mode msg, ¬ActionIn c5 (.sendMsg mode msg)) :
+theorem Sends.quiet {e : Env} {c5 : Cell} {tf : Tx} (h : Sends e c5 tf) (hno : ∀ mode msg, ¬ActionIn c5 (.sendMsg mode msg)) :
     Quiet tf := by
   obtain ⟨t, hm, ht⟩ := h
   have h0 : t.outMsgs = #[] := by
     apply Array.eq_empty_of_size_eq_zero
     rcases Nat.eq_zero_or_pos t.outMsgs.size with h | h
     · exact h
-    · obtain ⟨mode, msg, hin, _⟩ := hm t.outMsgs[0] (Array.getElem_mem h)
+    · obtain ⟨_, _, mode, msg, hin, _⟩ := hm t.outMsgs[0] (Array.getElem_mem h)
       exact absurd hin (hno mode msg)
   rcases ht with rfl | hb
   · exact Or.inl h0
@@ -153,7 +157,7 @@ theorem txEffect_of_phases {t₀ t2 t3 t4 tf : Tx} {gas : GasPrices} {sl : SizeL
     · exact Or.inr ⟨t4, h, hb⟩
   rcases ha with ⟨hsucc, hap⟩ | ⟨_, rfl⟩
   · have hact3 := OKo_of (OKe_of (computePhaseRun_active t2 gas sl seed hs) hc) rfl hsucc
-    rcases OKo_of (OKe_of (actionPhaseRun_out t3 sl) hap) rfl with ⟨e1, e2, e3⟩ | ⟨c5₀, h5, hd, hnc, hm⟩
+    rcases OKo_of (OKe_of (actionPhaseRun_out t3.env t3 sl ⟨rfl, rfl, rfl, rfl⟩ hout (Nat.le_refl _) (Nat.le_add_right _ _)) hap) rfl with ⟨e1, e2, e3⟩ | ⟨c5₀, h5, hd, hnc, hm⟩
     · refine Or.inl ⟨fun _ => ?_, hq (e3.trans hout)⟩
       rw [hbk.2.1, hbk.2.2.1, e1, e2]
       exact hsrc hact3
@@ -281,20 +285,22 @@ end
 /-! ## Rules -/
 
 /-- **The obligation of an invariant `P` and a rule `R`** of the code `C`: every committed run of `C`, in any
-environment and from any data satisfying `P`, commits data satisfying `P` and an action list without `SETCODE`,
-and `R` holds of the environment, the data before, the data and the action list committed. -/
-def KeepsRule (C : Cell) (P : Option Cell → Prop) (R : Env → Cell → Cell → Cell → Prop) : Prop :=
+environment and from any data satisfying `P`, commits data satisfying `P` and an action list whose `SETCODE`s install
+codes satisfying `K` only (`fun _ _ => False`: it has none), and `R` holds of the environment, the data before, the data
+and the action list committed. -/
+def KeepsRule (C : Cell) (P : Option Cell → Prop) (K : Env → Cell → Prop) (R : Env → Cell → Cell → Cell → Prop) : Prop :=
   ∀ e data c4 c5, e.WF → P data → RanIn e C data c4 c5 →
-    P (some c4) ∧ (∀ c, ¬ActionIn c5 (.setCode c)) ∧ R e (data.getD Cell.empty) c4 c5
+    P (some c4) ∧ (∀ c, ActionIn c5 (.setCode c) → K e c) ∧ R e (data.getD Cell.empty) c4 c5
 
 /-- The transaction from `t₀` to `tf` in the environment `e` obeys the rule `R`: either no committed run took
-effect (the code and the data are those the account ran with, nothing is sent but the bounce), or its code stays
-`C`, its new data and messages are those of a committed run in `e`, from data satisfying `P`, and `R` holds of
-that run. -/
-def Obeys (C : Cell) (P : Option Cell → Prop) (R : Env → Cell → Cell → Cell → Prop) (e : Env)
+effect (the code and the data are those the account ran with, nothing is sent but the bounce), or its new data and
+messages are those of a committed run of the code `C` in `e`, from data satisfying `P`, `R` holds of that run, and the
+code stays `C` or becomes one satisfying `K`. -/
+def Obeys (C : Cell) (P : Option Cell → Prop) (K : Env → Cell → Prop) (R : Env → Cell → Cell → Cell → Prop) (e : Env)
     (t₀ tf : Tx) : Prop :=
   Untouched t₀ tf ∨ ∃ data c4 c5, P data ∧ Source t₀ tf (some C) data ∧ RanIn e C data c4 c5 ∧
-    tf.newCode = some C ∧ tf.newData = some c4 ∧ P (some c4) ∧ Sends c5 tf ∧ R e (data.getD Cell.empty) c4 c5
+    (tf.newCode = some C ∨ ∃ c, tf.newCode = some c ∧ K e c) ∧ tf.newData = some c4 ∧ P (some c4) ∧ Sends e c5 tf ∧
+    R e (data.getD Cell.empty) c4 c5
 
 /-- The code and data an account runs with satisfy `Inv`: its own by the invariant, a deployment's by
 `hdeploy`. -/
@@ -312,29 +318,32 @@ theorem Source.inv {Init : Cell → Prop} {Inv : Option Cell → Option Cell →
 
 /-- **One transaction**: from the obligation on runs, an account with the code `C` and data satisfying `P` (or
 deployed with them) obeys the rule. -/
-theorem obeys_of_txEffect {C : Cell} {P : Option Cell → Prop} {R : Env → Cell → Cell → Cell → Prop}
-    (hrun : KeepsRule C P R) {Init : Cell → Prop} {t₀ tf : Tx} {e : Env}
+theorem obeys_of_txEffect {C : Cell} {P : Option Cell → Prop} {K : Env → Cell → Prop}
+    {R : Env → Cell → Cell → Cell → Prop}
+    (hrun : KeepsRule C P K R) {Init : Cell → Prop} {t₀ tf : Tx} {e : Env}
     (h0 : t₀.accStatus = .active → t₀.newCode = some C ∧ P t₀.newData) (hdep : DeployOK Init tf)
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data)
-    (h : Untouched t₀ tf ∨ ∃ code data c4 c5, TookEffect e code data c4 c5 t₀ tf) : Obeys C P R e t₀ tf := by
+    (h : Untouched t₀ tf ∨ ∃ code data c4 c5, TookEffect e code data c4 c5 t₀ tf) : Obeys C P K R e t₀ tf := by
   rcases h with h | ⟨code, data, c4, c5, hwf, hsrc, hran, hd, hnc, hsend⟩
   · exact Or.inl h
   · obtain ⟨hcode, hp⟩ := hsrc.inv (Inv := fun code data => code = some C ∧ P data) h0 hdep hdeploy
     cases hcode
-    obtain ⟨h4, hno, hr⟩ := hrun e data c4 c5 hwf hp hran
+    obtain ⟨h4, hk, hr⟩ := hrun e data c4 c5 hwf hp hran
     refine Or.inr ⟨data, c4, c5, hp, hsrc, hran, ?_, hd, h4, hsend, hr⟩
-    rcases hnc with ⟨h, _⟩ | ⟨c, _, hc⟩
-    · exact h
-    · exact absurd hc (hno c)
+    rcases hnc with ⟨h, _⟩ | ⟨c, h, hc⟩
+    · exact Or.inl h
+    · exact Or.inr ⟨c, h, hk c hc⟩
 
-/-- What a transaction that obeys leaves: an active account has the code `C` and data satisfying `P`. -/
-theorem Obeys.inv {C : Cell} {P : Option Cell → Prop} {R : Env → Cell → Cell → Cell → Prop} {e : Env}
-    {Init : Cell → Prop} {t₀ tf : Tx} (h : Obeys C P R e t₀ tf) (htf : tf.accStatus = .active)
+/-- What a transaction that obeys leaves: an active account has the code `C`, or one satisfying `K`, and data satisfying
+`P`. -/
+theorem Obeys.inv {C : Cell} {P : Option Cell → Prop} {K : Env → Cell → Prop} {R : Env → Cell → Cell → Cell → Prop}
+    {e : Env} {Init : Cell → Prop} {t₀ tf : Tx} (h : Obeys C P K R e t₀ tf) (htf : tf.accStatus = .active)
     (h0 : t₀.accStatus = .active → t₀.newCode = some C ∧ P t₀.newData) (hdep : DeployOK Init tf)
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data) :
-    tf.newCode = some C ∧ P tf.newData := by
+    (tf.newCode = some C ∨ ∃ c, tf.newCode = some c ∧ K e c) ∧ P tf.newData := by
   rcases h with ⟨hs, _⟩ | ⟨data, c4, c5, _, _, _, hc, hd, h4, _, _⟩
-  · exact (hs htf).inv (Inv := fun code data => code = some C ∧ P data) h0 hdep hdeploy
+  · have := (hs htf).inv (Inv := fun code data => code = some C ∧ P data) h0 hdep hdeploy
+    exact ⟨Or.inl this.1, this.2⟩
   · exact ⟨hc, by rw [hd]; exact h4⟩
 
 /-- The invariant an account of the shard account `sa` satisfies: its code is `C`, its data satisfies `P`. -/
@@ -343,29 +352,29 @@ theorem Obeys.inv {C : Cell} {P : Option Cell → Prop} {R : Env → Cell → Ce
 
 section
 
-variable {configRoot : Cell} {Init Start : Cell → Prop} {C : Cell} {P : Option Cell → Prop}
+variable {configRoot : Cell} {Init Start : Cell → Prop} {C : Cell} {P : Option Cell → Prop} {K : Env → Cell → Prop}
   {R : Env → Cell → Cell → Cell → Prop}
 
 /-- **One ordinary transaction** from a shard account whose active accounts have the code `C` and data
 satisfying `P` obeys the rule in the environment of its inputs. -/
-theorem EmulateRun.obeys (hrun : KeepsRule C P R)
+theorem EmulateRun.obeys (hrun : KeepsRule C P K R)
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data)
     {sa inMsg : Cell} {now lt : Nat} {seed : BitString} {libs : Option Cell} {tf : Tx} {sl : SizeLimits}
     {prevBlocks : Value} {cfg : Config} (hcfg : configOf configRoot prevBlocks = some cfg)
     (hg : Good (CodeData C P) sa) (h : EmulateRun cfg sa inMsg now lt seed libs tf sl) (hdep : DeployOK Init tf) :
     ∃ e wc addr t₀, msgEnv configRoot sa inMsg now lt prevBlocks = some e ∧ StartsFrom sa cfg wc addr .ord t₀ ∧
-      Obeys C P R e t₀ tf := by
+      Obeys C P K R e t₀ tf := by
   obtain ⟨e, wc, addr, t₀, he, hst, h⟩ := h.txEffect hcfg
   exact ⟨e, wc, addr, t₀, he, hst, obeys_of_txEffect hrun (hst.good hg) hdep hdeploy h⟩
 
 /-- **One tick-tock transaction** (`EmulateRun.obeys`). -/
-theorem TickTockRun.obeys (hrun : KeepsRule C P R)
+theorem TickTockRun.obeys (hrun : KeepsRule C P K R)
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data)
     {sa : Cell} {isTock : Bool} {now lt : Nat} {seed : BitString} {libs : Option Cell} {tf : Tx} {sl : SizeLimits}
     {prevBlocks : Value} {cfg : Config} (hcfg : configOf configRoot prevBlocks = some cfg)
     (hg : Good (CodeData C P) sa) (h : TickTockRun cfg sa isTock now lt seed libs tf sl) :
     ∃ e wc addr t₀, tickTockEnv configRoot sa isTock now lt prevBlocks = some e ∧
-      StartsFrom sa cfg wc addr (if isTock then .tock else .tick) t₀ ∧ Obeys C P R e t₀ tf := by
+      StartsFrom sa cfg wc addr (if isTock then .tock else .tick) t₀ ∧ Obeys C P K R e t₀ tf := by
   have hi := (h.final hcfg).inMsgState
   obtain ⟨e, wc, addr, t₀, he, hst, h⟩ := h.txEffect hcfg
   refine ⟨e, wc, addr, t₀, he, hst, obeys_of_txEffect (Init := Init) hrun (hst.good hg) ?_ hdeploy h⟩
@@ -373,73 +382,167 @@ theorem TickTockRun.obeys (hrun : KeepsRule C P R)
   rw [hi] at hc
   cases hc
 
-/-- A step keeps the invariant. -/
-theorem Step.good_rule (hrun : KeepsRule C P R)
+/-- The code and data after a step: the code is `C`, or one satisfying `K` in some environment, the data satisfies
+`P`. -/
+@[reducible] def CodeOrInstalled (C : Cell) (P : Option Cell → Prop) (K : Env → Cell → Prop) (code data : Option Cell) :
+    Prop :=
+  (code = some C ∨ ∃ c e, code = some c ∧ K e c) ∧ P data
+
+/-- A step from an account with the code `C`. -/
+theorem Step.good_codes (hrun : KeepsRule C P K R)
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data)
-    {sa sa' : Cell} (hs : Step configRoot Init sa sa') (hg : Good (CodeData C P) sa) : Good (CodeData C P) sa' := by
+    {sa sa' : Cell} (hs : Step configRoot Init sa sa') (hg : Good (CodeData C P) sa) :
+    Good (CodeOrInstalled C P K) sa' := by
   intro wc addr sp a hu ha
+  have key : ∀ {t₀ tf : Tx}, (t₀.accStatus = .active → t₀.newCode = some C ∧ P t₀.newData) → DeployOK Init tf →
+      tf.accStatus = .active → (Untouched t₀ tf ∨ ∃ e code data c4 c5, TookEffect e code data c4 c5 t₀ tf) →
+      CodeOrInstalled C P K tf.newCode tf.newData := by
+    intro t₀ tf h0 hdep htf h
+    have fin : ∀ e, (Untouched t₀ tf ∨ ∃ code data c4 c5, TookEffect e code data c4 c5 t₀ tf) →
+        CodeOrInstalled C P K tf.newCode tf.newData := by
+      intro e h
+      obtain ⟨hc, hp⟩ := (obeys_of_txEffect hrun h0 hdep hdeploy h).inv htf h0 hdep hdeploy
+      exact ⟨hc.imp id fun ⟨c, h1, h2⟩ => ⟨c, e, h1, h2⟩, hp⟩
+    rcases h with h | ⟨e, h⟩
+    · exact fin default (Or.inl h)
+    · exact fin e (Or.inr h)
   cases hs with
   | ord hash lt' _ hfin hacc hdep hh =>
     obtain ⟨htf, hc, hd⟩ := computeState_readBack hacc hfin.fits hh lt' hu ha
     obtain ⟨_, _, _, t₀, hst, h⟩ := hfin.txEffect
     rw [hc, hd]
-    rcases h with h | ⟨e, h⟩
-    · exact (obeys_of_txEffect (e := default) hrun (hst.good hg) hdep hdeploy (Or.inl h)).inv htf (hst.good hg) hdep hdeploy
-    · exact (obeys_of_txEffect (e := e) hrun (hst.good hg) hdep hdeploy (Or.inr h)).inv htf (hst.good hg) hdep hdeploy
+    exact key (hst.good hg) hdep htf h
   | tickTock hash lt' _ hfin hacc hh =>
     obtain ⟨htf, hc, hd⟩ := computeState_readBack hacc hfin.fits hh lt' hu ha
-    have hdep : DeployOK Init _ := fun c h => by rw [hfin.inMsgState] at h; cases h
     obtain ⟨_, _, _, _, t₀, hst, h⟩ := hfin.txEffect
     rw [hc, hd]
-    rcases h with h | ⟨e, h⟩
-    · exact (obeys_of_txEffect (e := default) hrun (hst.good hg) hdep hdeploy (Or.inl h)).inv htf (hst.good hg) hdep hdeploy
-    · exact (obeys_of_txEffect (e := e) hrun (hst.good hg) hdep hdeploy (Or.inr h)).inv htf (hst.good hg) hdep hdeploy
+    exact key (hst.good hg) (fun c h => by rw [hfin.inMsgState] at h; cases h) htf h
+
+/-- **While the code is `C`**: in every shard account reachable by transactions followed only from accounts with the code
+`C` (`ReachableWhile`), an active account has the code `C` or one that a run installed (`K`), and data satisfying `P`. -/
+theorem ReachableWhile.good_rule (hstart : ∀ sa, Start sa → Good (CodeOrInstalled C P K) sa)
+    (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data)
+    (hrun : KeepsRule C P K R) {sa : Cell} (h : ReachableWhile configRoot Init Start C sa) :
+    Good (CodeOrInstalled C P K) sa := by
+  induction h with
+  | start hs => exact hstart _ hs
+  | step _ hcode hs ih =>
+    exact Step.good_codes hrun hdeploy hs fun wc addr sp a hu ha => ⟨hcode wc addr sp a hu ha, (ih wc addr sp a hu ha).2⟩
+
+/-- A step keeps the invariant, if a run installs the code `C` itself at most. -/
+theorem Step.good_rule (hrun : KeepsRule C P K R) (hK : ∀ e c, K e c → c = C)
+    (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data)
+    {sa sa' : Cell} (hs : Step configRoot Init sa sa') (hg : Good (CodeData C P) sa) : Good (CodeData C P) sa' := by
+  intro wc addr sp a hu ha
+  obtain ⟨hc, hp⟩ := Step.good_codes hrun hdeploy hs hg wc addr sp a hu ha
+  refine ⟨?_, hp⟩
+  rcases hc with h | ⟨c, e, h, hk⟩
+  · exact h
+  · rw [h, hK e c hk]
 
 /-- **The invariant over all transactions**, from the obligation of the invariant and the rule. -/
 theorem Reachable.good_rule (hstart : ∀ sa, Start sa → Good (CodeData C P) sa)
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data)
-    (hrun : KeepsRule C P R) {sa : Cell} (h : Reachable configRoot Init Start sa) : Good (CodeData C P) sa := by
+    (hrun : KeepsRule C P K R) (hK : ∀ e c, K e c → c = C) {sa : Cell} (h : Reachable configRoot Init Start sa) :
+    Good (CodeData C P) sa := by
   induction h with
   | start hs => exact hstart _ hs
-  | step _ hs ih => exact Step.good_rule hrun hdeploy hs ih
+  | step _ hs ih => exact Step.good_rule hrun hK hdeploy hs ih
 
-/-- **The rule over all transactions.** In every shard account `sa` reachable by transactions, every ordinary
-transaction the model runs (`emulate`, any message `inMsg`, time, logical time, seed, libraries, previous blocks)
-obeys the rule (`Obeys`) in the environment `e` computed from these inputs (`msgEnv`: the sender, the body, the value,
-the balance, ... of this very message to this very account): with `t₀` the account's state read from `sa` and `tf`
+/-- **One transaction of the model** from a shard account whose active accounts have the code `C` and data satisfying `P`:
+every ordinary transaction the model runs (`emulate`, any message `inMsg`, time, logical time, seed, libraries, previous
+blocks) obeys the rule (`Obeys`) in the environment `e` computed from these inputs (`msgEnv`: the sender, the body, the
+value, the balance, ... of this very message to this very account): with `t₀` the account's state read from `sa` and `tf`
 the state from which `Tx.computeState` writes the new account `acc`. -/
-theorem Reachable.emulate_obeys (hstart : ∀ sa, Start sa → Good (CodeData C P) sa)
+theorem Good.emulate_obeys (hrun : KeepsRule C P K R)
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data)
-    (hrun : KeepsRule C P R) {sa : Cell} (h : Reachable configRoot Init Start sa)
+    {sa : Cell} (hg : Good (CodeData C P) sa)
     {inMsg : Cell} {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {tx acc : Cell}
     (he : emulate configRoot sa inMsg now lt seed libs prevBlocks = .ok tx acc)
     (hdep : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK Init tf) :
     ∃ e cfg wc addr t₀ tf sl t', msgEnv configRoot sa inMsg now lt prevBlocks = some e ∧
       configOf configRoot prevBlocks = some cfg ∧ StartsFrom sa cfg wc addr .ord t₀ ∧
-      EmulateRun cfg sa inMsg now lt seed libs tf sl ∧ tf.computeState sl = some (t', acc) ∧ Obeys C P R e t₀ tf := by
+      EmulateRun cfg sa inMsg now lt seed libs tf sl ∧ tf.computeState sl = some (t', acc) ∧ Obeys C P K R e t₀ tf := by
   have h1 := emulate_run configRoot sa inMsg now lt seed libs prevBlocks
   unfold OKp at h1
   rw [he] at h1
   obtain ⟨cfg, tf, sl, t', hcfg, hcs, hf⟩ := h1
-  obtain ⟨e, wc, addr, t₀, h2, h3, h4⟩ :=
-    hf.obeys hrun hdeploy hcfg (Reachable.good_rule hstart hdeploy hrun h) (hdep tf sl (hf.final hcfg))
+  obtain ⟨e, wc, addr, t₀, h2, h3, h4⟩ := hf.obeys hrun hdeploy hcfg hg (hdep tf sl (hf.final hcfg))
   exact ⟨e, cfg, wc, addr, t₀, tf, sl, t', h2, hcfg, h3, hf, hcs, h4⟩
 
-/-- The rule over all transactions, for a tick-tock transaction (`Reachable.emulate_obeys`). -/
-theorem Reachable.emulateTickTock_obeys (hstart : ∀ sa, Start sa → Good (CodeData C P) sa)
+/-- One tick or tock transaction of the model (`Good.emulate_obeys`), in the environment `tickTockEnv`. -/
+theorem Good.emulateTickTock_obeys (hrun : KeepsRule C P K R)
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data)
-    (hrun : KeepsRule C P R) {sa : Cell} (h : Reachable configRoot Init Start sa)
+    {sa : Cell} (hg : Good (CodeData C P) sa)
     {isTock : Bool} {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {tx acc : Cell}
     (he : emulateTickTock configRoot sa isTock now lt seed libs prevBlocks = .ok tx acc) :
     ∃ e cfg wc addr t₀ tf sl t', tickTockEnv configRoot sa isTock now lt prevBlocks = some e ∧
       configOf configRoot prevBlocks = some cfg ∧ StartsFrom sa cfg wc addr (if isTock then .tock else .tick) t₀ ∧
-      TickTockRun cfg sa isTock now lt seed libs tf sl ∧ tf.computeState sl = some (t', acc) ∧ Obeys C P R e t₀ tf := by
+      TickTockRun cfg sa isTock now lt seed libs tf sl ∧ tf.computeState sl = some (t', acc) ∧ Obeys C P K R e t₀ tf := by
   have h1 := emulateTickTock_run configRoot sa isTock now lt seed libs prevBlocks
   unfold OKp at h1
   rw [he] at h1
   obtain ⟨cfg, tf, sl, t', hcfg, hcs, hf⟩ := h1
-  obtain ⟨e, wc, addr, t₀, h2, h3, h4⟩ := hf.obeys hrun hdeploy hcfg (Reachable.good_rule hstart hdeploy hrun h)
+  obtain ⟨e, wc, addr, t₀, h2, h3, h4⟩ := hf.obeys hrun hdeploy hcfg hg
   exact ⟨e, cfg, wc, addr, t₀, tf, sl, t', h2, hcfg, h3, hf, hcs, h4⟩
+
+/-- **The rule over all transactions**, for a code that never changes: every ordinary transaction from a reachable shard
+account obeys it (`Good.emulate_obeys`). -/
+theorem Reachable.emulate_obeys (hstart : ∀ sa, Start sa → Good (CodeData C P) sa)
+    (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data)
+    (hrun : KeepsRule C P K R) (hK : ∀ e c, K e c → c = C) {sa : Cell} (h : Reachable configRoot Init Start sa)
+    {inMsg : Cell} {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {tx acc : Cell}
+    (he : emulate configRoot sa inMsg now lt seed libs prevBlocks = .ok tx acc)
+    (hdep : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK Init tf) :
+    ∃ e cfg wc addr t₀ tf sl t', msgEnv configRoot sa inMsg now lt prevBlocks = some e ∧
+      configOf configRoot prevBlocks = some cfg ∧ StartsFrom sa cfg wc addr .ord t₀ ∧
+      EmulateRun cfg sa inMsg now lt seed libs tf sl ∧ tf.computeState sl = some (t', acc) ∧ Obeys C P K R e t₀ tf :=
+  Good.emulate_obeys hrun hdeploy (Reachable.good_rule hstart hdeploy hrun hK h) he hdep
+
+/-- The rule over all transactions, for tick and tock. -/
+theorem Reachable.emulateTickTock_obeys (hstart : ∀ sa, Start sa → Good (CodeData C P) sa)
+    (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data)
+    (hrun : KeepsRule C P K R) (hK : ∀ e c, K e c → c = C) {sa : Cell} (h : Reachable configRoot Init Start sa)
+    {isTock : Bool} {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {tx acc : Cell}
+    (he : emulateTickTock configRoot sa isTock now lt seed libs prevBlocks = .ok tx acc) :
+    ∃ e cfg wc addr t₀ tf sl t', tickTockEnv configRoot sa isTock now lt prevBlocks = some e ∧
+      configOf configRoot prevBlocks = some cfg ∧ StartsFrom sa cfg wc addr (if isTock then .tock else .tick) t₀ ∧
+      TickTockRun cfg sa isTock now lt seed libs tf sl ∧ tf.computeState sl = some (t', acc) ∧ Obeys C P K R e t₀ tf :=
+  Good.emulateTickTock_obeys hrun hdeploy (Reachable.good_rule hstart hdeploy hrun hK h) he
+
+/-- The code `C` now, and the data a run or a start state left. -/
+theorem ReachableWhile.good_now (hstart : ∀ sa, Start sa → Good (CodeOrInstalled C P K) sa)
+    (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data)
+    (hrun : KeepsRule C P K R) {sa : Cell} (h : ReachableWhile configRoot Init Start C sa)
+    (hcode : Good (fun code' _ => code' = some C) sa) :
+    Good (CodeData C P) sa := fun wc addr sp a hu ha =>
+  ⟨hcode wc addr sp a hu ha, (ReachableWhile.good_rule hstart hdeploy hrun h wc addr sp a hu ha).2⟩
+
+/-- **The rule over all transactions while the code is `C`**, for a code that may install others: every ordinary transaction
+from a shard account reachable while the code is `C` (`ReachableWhile`), and whose code is `C` still, obeys the rule. -/
+theorem ReachableWhile.emulate_obeys (hstart : ∀ sa, Start sa → Good (CodeOrInstalled C P K) sa)
+    (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data)
+    (hrun : KeepsRule C P K R) {sa : Cell} (h : ReachableWhile configRoot Init Start C sa)
+    (hcode : Good (fun code' _ => code' = some C) sa)
+    {inMsg : Cell} {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {tx acc : Cell}
+    (he : emulate configRoot sa inMsg now lt seed libs prevBlocks = .ok tx acc)
+    (hdep : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK Init tf) :
+    ∃ e cfg wc addr t₀ tf sl t', msgEnv configRoot sa inMsg now lt prevBlocks = some e ∧
+      configOf configRoot prevBlocks = some cfg ∧ StartsFrom sa cfg wc addr .ord t₀ ∧
+      EmulateRun cfg sa inMsg now lt seed libs tf sl ∧ tf.computeState sl = some (t', acc) ∧ Obeys C P K R e t₀ tf :=
+  Good.emulate_obeys hrun hdeploy (ReachableWhile.good_now hstart hdeploy hrun h hcode) he hdep
+
+/-- The rule over all transactions while the code is `C`, for tick and tock. -/
+theorem ReachableWhile.emulateTickTock_obeys (hstart : ∀ sa, Start sa → Good (CodeOrInstalled C P K) sa)
+    (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data)
+    (hrun : KeepsRule C P K R) {sa : Cell} (h : ReachableWhile configRoot Init Start C sa)
+    (hcode : Good (fun code' _ => code' = some C) sa)
+    {isTock : Bool} {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {tx acc : Cell}
+    (he : emulateTickTock configRoot sa isTock now lt seed libs prevBlocks = .ok tx acc) :
+    ∃ e cfg wc addr t₀ tf sl t', tickTockEnv configRoot sa isTock now lt prevBlocks = some e ∧
+      configOf configRoot prevBlocks = some cfg ∧ StartsFrom sa cfg wc addr (if isTock then .tock else .tick) t₀ ∧
+      TickTockRun cfg sa isTock now lt seed libs tf sl ∧ tf.computeState sl = some (t', acc) ∧ Obeys C P K R e t₀ tf :=
+  Good.emulateTickTock_obeys hrun hdeploy (ReachableWhile.good_now hstart hdeploy hrun h hcode) he
 
 end
 

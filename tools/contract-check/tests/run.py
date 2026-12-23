@@ -316,6 +316,34 @@ def parameter_named_h():
     check(SIMPLE, f, "--split", code=0, want=("PROVED",))
 
 
+VAULT = EXAMPLES / "layout" / "vault"
+
+
+@test(full=True)
+def rules_on_the_messages_sent():
+    check(str(VAULT / "vault.boc"), str(VAULT / "vault-rules.lean"), "--split", code=0,
+          want=("PROVED", "axioms: propext"), never=("NOT PROVED",))
+
+
+@test(full=True)
+def false_rules_on_the_messages_sent():
+    # each false rule is named on its own, and none is shown because another fails
+    check(str(VAULT / "vault.boc"), str(VAULT / "vault-sent-false.lean"), code=1,
+          want=("NOT PROVED", r"the rules?[^\n]*SentBounces", r"the rules?[^\n]*SentLess", r"the rules?[^\n]*SentExternal"))
+
+
+@test(full=True)
+def messages_sent_elsewhere():
+    check(str(VAULT / "vaultleak.boc"), str(VAULT / "vaultleak-rules.lean"), code=1,
+          want=("NOT PROVED", r"the rule[^\n]*SentToOwner"), never=("the rule[^\\n]*OnlyOwnerSends",))
+
+
+@test(full=True)
+def rules_of_a_code_that_changes():
+    check(str(EXAMPLES / "upgradable-wallet.boc"), str(EXAMPLES / "layout" / "upgradable-wallet-rules.lean"), "--split",
+          code=0, want=("PROVED", "axioms: propext"), never=("NOT PROVED",))
+
+
 def main() -> None:
     full = "--full" in sys.argv
     names = [a for a in sys.argv[1:] if not a.startswith("--")]

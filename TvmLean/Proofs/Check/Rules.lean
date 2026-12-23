@@ -3,12 +3,13 @@ import TvmLean.Proofs.Check.MsgAddr
 import TvmLean.Proofs.Check.Loops
 import TvmLean.Proofs.Check.Layout
 import TvmLean.Proofs.Layout.Change
+import TvmLean.Proofs.Check.Sent
 import TvmLean.Proofs.Tx.Rules
 
 /-!
 # Checking rules on the transactions of a contract
 
-`RunsRule C P R K G` states the runs of a contract for an invariant `P` of its data and a rule `R env old c4 c5`
+`RunsRule C P A R K G` states the runs of a contract for an invariant `P` of its data and a rule `R env old c4 c5`
 on its transactions (`KeepsRule`, TvmLean/Proofs/Tx/Rules.lean): every run of the code `C` in an environment `e`
 (TvmLean/Proofs/Tx/Env.lean) of a kind in `K` and a global version in `G`, from data satisfying `P`, that commits
 leaves data satisfying `P`, actions `SENDRAWMSG` and `RAWRESERVE` only, and satisfies `R`. `keepsRule_of`
@@ -136,6 +137,17 @@ theorem stack_tickTock {e : Env} (h : e.kind = .tick ∨ e.kind = .tock) :
   unfold stack Check.tickTockStack
   rcases h with h | h <;> rw [h] <;> rfl
 
+/-- The body of the message, none for tick-tock: what a condition on the codes installed (`code K`) speaks of. -/
+def msgBody (e : Env) : Option Slice :=
+  match e.kind with
+  | .external | .internal => some e.body
+  | .tick | .tock => none
+
+theorem msgBody_external {e : Env} (h : e.kind = .external) : e.msgBody = some e.body := by simp [msgBody, h]
+theorem msgBody_internal {e : Env} (h : e.kind = .internal) : e.msgBody = some e.body := by simp [msgBody, h]
+theorem msgBody_tickTock {e : Env} (h : e.kind = .tick ∨ e.kind = .tock) : e.msgBody = none := by
+  rcases h with h | h <;> simp [msgBody, h]
+
 end TvmLean.Tx.Env
 
 namespace TvmLean.Check
@@ -146,24 +158,29 @@ open TvmLean.Tx
 
 /-- The runs of `code` in every environment of a kind in `K` and a global version in `G`, from data satisfying
 `P`, for any gas limits, libraries, limits, loaded cells and number of steps: a run that commits leaves data
-satisfying `P`, an action list of `SENDRAWMSG` and `RAWRESERVE` actions, and satisfies the rule `R`. -/
-def RunsRule (code : Cell) (P : Option Cell → Prop) (R : Env → Cell → Cell → Cell → Prop)
+satisfying `P`, an action list satisfying `A` (`fun _ => SafeActs`: `SENDRAWMSG` and `RAWRESERVE` actions only; `fun e => Acts
+(K e)`: every `SETCODE` installs a code satisfying `K e`), and satisfies the rule `R`. -/
+def RunsRule (code : Cell) (P : Option Cell → Prop) (A : Env → Cell → Prop) (R : Env → Cell → Cell → Cell → Prop)
     (K : MsgKind → Prop) (G : Nat → Prop) : Prop :=
   ∀ e : Env, K e.kind → e.WF → G e.gv → ∀ data : Option Cell, P data →
     ∀ params : Array Value, e.Params code params →
     ∀ (gl gm gc : Int) (libs : Array Cell) (mdd : Nat) (mll : Option Nat) (lc : Array (Array UInt8)) (fuel : Nat),
-      KeepsActs P (fun c4 c5 => SafeActs c5 ∧ R e (data.getD Cell.empty) c4 c5) (VmState.runWith execInstr fuel
+      KeepsActs P (fun c4 c5 => A e c5 ∧ R e (data.getD Cell.empty) c4 c5) (VmState.runWith execInstr fuel
         (start code (data.getD Cell.empty) e.stack (.tuple params) gl gm gc e.gv libs mdd mll lc))
 
 /-- Tick-tock (`RunsRule`). -/
 def TickTock (k : MsgKind) : Prop := k = .tick ∨ k = .tock
 
+/-- A code that never changes: no `SETCODE`. -/
+theorem noCode_of {c5 : Cell} (h : SafeActs c5) : ∀ c, ActionIn c5 (.setCode c) → False := h.noSetCode
+
 /-- **The obligation of an invariant and a rule from the runs of each kind of transaction.** -/
-theorem keepsRule_of {C : Cell} {P : Option Cell → Prop} {R : Env → Cell → Cell → Cell → Prop}
-    (hC : C.special = false)
-    (hext : RunsRule C P R (· = .external) (4 ≤ ·)) (hextOld : RunsRule C P R (· = .external) (· < 4))
-    (hint : RunsRule C P R (· = .internal) (4 ≤ ·)) (hintOld : RunsRule C P R (· = .internal) (· < 4))
-    (htt : RunsRule C P R TickTock (4 ≤ ·)) (httOld : RunsRule C P R TickTock (· < 4)) : KeepsRule C P R := by
+theorem keepsRule_of {C : Cell} {P : Option Cell → Prop} {A : Env → Cell → Prop} {K : Env → Cell → Prop}
+    {R : Env → Cell → Cell → Cell → Prop}
+    (hC : C.special = false) (hA : ∀ e c5, A e c5 → ∀ c, ActionIn c5 (.setCode c) → K e c)
+    (hext : RunsRule C P A R (· = .external) (4 ≤ ·)) (hextOld : RunsRule C P A R (· = .external) (· < 4))
+    (hint : RunsRule C P A R (· = .internal) (4 ≤ ·)) (hintOld : RunsRule C P A R (· = .internal) (· < 4))
+    (htt : RunsRule C P A R TickTock (4 ≤ ·)) (httOld : RunsRule C P A R TickTock (· < 4)) : KeepsRule C P K R := by
   intro e data c4 c5 hwf hP hr
   obtain ⟨st, ⟨gv, libs, stack, c7, gl, gm, gc, mdd, mll, -, rfl⟩, ⟨hs, ⟨params, hc7, hpar⟩, hgv⟩, hcomm, -,
     rfl, rfl⟩ := hr
@@ -178,7 +195,7 @@ theorem keepsRule_of {C : Cell} {P : Option Cell → Prop} {R : Env → Cell →
       libraries := libs, maxDataDepth := mdd, maxLibraryLoads := mll } : VmState) =
       start C (data.getD Cell.empty) e.stack (.tuple params) gl gm gc e.gv libs mdd mll #[] := rfl
   rw [hst, vmFinal_eq] at hcomm ⊢
-  have hk : ∀ fuel, KeepsActs P (fun c4 c5 => SafeActs c5 ∧ R e (data.getD Cell.empty) c4 c5) (VmState.runWith execInstr fuel
+  have hk : ∀ fuel, KeepsActs P (fun c4 c5 => A e c5 ∧ R e (data.getD Cell.empty) c4 c5) (VmState.runWith execInstr fuel
       (start C (data.getD Cell.empty) e.stack (.tuple params) gl gm gc e.gv libs mdd mll #[])) := by
     intro fuel
     by_cases hv : 4 ≤ e.gv
@@ -194,7 +211,7 @@ theorem keepsRule_of {C : Cell} {P : Option Cell → Prop} {R : Env → Cell →
       · exact httOld e (Or.inl hk) hwf hv' data hP params hpar gl gm gc libs mdd mll #[] fuel
       · exact httOld e (Or.inr hk) hwf hv' data hP params hpar gl gm gc libs mdd mll #[] fuel
   obtain ⟨h4, h5, hR⟩ := hk _ hcomm
-  exact ⟨h4, h5.noSetCode, hR⟩
+  exact ⟨h4, hA e _ h5, hR⟩
 
 open Lean Meta Elab Tactic
 
@@ -512,7 +529,11 @@ def proveRule (args : Array Syntax) (names : Array Name) : (fuel : Nat) → MVar
       let t0 ← IO.monoMsNow
       if ← closeByAbsurd g1 h then return []
       ruleLine t0 "a hypothesis introduced" g1
-      let gs ← if ← g1.withContext do isProp (← instantiateMVars (← h.getType)) then destructNew g1 names old
+      let hty ← g1.withContext do instantiateMVars (← h.getType)
+      let gs ←
+        -- a message the contract sends: by the action that sends it
+        if hty.isAppOfArity ``Tx.Sent 3 then sentCases g1 h args
+        else if ← g1.withContext do isProp hty then destructNew g1 names old
         else pure [g1]
       ruleLine t0 s!"taken apart, {gs.length} cases" g1
       let mut left := []
@@ -574,6 +595,12 @@ def proveRule (args : Array Syntax) (names : Array Name) : (fuel : Nat) → MVar
             return
   throwError "check_data_close: no hint closes the part"
 
+/-- `check_rule_prep [hints]`: what modules imported after this one do to a rule they know, before it is proved: they close
+it or write it out. None here (it fails). -/
+syntax (name := checkRulePrep) "check_rule_prep" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
+macro_rules
+  | `(tactic| check_rule_prep [$_args,*]) => `(tactic| fail)
+
 /-- The rules at the end of a path, one by one (their conjunction), each unfolded and proved (`proveRule`); the
 parts not shown, their tags the names of their rules. -/
 @[tactic checkRuleClose] def evalCheckRuleClose : Tactic := fun stx => do
@@ -596,6 +623,13 @@ parts not shown, their tags the names of their rules. -/
       | .const n _ => n
       | _ => `rule
     h.setTag name
+    let sargs : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Parser.Tactic.simpErase,
+      `Lean.Parser.Tactic.simpLemma] "," := ⟨args⟩
+    if let some gs ← tryTac h (← `(tactic| check_rule_prep [$sargs,*])) then
+      for g in gs do
+        g.setTag name
+        left := left ++ (← proveRule args names 64 g)
+      continue
     let ty' ← h.withContext do return (← unfoldDefinition? ty).getD ty
     left := left ++ (← proveRule args names 64 (← h.replaceTargetDefEq (← h.withContext do envReduce ty'.headBeta)))
   replaceMainGoal left
@@ -627,6 +661,12 @@ syntax (name := ranRule) "ran_rule" " [" Lean.Parser.Tactic.simpArg,* "]" (check
     let id (n : Name) := mkIdent n
     -- the stack of tick-tock, tick or tock in one run (`-1` or `0` by the kind)
     evalTactic (← `(tactic| first | rw [Env.stack_tickTock $(id `hkind):ident] | skip))
+    -- the body a condition on new code speaks of
+    evalTactic (← `(tactic| first
+      | simp only [Env.msgBody_external $(id `hkind):ident]
+      | simp only [Env.msgBody_internal $(id `hkind):ident]
+      | simp only [Env.msgBody_tickTock $(id `hkind):ident]
+      | skip))
     evalTactic (← `(tactic| obtain ⟨$(id `kind), $(id `msg), ⟨$(id `ihrDisabled), $(id `bounce), $(id `bounced),
       $(id `src), $(id `dest), $(id `valueHdr), $(id `extraFlags), $(id `fwdFee), $(id `createdLt), $(id `createdAt),
       $(id `extraFlagsCanonical)⟩, $(id `init), $(id `body), $(id `value), $(id `valueExtra), $(id `balance),
@@ -658,8 +698,15 @@ syntax (name := ranRule) "ran_rule" " [" Lean.Parser.Tactic.simpArg,* "]" (check
 -- an address pushed by `LDMSGADDR` or `LDSTDADDR`, the slice between two positions: its bits, no reference
 attribute [check_run_simp, check_close] TvmLean.Tx.prefixCell_moved
 
+/-- All the bits read, cut again to their number (the signature slice `LDSLICEX` cuts). -/
+@[check_run_simp, check_close] theorem readBits_extract_self (s : Slice) (n : Nat) :
+    (s.readBits n).extract 0 n = s.readBits n := readBits_extract_all s n n (Nat.le_refl n)
+
+-- slices moved forward, as a rule or a condition on new code writes them
+attribute [check_close] Slice.advanceBits
+
 -- the vocabulary of rules on the data before and after
-attribute [check_close] Layout.Changes
+attribute [check_close] Layout.Changes Layout.coins
 
 end TvmLean.Check
 

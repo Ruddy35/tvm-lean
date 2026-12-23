@@ -27,4 +27,7 @@ theorem Changes.after {old new : Cell} {fs gs : List Field} (h : Changes old new
   let ⟨_, h2, _, h4, r, s, _, _, h7, h8⟩ := h
   ⟨h2, h4, r, s, h7, h8⟩
 
+/-- The amount at the start of a slice, as `LDGRAMS` reads it: its length in bytes in 4 bits, then its bytes. -/
+def coins (s : Slice) : Nat := bitsToNat ((s.advanceBits 4).readBits (bitsToNat (s.readBits 4) * 8))
+
 end TvmLean.Layout
