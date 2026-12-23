@@ -85,6 +85,9 @@ the invariant the theorem says nothing. What was proved is read from the compile
 messages; `--recheck` sends the module to the kernel again. `python3
 tools/contract-check/tests/run.py [--full]` tests the tool itself.
 
+`tools/contract-check/tolk/` has contracts of Tolk 1.4 (sources, BOCs by the reference compiler,
+`compile.sh`, invariants): the code current contracts are made of.
+
 Paths that meet share the theorem of the rest of their run: a cut states the run with what the rest
 does not need written out as variables (the gas, the loaded cells, the steps run, the libraries
 loaded, the actions written once shown safe, the fuel outside a loop's induction), paths are also
