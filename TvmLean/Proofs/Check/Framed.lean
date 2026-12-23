@@ -126,7 +126,7 @@ def nextInstr? (t : Expr) : MetaM (Option (Instr × Expr)) := do
   let some (_, r) ← keepsParts? t | return none
   unless r.isAppOfArity ``VmState.runWith 3 do return none
   let S := r.getArg! 2
-  unless S.isAppOfArity ``VmState.mk 20 do return none
+  unless TvmLean.Exec.isVmStateMk S do return none
   let cc ← whnfCore (← whnfR (← mkAppM ``VmState.cc #[S]))
   unless cc.isAppOfArity ``Continuation.ordinary 4 do return none
   let code := cc.getArg! 0

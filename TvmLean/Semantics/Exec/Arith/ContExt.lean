@@ -59,7 +59,7 @@ def execInstrArithContExt (i : Instr) (next : VM Unit) : VM Unit := do
               let ba ← popBitsTwos257 a
               let bb ← popBitsTwos257 b
               let bc := bitsAnd ba bb
-              VM.pushIntQuiet (.num (bitsToIntSignedTwos bc)) true
+              VM.pushIntQuiet (IntVal.logOpCpp a b (bitsToIntSignedTwos bc)) true
       | .qor =>
           VM.checkUnderflow 2
           let y ← VM.popInt
@@ -73,7 +73,7 @@ def execInstrArithContExt (i : Instr) (next : VM Unit) : VM Unit := do
               let ba ← popBitsTwos257 a
               let bb ← popBitsTwos257 b
               let bc := bitsOr ba bb
-              VM.pushIntQuiet (.num (bitsToIntSignedTwos bc)) true
+              VM.pushIntQuiet (IntVal.logOpCpp a b (bitsToIntSignedTwos bc)) true
       | .qxor =>
           VM.checkUnderflow 2
           let y ← VM.popInt
@@ -85,7 +85,7 @@ def execInstrArithContExt (i : Instr) (next : VM Unit) : VM Unit := do
               let ba ← popBitsTwos257 a
               let bb ← popBitsTwos257 b
               let bc := bitsXor ba bb
-              VM.pushIntQuiet (.num (bitsToIntSignedTwos bc)) true
+              VM.pushIntQuiet (IntVal.logOpCpp a b (bitsToIntSignedTwos bc)) true
       | .qnot =>
           let x ← VM.popInt
           match x with

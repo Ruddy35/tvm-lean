@@ -162,13 +162,14 @@ stack `s'`, the gas `g`, the loaded cells and libraries `lc ll`, the step counte
 def after (st : VmState) (rest : Slice) (s' : Stack) (g : GasLimits) (lc : Array (Array UInt8))
     (ll : Array BitString) : VmState :=
   { st with stack := s', cc := .plain rest, gas := g, loadedCells := lc, loadedLibraries := ll,
-            chainJumps := 0, steps := st.steps + 1 }
+            chainJumps := 0, handlingExc := false, steps := st.steps + 1 }
 
 /-- `after` with the counters of the cheap `GETEXTRABALANCE` calls `ec fg`. -/
 def afterC (st : VmState) (rest : Slice) (s' : Stack) (g : GasLimits) (lc : Array (Array UInt8))
     (ll : Array BitString) (ec : Nat) (fg : Int) : VmState :=
   { st with stack := s', cc := .plain rest, gas := g, loadedCells := lc, loadedLibraries := ll,
-            getExtraBalanceCounter := ec, freeGasConsumed := fg, chainJumps := 0, steps := st.steps + 1 }
+            getExtraBalanceCounter := ec, freeGasConsumed := fg, chainJumps := 0,
+            handlingExc := false, steps := st.steps + 1 }
 
 theorem afterC_self (st : VmState) (rest : Slice) (s' : Stack) (g : GasLimits) (lc : Array (Array UInt8))
     (ll : Array BitString) :
@@ -211,6 +212,13 @@ theorem At.c {i : Instr} {Ok : Stack → Prop} {st : VmState} {code rest : Slice
 theorem outOfGasHalt_dead {st : VmState} (h : st.cstate.committed = false) :
     Dead (st.outOfGasHalt.mapState clearLibs) :=
   dead_halt (by decide) (by decide) h
+
+theorem finishJump_dead {st : VmState} (h : st.cstate.committed = false) :
+    Dead (st.finishJump.outOfGasHalt.mapState clearLibs) ∧
+      st.finishJump.outOfGasHalt.state.librariesRefused = st.librariesRefused ∧
+      st.finishJump.outOfGasHalt.state.librariesMissed = st.librariesMissed := by
+  rw [VmState.finishJump_eq]
+  exact ⟨outOfGasHalt_dead h, rfl, rfl⟩
 
 /-- What the counters after a framed instruction are: with `c = false`, those of `st`. -/
 def CountersOk (c : Bool) (st : VmState) (ec : Nat) (fg : Int) : Prop :=
@@ -304,7 +312,8 @@ theorem instrEnd_good {c : Bool} {i : Instr} {Ok : Stack → Prop} {st : VmState
   | ok u =>
     simp only [VmState.instrEnd]
     split
-    · exact Or.inr ⟨outOfGasHalt_dead hcom', hR, hml⟩
+    · obtain ⟨d, h2, h3⟩ := finishJump_dead hcom'
+      exact Or.inr ⟨d, by rw [h2, hR], fun hn => by rw [h3, hml hn]⟩
     · exact Or.inl ⟨st2.stack, st2.gas, st2.loadedCells, st2.loadedLibraries, st2.getExtraBalanceCounter,
         st2.freeGasConsumed, st2.librariesMissed, hok rfl, hcnt, by rw [← e2], hml⟩
   | error e =>

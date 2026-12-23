@@ -79,7 +79,7 @@ theorem kept_raise {cs : CommittedState} {st : VmState} {x : Int} (hc2 : st.regs
 /-- The state an instruction runs from: the code after it `rest`, the gas `g` left, the step counted,
 the libraries `R` refused. -/
 def before (st : VmState) (rest : Slice) (g : GasLimits) (R : Array BitString) : VmState :=
-  { st with cc := .plain rest, gas := g, chainJumps := 0, steps := st.steps + 1,
+  { st with cc := .plain rest, gas := g, chainJumps := 0, handlingExc := false, steps := st.steps + 1,
             librariesRefused := R, librariesMissed := #[] }
 
 /-- The state `s` with other gas, loaded cells and libraries and count of signatures, the libraries of
@@ -218,6 +218,15 @@ private theorem once_outOfGas {P : StepResult → Prop} {cs : CommittedState} {f
     (h3 : mll = none → s.librariesMissed = #[]) : Once P fuel R mll s.outOfGasHalt :=
   ⟨h2, h3, Or.inr (Or.inr ((kept_outOfGas h1).done hP))⟩
 
+/-- Out of gas at the end of a step, the jump of which C++ makes first before version 4
+(`VmState.finishJump`): only the gas and the steps depend on it. -/
+private theorem once_finishJump {P : StepResult → Prop} {cs : CommittedState} {fuel : Nat} {R : Array BitString}
+    {mll : Option Nat} {s : VmState} (hP : ∀ r : StepResult, r.state.cstate = cs → P r) (h1 : s.cstate = cs)
+    (h2 : s.librariesRefused = R) (h3 : mll = none → s.librariesMissed = #[]) :
+    Once P fuel R mll s.finishJump.outOfGasHalt := by
+  rw [VmState.finishJump_eq]
+  exact once_outOfGas hP h1 h2 h3
+
 private theorem once_raise {P : StepResult → Prop} {cs : CommittedState} {fuel : Nat} {R : Array BitString} {mll : Option Nat}
     {s : VmState} {x : Int} (hP : ∀ r : StepResult, r.state.cstate = cs → P r) (h1 : s.cstate = cs) (h2 : s.librariesRefused = R)
     (h3 : mll = none → s.librariesMissed = #[]) (hx : 2 ≤ x) (hc2 : s.regs.c2 = .excQuit) :
@@ -241,7 +250,7 @@ private theorem once_instrEnd {P : StepResult → Prop} {cs : CommittedState} {f
   | ok u =>
     simp only [VmState.instrEnd]
     split
-    · exact once_outOfGas hP h1 h2 h3
+    · exact once_finishJump hP h1 h2 h3
     · exact once_continue h2 h3 h4
   | error e =>
     simp only [VmState.instrEnd]
@@ -259,7 +268,7 @@ private theorem once_retEnd {P : StepResult → Prop} {cs : CommittedState} {fue
   | ok u =>
     simp only [VmState.retEnd]
     split
-    · exact once_outOfGas hP h1 h2 h3
+    · exact once_finishJump hP h1 h2 h3
     · exact once_continue h2 h3 h4
   | error e =>
     simp only [VmState.retEnd]
@@ -566,7 +575,7 @@ theorem runWith_commit {cs : CommittedState} {st : VmState} {code rest : Slice}
       split
       · simp only [if_true, VmState.instrEnd]
         split
-        · exact once_outOfGas hP' rfl rfl fun _ => rfl
+        · exact once_finishJump hP' rfl rfl fun _ => rfl
         · exact once_continue rfl (fun _ => rfl) hok
       · simp only [Bool.false_eq_true, if_false, VmState.instrEnd]
         exact once_raise hP hcom rfl (fun _ => rfl) (by decide) hc2

@@ -12,8 +12,6 @@ only with an exception of code 2 or more.
 * `dictSetGenAuxWithCells_real`: the set of the model fails only with cell_und, dict_err or cell_ov
   (by induction on the key's length, its measure of termination), whatever the value it stores
   fails with (`ErrReal`);
-* `Steps.chargeDictSetCreates`, `Steps.pop_bind`: the charge of the cells a set creates, the pops of the
-  handler, as framed computations;
 * `DictTail.replaceB`: the handler of `DICT{,I,U}REPLACEB` (TvmLean/Semantics/Exec/Dict/DictReplaceB.lean)
   with its tail named, the same code;
 * `Framed.dictSet_framed`, `Framed.dictSetB_framed`, `Framed.replaceB_framed`, `Framed.runWith_dictSet`,
@@ -117,17 +115,6 @@ macro_rules
       | exact dictSetBuilderWithCells_real (by assumption)
       | exact dictSetSliceWithCells_real (by assumption)
       | exact dictSetRefWithCells_real (by assumption))
-
-/-! ## The parts of the handlers -/
-
-theorem Steps.chargeDictSetCreates (newRoot? : Option Cell) (created : Nat) (path : Cell → Array Cell) :
-    Steps (VM.chargeDictSetCreates newRoot? created path) (fun _ s s' => s' = s) := by
-  unfold VM.chargeDictSetCreates
-  simp only [pure_bind]
-  steps_auto
-
-macro_rules
-  | `(tactic| steps_keep) => `(tactic| exact Steps.chargeDictSetCreates _ _ _)
 
 /-! ## The relation -/
 

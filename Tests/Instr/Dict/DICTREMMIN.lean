@@ -151,8 +151,6 @@ private def dictSingle1023 : Cell :=
   mkDictSetRefRoot! "dictSingle1023" 1023 #[(0, valueA)]
 private def dictTwo1023 : Cell :=
   mkDictSetRefRoot! "dictTwo1023" 1023 #[(0, valueA), (1, valueB)]
-private def dictTwo1023AfterMin : Cell :=
-  mkDictSetRefRoot! "dictTwo1023AfterMin" 1023 #[(1, valueB)]
 
 private def dictSliceSingle8 : Cell :=
   mkDictSetSliceRoot! "dictSliceSingle8" 8 #[(7, badValueSlice)]

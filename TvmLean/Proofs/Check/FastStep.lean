@@ -707,7 +707,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
   unless r.isAppOfArity ``VmState.runWith 3 do throwError "check_fast_step: not a run"
   let fuel := r.getArg! 1
   let S := r.getArg! 2
-  unless S.isAppOfArity ``VmState.mk 20 do throwError "check_fast_step: the state is not written out"
+  unless Exec.isVmStateMk S do throwError "check_fast_step: the state is not written out"
   let fields := getStructureFields (← getEnv) ``VmState
   let field (n : Name) : MetaM Expr := do
     let some i := fields.idxOf? n | throwError "check_fast_step: no field {n}"
@@ -818,6 +818,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
     args := setField args `cc (mkApp (mkConst ``Continuation.plain) rest)
     args := setField args `gas xs[0]!
     args := setField args `chainJumps (mkNatLit 0)
+    args := setField args `handlingExc (mkConst ``Bool.false)
     args := setField args `steps (← mkAppM ``HAdd.hAdd #[← field `steps, mkNatLit 1])
     args := setField args `librariesRefused xs[1]!
     return mkAppN S.getAppFn args

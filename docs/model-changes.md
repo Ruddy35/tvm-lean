@@ -228,6 +228,28 @@ and its budget»); случаи на обеих сторонах каждой г
 | `Transaction/Action.lean` (`actionSendMsg`) | построенное сообщение проверяется дважды (`block::tlb` и сгенерированный код; второй платит и за тело-ссылку): до версии 10 режимы 64 и 128 берут в него валюты входящего сообщения и баланса — -1 (34) в любом режиме, граммы и остаток входящего сообщения уже списаны | transaction.cpp:3107-3120 |
 | `Transaction/Message.lean` (`validateMessage`), `Emulate.lean` (`validateTransaction`, `transactionValid`) | транзакция проверяется целиком, дважды, с бюджетом 4096: возврат сообщения больше чем с 682 валютами (он несёт их трижды) или несколько сообщений с сотнями валют — отказ `serialize` | transaction.cpp:3834, 3843 |
 
+### 1.15. Найдено чтением VM целиком рядом с C++ (2026-12-23)
+
+Каждая функция `crypto/vm`, пройденная рядом с моделью, — в `docs/audit/reading.md`; там же минимальный вход
+каждой находки и генераторы. Расхождения воспроизведены на C++ (`fift` релиза v2026.08, `3d478cb`). Случаи —
+`oracle/reading/*` (`Tests/Harness/Gen/Reading.lean`); у каждой строки часть их падает на модели до исправления.
+
+| Файл | Что изменено | Основание в C++ |
+|---|---|---|
+| `Step/Core.lean` (`VmState.raiseException`, `raiseInChain`), `Model/State/VmState.lean` (`handlingExc`) | **ошибка исходной модели:** исключение в цепочке прыжков, которую к `c2` начал сам `run_inner`, завершает VM с кодом этого исключения; модель обрабатывала его снова, до конца газа. Нужен обработчик — продолжение цикла: его условие снимает со стека больше, чем оставило исключение (все версии), или его тело ждёт больше аргументов (с версии 9). Случаи — `exc-chain/*` | «exception while handling exception» (vm.cpp:495-501), `jump_to` (vm.h:386-404) |
+| `Step/Core.lean` (`VmState.finishJump`) | **ошибка газа до версии 4:** `consume_gas` только вычитает, а `gas.check()` идёт в конце шага, после всей цепочки прыжков: газ стека замыкания и цена исключения, которое бросил прыжок, входят в расход. Модель останавливалась перед прыжком. Случаи — `gas-before-v4/*` | `run_inner` (vm.cpp:483-485), `consume_gas` (vm.h:203-209) |
+| `Exec/Common.lean` (`VM.throwToHandler`) | **ошибка газа до версии 4:** `THROW*` списывает цену исключения с проверкой в любой версии. Случаи — `gas-before-v4/handler-nargs/*` | `throw_exception`: `consume_gas_chk` (vm.cpp:389, 399) |
+| `Exec/Common.lean` (`VM.getGasPrices`) | **ошибка:** `gas_prices#dd` после `gas_flat_pfx#d1` не разбирается (`cell_und`): после неудачи с `#de` C++ читает срез сначала. Видно в `GETGASFEE`, `GETGASFEESIMPLE` на `c7`, который составил контракт. Случаи — `flat-gas-prices/*` | `Config::do_get_gas_limits_prices` (mc-config.cpp:776-807) |
+| `Exec/Flow/Runvm.lean` (`VM.payFreeGas`, `VmState.loseLibraries`) | **ошибка:** `RUNVM` с изоляцией газа отдаёт библиотеки дочерней VM раньше, чем платит бесплатный газ; если газ на этом кончился, VM остаётся без них (до версии 10 — без самих библиотек, всегда — без счёта загруженных), и её родитель тоже. Случаи — `lost-libraries/*` | `run_child_vm` (vm.cpp:733-749), `restore_parent_vm` (vm.cpp:776-777) |
+| `Model/Value/IntVal.lean` (`logOpLost`, `IntVal.logOpCpp`), `Exec/Arith/{And,Or,Xor,ContExt}.lean` | **ошибка C++, которую модель теперь повторяет:** у `AND`, `OR`, `XOR` и тихих форм результат теряется (NaN; без `Q` — `int_ov`), если операнд под вершиной короче вершины в 52-битных цифрах, а результат длиннее обоих. Случаи — `digits/*` | `log_op_any` (bigint.hpp:938-941) |
+| `Exec/Tuple/{Index,Qtlen}.lean` | **ошибка:** кортеж длиннее 255 (бывает только в начальном стеке и `c7`): `INDEX` его отвергает (`type_chk`), `QTLEN` — нет; в модели было наоборот. Случаи — `long-tuple/*` | `exec_tuple_index_common`, `exec_tuple_length_quiet` (tupleops.cpp:100-104, 273-279) |
+| `Exec/Common.lean` (`VM.chargeDictDeleteCreates`), `Exec/Dict/{Ext,DictGetMinMax}.lean` | **ошибка:** удаление из словаря (`DICTDEL`, `DELGET`, `REMMIN`, `REMMAX`, `SETGETOPTREF` с null, `PFXDICTDEL`) записывает ячейки пути заново, библиотечную — содержимым библиотеки, и ячейка глубже 1024 — `cell_ov`, газ — за созданные до неё; модель отдавала словарь, которого в C++ не бывает. Случаи — `deep-delete/*` | `dict_lookup_delete` (dict.cpp:1117-1187), `pfx_dict_lookup_delete` (913-998), `CellBuilder::finalize` |
+| `Transaction/Action.lean` (`Tx.actionChangeLibrary`) | **ошибка:** значение библиотеки счёта со ссылкой, но без бита `public` (эмулятор её не проверяет), читается как публичное; модель давала код 42. Случаи — `library-value/no-bit/*` (`Tests/Tx/Gen.lean`) | `try_action_change_library` (transaction.cpp:2383-2394) |
+
+Сверка: fuzz больше не отбрасывает случаи, которые оракул может исполнить (раньше — любой стек с числом больше
+10^18, с NaN и любой с начальным `c7`), а набор, давший случаев меньше заказанного, считается ошибкой
+(`Tests/Harness/FuzzHarness.lean`, `Runner.lean`).
+
 ## 2. Тотальность (поведение не меняется)
 
 Цель — чтобы все определения модели были тотальными и вычислимыми ядром Lean, без `partial` и без

@@ -284,7 +284,7 @@ def pfxDel : VM Unit := do
     | .ok (oldVal?, newRoot?, created, loaded0) =>
         let loaded := extLoadedWithoutRoot dictCell? loaded0
         extRegisterLoaded loaded
-        extConsumeCreatedGas created
+        VM.chargeDictDeleteCreates newRoot? created (pfxDictKeyPath · keyBits n)
         let ok := oldVal?.isSome
         -- Update root only if deletion succeeded.
         let outRoot? := if ok then newRoot? else dictCell?

@@ -229,7 +229,7 @@ def envParams? (params : Expr) : MetaM (Option (Expr × Expr × Expr)) := do
 
 /-- The register `c7` of the state `S` written out, and the term `params` if it is `#[.tuple params]`. -/
 def c7Params? (S : Expr) : MetaM (Option (Expr × Expr)) := do
-  unless S.isAppOfArity ``VmState.mk 20 do return none
+  unless TvmLean.Exec.isVmStateMk S do return none
   let fields := getStructureFields (← getEnv) ``VmState
   let some iR := fields.idxOf? `regs | return none
   let regs := S.getArg! iR

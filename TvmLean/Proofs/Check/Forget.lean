@@ -24,7 +24,7 @@ register itself; `none` if it is a variable, or the variable parameters of `#[.t
 def c7ToForget? (t : Expr) : MetaM (Option Expr) := do
   let some r := t.find? (·.isAppOfArity ``VmState.runWith 3) | return none
   let S := r.getArg! 2
-  unless S.isAppOfArity ``VmState.mk 20 do return none
+  unless TvmLean.Exec.isVmStateMk S do return none
   let fields := getStructureFields (← getEnv) ``VmState
   let some iR := fields.idxOf? `regs | return none
   let regs := S.getArg! iR

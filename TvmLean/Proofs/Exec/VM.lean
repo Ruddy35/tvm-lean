@@ -401,18 +401,19 @@ current one. -/
 
 /-- An exception raised by an instruction (C++ `VmState::throw_exception`): the state `raise`
 makes (the exception's stack, `c2` the current continuation) is charged the exception gas (out of
-gas at once), and the jump to the handler fails with stk_und if it expects more arguments. -/
+gas at once in every version, `consume_gas_chk`), and the jump to the handler fails with stk_und if it expects more arguments. -/
 @[vm_run] theorem VM.run_throwToHandler (raise : VmState → VmState) (st : VmState) :
     ExceptT.run (VM.throwToHandler raise) st =
-      if ((raise st).consumeGas exceptionGasPrice).gasExhaustedNow then
+      if ((raise st).consumeGas exceptionGasPrice).gas.remaining < 0 then
         (.error .outOfGas, (raise st).consumeGas exceptionGasPrice)
       else if ((raise st).consumeGas exceptionGasPrice).excHandlerNeedsMoreArgs then
         (.error .stkUnd, (raise st).consumeGas exceptionGasPrice)
       else (.ok (), (raise st).consumeGas exceptionGasPrice) := by
-  simp only [VM.throwToHandler, VM.run_bind, VM.run_modify, VM.bindRes_ok, VM.run_consumeGas]
+  simp only [VM.throwToHandler, VM.run_bind, VM.run_modify, VM.bindRes_ok, VM.run_get, VM.run_ite, VM.run_throw,
+    VM.run_pure]
   split
   · simp [VM.bindRes_error]
-  · simp only [VM.bindRes_ok, VM.run_bind, VM.run_get, VM.run_ite, VM.run_throw, VM.run_pure]
+  · simp only [VM.bindRes_ok]
 
 /-! ## Cells -/
 

@@ -31,7 +31,7 @@ the stack, the registers, the gas and the loads (cells, libraries, refused libra
 refused libraries noted too without `max_library_loads` (none is refused then). -/
 def VmState.sendMsgFixed (st : VmState) :=
   (st.cc, st.cp, st.chksgnCounter, st.libraries, st.callStack, st.cstate, st.maxDataDepth,
-    st.globalVersion, st.freeGasConsumed, st.getExtraBalanceCounter, st.chainJumps, st.steps,
+    st.globalVersion, st.freeGasConsumed, st.getExtraBalanceCounter, st.chainJumps, st.handlingExc, st.steps,
     st.maxLibraryLoads, st.librariesRefused,
     (match st.maxLibraryLoads with
       | none => some st.librariesMissed
@@ -41,7 +41,7 @@ def VmState.sendMsgFixed (st : VmState) :=
 theorem VmState.maxLibraryLoads_of_sendMsgFixed {a b : VmState} (h : a.sendMsgFixed = b.sendMsgFixed) :
     a.maxLibraryLoads = b.maxLibraryLoads := by
   simp only [VmState.sendMsgFixed, Prod.mk.injEq] at h
-  exact h.2.2.2.2.2.2.2.2.2.2.2.2.1
+  exact h.2.2.2.2.2.2.2.2.2.2.2.2.2.1
 
 /-- `m` changes only the gas and the loads of the state: from any state, its run ends with the same
 stack, registers and `VmState.sendMsgFixed`, normally or by an exception. -/
@@ -545,7 +545,7 @@ theorem VmState.eq_of_sendMsgFixed {st st' : VmState} (h : st'.sendMsgFixed = st
   cases st
   cases st'
   simp only [VmState.sendMsgFixed, Prod.mk.injEq] at h
-  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, -⟩ := h
+  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, -⟩ := h
   rfl
 
 /-- The run of the handler of `SENDMSG` from `st` (C++ `exec_send_message`): a term, which symbolic
@@ -614,7 +614,7 @@ too without `max_library_loads` (none is refused then), else the run notes them.
     have hmll' : (sendMsgRun st).2.maxLibraryLoads = none := by
       rw [VmState.maxLibraryLoads_of_sendMsgFixed hfix, hmll]
     simp only [VmState.sendMsgFixed, Prod.mk.injEq, hmll, hmll'] at hfix
-    exact Option.some.inj hfix.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+    exact Option.some.inj hfix.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
   have hgoal : sendMsgRun st = sendMsgResult st s msg m (sendMsgRun st).2.librariesMissed := by
     unfold sendMsgResult sendMsgFee
     generalize sendMsgRun st = r at hend ⊢

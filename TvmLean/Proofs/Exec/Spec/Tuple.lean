@@ -206,7 +206,8 @@ tuple of exactly `n` entries below (type_chk otherwise) is replaced by its entri
 @[vm_spec] theorem index (st : VmState) (s : Stack) (items : Array Value) (k : Nat)
     (hs : st.stack = s.push (.tuple items)) :
     ExceptT.run (execInstr (.tupleOp (.index k))) st =
-      if k < items.size then (.ok (), { st with stack := s.push items[k]! })
+      if 255 < items.size then (.error .typeChk, { st with stack := s })
+      else if k < items.size then (.ok (), { st with stack := s.push items[k]! })
       else (.error .rangeChk, { st with stack := s }) := by
   vm_simp [hs]
 
@@ -324,8 +325,7 @@ null); range_chk for `k ≥ 255`. -/
 /-- `QTLEN` (C++ `exec_tuple_length_quiet`) on a tuple: its number of entries. -/
 @[vm_spec] theorem qtlen (st : VmState) (s : Stack) (items : Array Value) (hs : st.stack = s.push (.tuple items)) :
     ExceptT.run (execInstr (.tupleOp .qtlen)) st =
-      if 255 < items.size then (.error .typeChk, { st with stack := s })
-      else (.ok (), { st with stack := s.push (.int (.num items.size)) }) := by
+      (.ok (), { st with stack := s.push (.int (.num items.size)) }) := by
   vm_simp [hs]
 
 /-- `QTLEN` on a value that is not a tuple: -1. -/

@@ -1043,18 +1043,40 @@ theorem xor_bits (x y : Int) (hx : -2 ^ 256 ≤ x ∧ x < 2 ^ 256) (hy : -2 ^ 25
 theorem toInt_fits257 (v : BitVec 257) : -2 ^ 256 ≤ v.toInt ∧ v.toInt < 2 ^ 256 :=
   ⟨BitVec.le_toInt v, BitVec.toInt_lt⟩
 
+/-- A number of 52 bits is one digit of C++ `BigInt256`. -/
+theorem bigIntWords_small (y : Int) (h1 : -2251799813685248 ≤ y) (h2 : y < 2251799813685248) : bigIntWords y = 1 := by
+  have : bigIntFitsWords y 1 = true := by
+    simp only [bigIntFitsWords, decide_eq_true_eq]
+    omega
+  simp [bigIntWords, this]
+
+theorem bigIntWords_pos (x : Int) : 1 ≤ bigIntWords x := by
+  unfold bigIntWords; repeat' split
+  all_goals decide
+
+/-- No result is lost with a second operand (the top of the stack) of one digit: a flag, a small
+mask. -/
+@[vm_run] theorem logOpLost_small (x y r : Int) (h1 : -2251799813685248 ≤ y) (h2 : y < 2251799813685248) :
+    logOpLost x y r = false := by
+  have := bigIntWords_pos x
+  simp only [logOpLost, bigIntWords_small y h1 h2, decide_eq_false_iff_not]
+  omega
+
 /-- `AND` (C++ `exec_and`): the bitwise and of `x` and `y` as 257-bit two's complements (`BitVec
-257`, read back signed); range_chk for an operand that does not fit 257 bits. -/
+257`, read back signed); range_chk for an operand that does not fit 257 bits; int_ov if C++ loses the
+result (`logOpLost`). -/
 @[vm_spec] theorem and_ (st : VmState) (s : Stack) (x y : Int)
     (hs : st.stack = (s.push (.int (.num x))).push (.int (.num y))) :
     ExceptT.run (execInstr .and_) st =
       if ¬ (-2 ^ 256 ≤ x ∧ x < 2 ^ 256) then (.error .rangeChk, { st with stack := s })
       else if ¬ (-2 ^ 256 ≤ y ∧ y < 2 ^ 256) then (.error .rangeChk, { st with stack := s })
+      else if logOpLost x y (BitVec.ofInt 257 x &&& BitVec.ofInt 257 y).toInt then (.error .intOv, { st with stack := s })
       else (.ok (), { st with stack := s.push (.int (.num (BitVec.ofInt 257 x &&& BitVec.ofInt 257 y).toInt)) }) := by
   by_cases hx : -2 ^ 256 ≤ x ∧ x < 2 ^ 256 <;> by_cases hy : -2 ^ 256 ≤ y ∧ y < 2 ^ 256
   · have hf := toInt_fits257 (BitVec.ofInt 257 x &&& BitVec.ofInt 257 y)
     simp only [Int.reducePow, Int.reduceNeg] at hf
-    vm_simp [hs, intToBitsTwos_twos257, hx, hy, and_bits x y hx hy, hf]
+    by_cases hl : logOpLost x y (BitVec.ofInt 257 x &&& BitVec.ofInt 257 y).toInt = true <;>
+      vm_simp [hs, intToBitsTwos_twos257, hx, hy, and_bits x y hx hy, hf, IntVal.logOpCpp, hl]
   all_goals vm_simp [hs, intToBitsTwos_twos257, hx, hy]
 
 /-- `OR` (C++ `exec_or`): as `and_`, the bitwise or. -/
@@ -1063,11 +1085,13 @@ theorem toInt_fits257 (v : BitVec 257) : -2 ^ 256 ≤ v.toInt ∧ v.toInt < 2 ^ 
     ExceptT.run (execInstr .or) st =
       if ¬ (-2 ^ 256 ≤ x ∧ x < 2 ^ 256) then (.error .rangeChk, { st with stack := s })
       else if ¬ (-2 ^ 256 ≤ y ∧ y < 2 ^ 256) then (.error .rangeChk, { st with stack := s })
+      else if logOpLost x y (BitVec.ofInt 257 x ||| BitVec.ofInt 257 y).toInt then (.error .intOv, { st with stack := s })
       else (.ok (), { st with stack := s.push (.int (.num (BitVec.ofInt 257 x ||| BitVec.ofInt 257 y).toInt)) }) := by
   by_cases hx : -2 ^ 256 ≤ x ∧ x < 2 ^ 256 <;> by_cases hy : -2 ^ 256 ≤ y ∧ y < 2 ^ 256
   · have hf := toInt_fits257 (BitVec.ofInt 257 x ||| BitVec.ofInt 257 y)
     simp only [Int.reducePow, Int.reduceNeg] at hf
-    vm_simp [hs, intToBitsTwos_twos257, hx, hy, or_bits x y hx hy, hf]
+    by_cases hl : logOpLost x y (BitVec.ofInt 257 x ||| BitVec.ofInt 257 y).toInt = true <;>
+      vm_simp [hs, intToBitsTwos_twos257, hx, hy, or_bits x y hx hy, hf, IntVal.logOpCpp, hl]
   all_goals vm_simp [hs, intToBitsTwos_twos257, hx, hy]
 
 /-- `XOR` (C++ `exec_xor`): as `and_`, the bitwise exclusive or. -/
@@ -1076,11 +1100,13 @@ theorem toInt_fits257 (v : BitVec 257) : -2 ^ 256 ≤ v.toInt ∧ v.toInt < 2 ^ 
     ExceptT.run (execInstr .xor) st =
       if ¬ (-2 ^ 256 ≤ x ∧ x < 2 ^ 256) then (.error .rangeChk, { st with stack := s })
       else if ¬ (-2 ^ 256 ≤ y ∧ y < 2 ^ 256) then (.error .rangeChk, { st with stack := s })
+      else if logOpLost x y (BitVec.ofInt 257 x ^^^ BitVec.ofInt 257 y).toInt then (.error .intOv, { st with stack := s })
       else (.ok (), { st with stack := s.push (.int (.num (BitVec.ofInt 257 x ^^^ BitVec.ofInt 257 y).toInt)) }) := by
   by_cases hx : -2 ^ 256 ≤ x ∧ x < 2 ^ 256 <;> by_cases hy : -2 ^ 256 ≤ y ∧ y < 2 ^ 256
   · have hf := toInt_fits257 (BitVec.ofInt 257 x ^^^ BitVec.ofInt 257 y)
     simp only [Int.reducePow, Int.reduceNeg] at hf
-    vm_simp [hs, intToBitsTwos_twos257, hx, hy, xor_bits x y hx hy, hf]
+    by_cases hl : logOpLost x y (BitVec.ofInt 257 x ^^^ BitVec.ofInt 257 y).toInt = true <;>
+      vm_simp [hs, intToBitsTwos_twos257, hx, hy, xor_bits x y hx hy, hf, IntVal.logOpCpp, hl]
   all_goals vm_simp [hs, intToBitsTwos_twos257, hx, hy]
 
 /-- `QAND` (C++ `exec_and`, quiet): as `and_`. -/
@@ -1089,11 +1115,13 @@ theorem toInt_fits257 (v : BitVec 257) : -2 ^ 256 ≤ v.toInt ∧ v.toInt < 2 ^ 
     ExceptT.run (execInstr (.contExt .qand)) st =
       if ¬ (-2 ^ 256 ≤ x ∧ x < 2 ^ 256) then (.error .rangeChk, { st with stack := s })
       else if ¬ (-2 ^ 256 ≤ y ∧ y < 2 ^ 256) then (.error .rangeChk, { st with stack := s })
+      else if logOpLost x y (BitVec.ofInt 257 x &&& BitVec.ofInt 257 y).toInt then (.ok (), { st with stack := s.push (.int .nan) })
       else (.ok (), { st with stack := s.push (.int (.num (BitVec.ofInt 257 x &&& BitVec.ofInt 257 y).toInt)) }) := by
   by_cases hx : -2 ^ 256 ≤ x ∧ x < 2 ^ 256 <;> by_cases hy : -2 ^ 256 ≤ y ∧ y < 2 ^ 256
   · have hf := toInt_fits257 (BitVec.ofInt 257 x &&& BitVec.ofInt 257 y)
     simp only [Int.reducePow, Int.reduceNeg] at hf
-    vm_simp [hs, intToBitsTwos_twos257, hx, hy, and_bits x y hx hy, hf]
+    by_cases hl : logOpLost x y (BitVec.ofInt 257 x &&& BitVec.ofInt 257 y).toInt = true <;>
+      vm_simp [hs, intToBitsTwos_twos257, hx, hy, and_bits x y hx hy, hf, IntVal.logOpCpp, hl]
   all_goals vm_simp [hs, intToBitsTwos_twos257, hx, hy]
 
 /-- `QOR` (C++ `exec_or`, quiet): as `or`. -/
@@ -1102,11 +1130,13 @@ theorem toInt_fits257 (v : BitVec 257) : -2 ^ 256 ≤ v.toInt ∧ v.toInt < 2 ^ 
     ExceptT.run (execInstr (.contExt .qor)) st =
       if ¬ (-2 ^ 256 ≤ x ∧ x < 2 ^ 256) then (.error .rangeChk, { st with stack := s })
       else if ¬ (-2 ^ 256 ≤ y ∧ y < 2 ^ 256) then (.error .rangeChk, { st with stack := s })
+      else if logOpLost x y (BitVec.ofInt 257 x ||| BitVec.ofInt 257 y).toInt then (.ok (), { st with stack := s.push (.int .nan) })
       else (.ok (), { st with stack := s.push (.int (.num (BitVec.ofInt 257 x ||| BitVec.ofInt 257 y).toInt)) }) := by
   by_cases hx : -2 ^ 256 ≤ x ∧ x < 2 ^ 256 <;> by_cases hy : -2 ^ 256 ≤ y ∧ y < 2 ^ 256
   · have hf := toInt_fits257 (BitVec.ofInt 257 x ||| BitVec.ofInt 257 y)
     simp only [Int.reducePow, Int.reduceNeg] at hf
-    vm_simp [hs, intToBitsTwos_twos257, hx, hy, or_bits x y hx hy, hf]
+    by_cases hl : logOpLost x y (BitVec.ofInt 257 x ||| BitVec.ofInt 257 y).toInt = true <;>
+      vm_simp [hs, intToBitsTwos_twos257, hx, hy, or_bits x y hx hy, hf, IntVal.logOpCpp, hl]
   all_goals vm_simp [hs, intToBitsTwos_twos257, hx, hy]
 
 /-- `QXOR` (C++ `exec_xor`, quiet): as `xor`. -/
@@ -1115,11 +1145,13 @@ theorem toInt_fits257 (v : BitVec 257) : -2 ^ 256 ≤ v.toInt ∧ v.toInt < 2 ^ 
     ExceptT.run (execInstr (.contExt .qxor)) st =
       if ¬ (-2 ^ 256 ≤ x ∧ x < 2 ^ 256) then (.error .rangeChk, { st with stack := s })
       else if ¬ (-2 ^ 256 ≤ y ∧ y < 2 ^ 256) then (.error .rangeChk, { st with stack := s })
+      else if logOpLost x y (BitVec.ofInt 257 x ^^^ BitVec.ofInt 257 y).toInt then (.ok (), { st with stack := s.push (.int .nan) })
       else (.ok (), { st with stack := s.push (.int (.num (BitVec.ofInt 257 x ^^^ BitVec.ofInt 257 y).toInt)) }) := by
   by_cases hx : -2 ^ 256 ≤ x ∧ x < 2 ^ 256 <;> by_cases hy : -2 ^ 256 ≤ y ∧ y < 2 ^ 256
   · have hf := toInt_fits257 (BitVec.ofInt 257 x ^^^ BitVec.ofInt 257 y)
     simp only [Int.reducePow, Int.reduceNeg] at hf
-    vm_simp [hs, intToBitsTwos_twos257, hx, hy, xor_bits x y hx hy, hf]
+    by_cases hl : logOpLost x y (BitVec.ofInt 257 x ^^^ BitVec.ofInt 257 y).toInt = true <;>
+      vm_simp [hs, intToBitsTwos_twos257, hx, hy, xor_bits x y hx hy, hf, IntVal.logOpCpp, hl]
   all_goals vm_simp [hs, intToBitsTwos_twos257, hx, hy]
 
 /-- `QNOT` (C++ `exec_not`, quiet): `-x - 1`. -/
