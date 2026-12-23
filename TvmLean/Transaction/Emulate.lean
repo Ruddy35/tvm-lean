@@ -213,15 +213,17 @@ def inputsAtLevel0 (configRoot : Cell) (libs : Option Cell) (inMsg : Option Cell
 /-- The run of an ordinary transaction as the transaction emulator does it: the account at the
 address of the `ShardAccount` (or of the message's destination for `account_none`), the
 configuration `configRoot`, the time `now`, the logical time `lt`, the block's random seed
-`randSeed` (256 bits, not zero), the emulator's libraries `libs`. Returns the transaction and the new
-account. -/
-def emulate (configRoot shardAccount inMsg : Cell) (now lt : Nat) (randSeed : BitString) (libs : Option Cell := none) :
-    Outcome := Id.run do
+`randSeed` (256 bits, not zero), the emulator's libraries `libs`, the previous blocks `prevBlocks`
+(`transaction_emulator_set_prev_blocks_info`, emulator-extern.cpp:402-424: a tuple, null if not set; c7[13] from
+version 4). Returns the transaction and the new account. -/
+def emulate (configRoot shardAccount inMsg : Cell) (now lt : Nat) (randSeed : BitString) (libs : Option Cell := none)
+    (prevBlocks : Value := .null) : Outcome := Id.run do
   -- the inputs as bags of cells (emulator-extern.cpp:69, 383-387, 112-115; boc.cpp:975-977): the
   -- configuration, the libraries, the message
   if !inputsAtLevel0 configRoot libs (some inMsg) Cell.empty then
     return .failed "bag of cells has a root with non-zero level"
   let some cfg := Config.decode configRoot | return .failed "config"
+  let cfg := { cfg with prevBlocks }
   -- `vm::load_cell_slice` of the message (emulator-extern.cpp:117, outside any `try`) throws on a
   -- special cell (cells/CellSlice.cpp:1099-1139): the emulator aborts
   if inMsg.special then return .unsupported "a special message cell: vm::load_cell_slice throws (C++ aborts)"
@@ -306,11 +308,12 @@ def emulate (configRoot shardAccount inMsg : Cell) (now lt : Nat) (randSeed : Bi
 as the emulator runs it: no message, no credit, the storage phase without adjusting a message's
 value, the compute and action phases, no bounce. -/
 def emulateTickTock (configRoot shardAccount : Cell) (isTock : Bool) (now lt : Nat) (randSeed : BitString)
-    (libs : Option Cell := none) : Outcome := Id.run do
+    (libs : Option Cell := none) (prevBlocks : Value := .null) : Outcome := Id.run do
   -- the inputs as bags of cells (emulator-extern.cpp:69, 383-387, 232-235; boc.cpp:975-977)
   if !inputsAtLevel0 configRoot libs none shardAccount then
     return .failed "bag of cells has a root with non-zero level"
   let some cfg := Config.decode configRoot | return .failed "config"
+  let cfg := { cfg with prevBlocks }
   let some (acc, _, _) := Reader.runExact (do return (← Reader.ref, ← Reader.bits 256, ← Reader.uint 64)) shardAccount
     | return .failed "shard account"
   let accS := Slice.ofCell acc

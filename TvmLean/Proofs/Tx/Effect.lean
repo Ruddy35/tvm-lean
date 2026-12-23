@@ -176,14 +176,14 @@ theorem EmulateFinal.effect {configRoot shardAccount inMsg : Cell} {now lt : Nat
 /-- **What an ordinary transaction does** (`emulate`): the new account is `Tx.computeState` of a state
 `tf` with `Effect t₀ tf`, `t₀` the state read from the shard account (`StartsFrom`). -/
 theorem emulate_effect (configRoot shardAccount inMsg : Cell) (now lt : Nat) (randSeed : BitString)
-    (libs : Option Cell) :
+    (libs : Option Cell) (prevBlocks : Value) :
     OKp (OKout fun _ acc => ∃ tf sl t' cfg wc addr t₀, tf.computeState sl = some (t', acc) ∧
         StartsFrom shardAccount cfg wc addr .ord t₀ ∧ Effect t₀ tf)
-      (emulate configRoot shardAccount inMsg now lt randSeed libs) := by
-  have h := emulate_final configRoot shardAccount inMsg now lt randSeed libs
+      (emulate configRoot shardAccount inMsg now lt randSeed libs prevBlocks) := by
+  have h := emulate_final configRoot shardAccount inMsg now lt randSeed libs prevBlocks
   unfold OKp at h ⊢
   revert h
-  cases emulate configRoot shardAccount inMsg now lt randSeed libs with
+  cases emulate configRoot shardAccount inMsg now lt randSeed libs prevBlocks with
   | ok tx acc =>
     intro h
     obtain ⟨tf, sl, t', hacc, hf⟩ := h
@@ -225,14 +225,14 @@ theorem TickTockFinal.effect {configRoot shardAccount : Cell} {isTock : Bool} {n
 
 /-- **What a tick-tock transaction does** (`emulateTickTock`). -/
 theorem emulateTickTock_effect (configRoot shardAccount : Cell) (isTock : Bool) (now lt : Nat)
-    (randSeed : BitString) (libs : Option Cell) :
+    (randSeed : BitString) (libs : Option Cell) (prevBlocks : Value) :
     OKp (OKout fun _ acc => ∃ tf sl t' cfg wc addr kind t₀, tf.computeState sl = some (t', acc) ∧
         StartsFrom shardAccount cfg wc addr kind t₀ ∧ Effect t₀ tf)
-      (emulateTickTock configRoot shardAccount isTock now lt randSeed libs) := by
-  have h := emulateTickTock_final configRoot shardAccount isTock now lt randSeed libs
+      (emulateTickTock configRoot shardAccount isTock now lt randSeed libs prevBlocks) := by
+  have h := emulateTickTock_final configRoot shardAccount isTock now lt randSeed libs prevBlocks
   unfold OKp at h ⊢
   revert h
-  cases emulateTickTock configRoot shardAccount isTock now lt randSeed libs with
+  cases emulateTickTock configRoot shardAccount isTock now lt randSeed libs prevBlocks with
   | ok tx acc =>
     intro h
     obtain ⟨tf, sl, t', hacc, hf⟩ := h

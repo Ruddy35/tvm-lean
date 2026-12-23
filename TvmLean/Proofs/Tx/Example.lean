@@ -61,7 +61,7 @@ theorem codeData_run : RunPreserves (fun code data => code.isSome ∧ data.isSom
 data, so has every active account of the shard account of the account an ordinary transaction the
 model returns writes, if it deploys only a `StateInit` with code and data. -/
 theorem codeData_step {configRoot sa inMsg : Cell} {now lt : Nat} {seed : BitString} {libs : Option Cell}
-    {tx acc : Cell} (h : emulate configRoot sa inMsg now lt seed libs = .ok tx acc)
+    {prevBlocks : Value} {tx acc : Cell} (h : emulate configRoot sa inMsg now lt seed libs prevBlocks = .ok tx acc)
     (hdep : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK HasCodeData tf)
     (hg : Good (fun code data => code.isSome ∧ data.isSome) sa)
     {hash : BitString} (hh : hash.size = 256) (lt' : Nat) :

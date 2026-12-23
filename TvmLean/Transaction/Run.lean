@@ -496,7 +496,7 @@ def Tx.c7 (t : Tx) (blockSeed : BitString) : Value :=
   let v4 : Array Value :=
     if t.gv ≥ 4 then
       #[match t.newCode with | some c => .cell c | none => .null, balanceTuple t.msgBalanceRemaining t.msgExtra,
-        n ((t.storagePhase.map (·.feesCollected)).getD 0), .null]
+        n ((t.storagePhase.map (·.feesCollected)).getD 0), t.cfg.prevBlocks]
     else #[]
   let v6 : Array Value :=
     if t.gv ≥ 6 then

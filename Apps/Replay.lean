@@ -4,17 +4,14 @@ import Tests.Tx.Oracle
 `tvm-lean-replay`: transactions of the TON mainnet through the model of whole transactions.
 
 `tvm-lean-replay --data DIR [--check] [--shard i/n] [--limit k] [--filter s] FILE...` reads the cases that
-`tools/replay/cpp.py` writes (one JSON object per line: the inputs of `emulate` or `emulateTickTock`; `config` and `libs`
-are hashes of cells in `DIR/cells/<hash>.boc`), runs the model and prints one JSON object per case:
+`tools/replay/cpp.py` writes (one JSON object per line: the inputs of `emulate` or `emulateTickTock`; `config`, `libs` and
+`prev_blocks` are hashes of cells in `DIR/cells/<hash>.boc`), runs the model and prints one JSON object per case:
 `id`, `model` (`ok`, `not accepted`, `failed`, `unsupported`), `why`, the hashes `tx` and `new` of the transaction and the new
 account, `boc` (the transaction, where it is not the one of the chain), `ms` (the run) and `ms_hash` (the hashes of the two
 results). `tools/replay/report.py` compares them with the chain and with C++. With `--check` it prints only the cases whose
 hashes are not those of the case (`tx_hash`, `new_hash`: the chain's) and a summary, and fails if there are any:
 
     tvm-lean-replay --check --data fixtures/replay fixtures/replay/cases.jsonl
-
-c7[13], the previous blocks (`prev_blocks`), is an input of the case the model does not have yet: `emulate` runs with null
-there.
 -/
 
 open TvmLean TvmLean.Tx Tests.Tx
@@ -59,11 +56,35 @@ def readCell (what : String) (b : ByteArray) : IO Cell :=
   | .ok c => pure c
   | .error e => throw (IO.userError s!"{what}: {repr e}")
 
+/-- `StackEntry::deserialize` (crypto/vm/stack.cpp:835-918) of the entries the previous blocks have: integers, null and
+tuples. `fuel` bounds the depth. -/
+def stackEntry : Nat → Cell → Option Value
+  | 0, _ => none
+  | fuel + 1, c => do
+      let s := Slice.ofCell c
+      let nat (off n : Nat) : Nat := bitsToNat (c.bits.extract off (off + n))
+      if !s.haveBits 8 then none
+      match nat 0 8 with
+      | 0 => some .null
+      | 1 => if c.bits.size != 72 then none else some (.int (.num (bitsToIntSignedTwos (c.bits.extract 8 72))))
+      | 2 => if c.bits.size != 272 then none else some (.int (.num (bitsToIntSignedTwos (c.bits.extract 15 272))))
+      | 7 => if c.bits.size != 24 then none else (elements fuel (nat 8 16) c.refs).map .tuple
+      | _ => none
+where
+  /-- `VmTuple n`: the last element is the last reference, the others are under the first. -/
+  elements : Nat → Nat → Array Cell → Option (Array Value)
+    | 0, _, _ => none
+    | _, 0, _ => some #[]
+    | fuel + 1, 1, refs => do return #[← stackEntry fuel (← refs[0]?)]
+    | fuel + 1, 2, refs => do return #[← stackEntry fuel (← refs[0]?), ← stackEntry fuel (← refs[1]?)]
+    | fuel + 1, n + 1, refs => do return (← elements fuel n (← refs[0]?).refs).push (← stackEntry fuel (← refs[1]?))
+
 /-- A case and the hash of the chain's transaction. -/
 structure Case where
   id : String
   config : String
   libs : Option String
+  prevBlocks : Option String
   account : Cell
   msg : Cell
   kind : String
@@ -78,14 +99,15 @@ def Case.ofJson (j : Lean.Json) : IO Case := do
   let kind ← get (α := String) "kind"
   return {
     id := ← get "id", config := ← get "config", libs := (j.getObjValAs? String "libs").toOption
+    prevBlocks := (j.getObjValAs? String "prev_blocks").toOption
     account := ← readCell "account" (base64Bytes (← get "account"))
     msg := ← if kind == "ord" then do readCell "message" (base64Bytes (← get "msg")) else pure Cell.empty
     kind, now := ← get "utime", lt := ← get "lt", seed := hexBits (← get "seed"), txHash := ← get "tx_hash"
     newHash := ← get "new_hash" }
 
-def Case.run (c : Case) (config : Cell) (libs : Option Cell) : Outcome :=
-  if c.kind == "ord" then emulate config c.account c.msg c.now c.lt c.seed libs
-  else emulateTickTock config c.account (c.kind == "tock") c.now c.lt c.seed libs
+def Case.run (c : Case) (config : Cell) (libs : Option Cell) (prevBlocks : Value) : Outcome :=
+  if c.kind == "ord" then emulate config c.account c.msg c.now c.lt c.seed libs prevBlocks
+  else emulateTickTock config c.account (c.kind == "tock") c.now c.lt c.seed libs prevBlocks
 
 def millis (a b : Nat) : Lean.Json := Lean.toJson ((b - a) / 1000000)
 
@@ -124,7 +146,7 @@ def main (args : List String) : IO UInt32 := do
       if !filter.isEmpty && (c.id.splitOn filter).length < 2 then continue
       count := count + 1
       let mut loaded : Std.HashMap String Cell := {}
-      for name in c.config :: c.libs.toList do
+      for name in c.config :: (c.libs.toList ++ c.prevBlocks.toList) do
         match cells[name]? with
         | some x => loaded := loaded.insert name x
         | none =>
@@ -134,8 +156,13 @@ def main (args : List String) : IO UInt32 := do
             loaded := loaded.insert name x
       let config := loaded[c.config]!
       let libs := c.libs.bind (loaded[·]?)
+      let prevBlocks ← match c.prevBlocks.bind (loaded[·]?) with
+        | none => pure Value.null
+        | some x => match stackEntry 64 x with
+          | some v => pure v
+          | none => throw (IO.userError s!"{c.id}: the previous blocks")
       let t1 ← IO.monoNanosNow
-      let out ← IO.lazyPure fun _ => c.run config libs
+      let out ← IO.lazyPure fun _ => c.run config libs prevBlocks
       let t2 ← IO.monoNanosNow
       let base := [("id", Lean.toJson c.id), ("ms", millis t1 t2), ("ms_read", millis t0 t1)]
       let res ← match out with

@@ -104,6 +104,10 @@ structure Config where
   specialSmc : Option Cell
   /-- parameter 12 (`WorkchainDescr` dictionary), for the destinations of outbound messages -/
   workchains : Option Cell
+  /-- not of the dictionary: the previous blocks (`ConfigInfo::get_prev_blocks_info`, mc-config.cpp:2434-2486), which
+  `fetch_config_params` takes beside it and keeps in the configuration of the compute phase (transaction.cpp:4307-4309);
+  null where the emulator is not given any -/
+  prevBlocks : Value := .null
 
 namespace Config
 
