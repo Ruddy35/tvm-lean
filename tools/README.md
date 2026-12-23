@@ -387,6 +387,30 @@ global version from 0 to 16, is checked against the hashes of the chain by
 .lake/build/bin/tvm-lean-replay --check --data fixtures/replay fixtures/replay/cases.jsonl
 ```
 
+## The contract codes the mainnet runs, and the tools on them
+
+`tools/corpus/corpus.jsonl`: the 200 codes (mainnet, both workchains) that ran the TVM most often from 2025-01-01 to 2026-12-22, 96 % of the
+1 839 562 446 such transactions; for each its BOC, the number of runs (by external, internal messages, tick-tock), gas and accounts,
+the interfaces and names tonapi.io knows, up to three real accounts with their data cells, and the libraries it needs (`libs.jsonl`). Made by
+
+```bash
+P=venv/bin/python     # as for tools/replay, with pyarrow
+$P tools/corpus/usage.py --out USE                                      # every transaction by code hash: 721 days, 25 minutes, goes on where it stopped
+$P tools/corpus/usage.py --out USE --codes codes.json --top 200
+$P tools/corpus/corpus.py --servers global.config.json --archive 14,15 --codes codes.json --out DIR --names
+```
+
+The counts come from a public index (AWS public blockchain data), codes and data from public liteservers; a code is checked by its hash, the data
+is what the server answers. The tools on every code, as a queue over several servers (`scripts/server/dispatch.py`), and what stops them, by the
+share of the real transactions behind it:
+
+```bash
+tools/corpus/run.py tasks --tag base1 --tree '~/ws/wt/T' --timeout 600 > q.jsonl     # T: a built tree on every server; tools/corpus and the corpus in ~/ws/corpus there
+scripts/server/dispatch.py --servers servers.txt --tasks q.jsonl --out logs/base1
+tools/corpus/run.py report logs/base1 --md docs/audit/corpus.md
+tools/corpus/run.py tasks --tag base2 --after logs/base1 --only 'JMPX|time' > q2.jsonl    # again only what this cause stopped
+```
+
 ## Path-complete check of C++ handlers (KLEE)
 
 KLEE runs the C++ handler of one instruction form of the reference (ton @ 3d478cb) on a symbolic
