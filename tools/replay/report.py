@@ -40,6 +40,7 @@ def main():
     ap.add_argument("--cases", required=True)
     ap.add_argument("--model", nargs="*", default=[])
     ap.add_argument("--show", type=int, default=1)
+    ap.add_argument("--features", action="store_true", help="count what the cases exercise (features.py), with an example")
     a = ap.parse_args()
     model = {}
     for p in a.model:
@@ -51,7 +52,7 @@ def main():
                 except ValueError:
                     pass
     rows, kinds, classes, slow = [], collections.Counter(), collections.defaultdict(list), []
-    codes = collections.Counter()
+    codes, feat = collections.Counter(), {}
     for path in sorted(glob.glob(a.cases + "/*.jsonl"), key=lambda p: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", p)]):
         era = os.path.basename(path)[:-6]
         n = collections.Counter()
@@ -65,6 +66,9 @@ def main():
                 op = c["op"].split(" ")[-1]
                 kinds[OPS.get(op) or ("other operation" if re.fullmatch("[0-9a-f]{8}", op) else c["op"])] += 1
                 codes[c["code"]] += 1
+                for w in c.get("feat", ()):
+                    x = feat.setdefault(w, [0, c["id"]])
+                    x[0] += 1
                 n["cpp"] += c["cpp"] == "same"
                 if c["cpp"] != "same":
                     what = fields(c["diff"]) if c["cpp"] == "differs" else c["cpp_error"] if c["cpp"] == "error" else c["cpp"]
@@ -107,6 +111,9 @@ def main():
         "total", "", n["cases"], n["cases"] - n["mc"], n["mc"], n["cpp"], n["run"], n["model"], n["both"], n["ms"] / max(1, n["run"])))
     print("\noperations:", ", ".join("%s %d" % x for x in kinds.most_common(40)))
     print("different codes:", len(codes))
+    if a.features:
+        for w, (k, i) in sorted(feat.items()):
+            print("%7d  %-60s %s" % (k, w, i))
     if slow:
         slow.sort(reverse=True)
         ms = sorted(x[0] for x in slow)

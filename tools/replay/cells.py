@@ -7,27 +7,51 @@ ORDINARY, PRUNED, LIBRARY, MERKLE_PROOF, MERKLE_UPDATE = 0, 1, 2, 3, 4
 
 
 class Cell:
-    __slots__ = ("special", "data", "nbits", "refs", "kind", "mask", "hashes", "depths")
+    __slots__ = ("special", "data", "nbits", "refs", "kind", "_mask", "hashes", "depths")
 
     def __init__(self, data, nbits, refs, special=False):
-        """`data`: the bytes of the bits, the last byte padded with zeros."""
+        """`data`: the bytes of the bits, the last byte padded with zeros. The hashes are computed when asked for:
+        most cells of a block are only passed by."""
         self.data, self.nbits, self.refs, self.special = data, nbits, refs, special
         self.kind = data[0] if special else ORDINARY
+        self.hashes = None
+
+    def _need(self):
+        """The hashes of all cells below, then of this one (without recursion: a tree may be 1024 deep)."""
+        stack = [self]
+        while stack:
+            c = stack[-1]
+            if c.hashes is None:
+                todo = [r for r in c.refs if r.hashes is None]
+                if todo:
+                    stack += todo
+                    continue
+                c._level()
+                c._hash()
+            stack.pop()
+
+    @property
+    def mask(self):
+        if self.hashes is None:
+            self._need()
+        return self._mask
+
+    def _level(self):
+        refs, data = self.refs, self.data
         if self.kind == PRUNED:
-            self.mask = data[1]
+            self._mask = data[1]
         elif self.kind in (MERKLE_PROOF, MERKLE_UPDATE):
             m = 0
             for r in refs:
-                m |= r.mask
-            self.mask = m >> 1
+                m |= r._mask
+            self._mask = m >> 1
         elif self.kind == LIBRARY:
-            self.mask = 0
+            self._mask = 0
         else:
             m = 0
             for r in refs:
-                m |= r.mask
-            self.mask = m
-        self._hash()
+                m |= r._mask
+            self._mask = m
 
     def _aug(self):
         if self.nbits % 8 == 0:
@@ -39,20 +63,21 @@ class Cell:
     def _hash(self):
         merkle = 1 if self.kind in (MERKLE_PROOF, MERKLE_UPDATE) else 0
         d2 = self.nbits // 8 + (self.nbits + 7) // 8
-        self.hashes, self.depths = [], []
-        levels = [i for i in range(self.mask.bit_length() + 1) if i == 0 or self.mask >> (i - 1) & 1]
+        hashes, depths = [], []
+        levels = [i for i in range(self._mask.bit_length() + 1) if i == 0 or self._mask >> (i - 1) & 1]
         if self.kind == PRUNED:
             n = len(levels) - 1
             for i in range(n):
-                self.hashes.append(self.data[2 + 32 * i:34 + 32 * i])
-                self.depths.append(int.from_bytes(self.data[2 + 32 * n + 2 * i:4 + 32 * n + 2 * i], "big"))
-            h = hashlib.sha256(bytes([len(self.refs) + 8 + 32 * self.mask, d2]) + self._aug())
-            self.hashes.append(h.digest())
-            self.depths.append(0)
+                hashes.append(self.data[2 + 32 * i:34 + 32 * i])
+                depths.append(int.from_bytes(self.data[2 + 32 * n + 2 * i:4 + 32 * n + 2 * i], "big"))
+            h = hashlib.sha256(bytes([len(self.refs) + 8 + 32 * self._mask, d2]) + self._aug())
+            hashes.append(h.digest())
+            depths.append(0)
+            self.hashes, self.depths = hashes, depths
             return
         prev = self._aug()
         for i in levels:
-            m = self.mask & ((1 << i) - 1)
+            m = self._mask & ((1 << i) - 1)
             buf = bytearray([len(self.refs) + 8 * self.special + 32 * m, d2])
             buf += prev
             depth = 0
@@ -63,17 +88,22 @@ class Cell:
             for r in self.refs:
                 buf += r.hash(i + merkle)
             prev = hashlib.sha256(buf).digest()
-            self.hashes.append(prev)
-            self.depths.append(depth)
+            hashes.append(prev)
+            depths.append(depth)
+        self.hashes, self.depths = hashes, depths
 
     def _index(self, level):
-        return bin(self.mask & ((1 << level) - 1)).count("1")
+        if self.hashes is None:
+            self._need()
+        return bin(self._mask & ((1 << level) - 1)).count("1")
 
     def hash(self, level=3):
-        return self.hashes[self._index(level)]
+        i = self._index(level)
+        return self.hashes[i]
 
     def depth(self, level=3):
-        return self.depths[self._index(level)]
+        i = self._index(level)
+        return self.depths[i]
 
     def slice(self):
         return Slice(self)

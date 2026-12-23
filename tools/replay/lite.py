@@ -145,7 +145,11 @@ class Lite:
                     ans = Reader(r.bytes())
                     if ans.b[:4] == LS_ERROR:
                         ans.raw(4)
-                        raise LsError(ans.int(), ans.bytes().decode("utf8", "replace"))
+                        err = LsError(ans.int(), ans.bytes().decode("utf8", "replace"))
+                        if err.code == 502 and attempt < 2:  # the server is busy
+                            time.sleep(5 * (attempt + 1))
+                            continue
+                        raise err
                     ans.raw(4)
                     return ans
                 except (OSError, ConnectionError, ValueError) as e:
@@ -189,9 +193,9 @@ class Lite:
         r.int()
         return r.block(), r.bytes(), r.bytes()
 
-    def libraries(self, b, hashes):
+    def libraries(self, b, hashes, proofs=None):
         """{hash: bag of cells} of the public libraries among `hashes` in the state after the masterchain block `b`
-        (at most 16 in one query)."""
+        (at most 16 in one query). The proofs of the state, one for each query, are added to the list `proofs`."""
         out = {}
         for i in range(0, len(hashes), 16):
             part = hashes[i:i + 16]
@@ -203,6 +207,9 @@ class Lite:
             for _ in range(r.int()):
                 h = r.raw(32)
                 out[h] = r.bytes()
+            r.bytes()
+            if proofs is not None:
+                proofs.append(r.bytes())
         return out
 
     def transactions(self, wc, addr, lt, hash_, count):
