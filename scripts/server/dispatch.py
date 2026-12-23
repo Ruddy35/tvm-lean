@@ -10,7 +10,7 @@ tasks.jsonl: a JSON object per line: `id` (unique, a file name), `cmd` (shell, r
 the server), `est` (seconds, the longest first; optional), `slots` (default 1).
 
 A task runs detached on its server (`~/ws/q/<id>/`: log, pid, rc), so that a lost connection does not
-stop it. A server that does not answer for `--lost` seconds is lost: its tasks go back to the queue, and
+stop it, and at a low priority (nice 10), so that work done on the server by hand goes first. A server that does not answer for `--lost` seconds is lost: its tasks go back to the queue, and
 if it comes back what it still runs of them is killed. A task whose process is gone without an exit
 status (a reboot), or was killed (137, 143: out of memory, preemption), is run again, at most
 `MAX_TRIES` times. Any other exit status is a result, never run again. The log and the status of a
@@ -49,7 +49,7 @@ def start(addr: str, t: dict):
     d = f"{Q}/{t['id']}"
     # its own session, so that the whole task can be killed; `rc` appears only when it is complete
     body = f"cd $HOME/ws/tvm-lean && ({t['cmd']}\n) > {d}/log 2>&1; echo $? > {d}/rc.tmp; mv {d}/rc.tmp {d}/rc"
-    return run(addr, f"rm -rf {d}; mkdir -p {d}\nsetsid nohup bash -c {shlex.quote(body)} > /dev/null 2>&1 < /dev/null &\n"
+    return run(addr, f"rm -rf {d}; mkdir -p {d}\nsetsid nohup nice -n 10 bash -c {shlex.quote(body)} > /dev/null 2>&1 < /dev/null &\n"
                      f"echo $! > {d}/pid")
 
 
