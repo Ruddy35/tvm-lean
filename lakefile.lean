@@ -118,7 +118,7 @@ lean_lib TvmLeanProofs where
     `TvmLean.Proofs.Check.FastStep, `TvmLean.Proofs.Check.CodeBits,
     `TvmLean.Proofs.Check.AppendMatch, `TvmLean.Proofs.Check.Layout,
     `TvmLean.Proofs.Layout.Field, `TvmLean.Proofs.Layout.MsgAddr, `TvmLean.Proofs.Layout.Header, `TvmLean.Proofs.Layout.Pilot,
-    `TvmLean.Proofs.Layout.DictVals, `TvmLean.Proofs.Exec.DictGetValue, `TvmLean.Proofs.Check.DictVals,
+    `TvmLean.Proofs.Layout.DictVals, `TvmLean.Proofs.Exec.DictGetValue, `TvmLean.Proofs.Exec.FineDict, `TvmLean.Proofs.Exec.FineMinMax, `TvmLean.Proofs.Exec.DictCodes, `TvmLean.Proofs.Check.DictVals,
     `TvmLean.Proofs.Check.AutoLoop, `TvmLean.Proofs.Check.SliceView, `TvmLean.Proofs.Check.CodeValue,
     `TvmLean.Proofs.Check.MapsTo, `TvmLean.Proofs.Check.KnownErrors, `TvmLean.Proofs.Check.Map,
     `TvmLean.Proofs.Check.MapTx, `TvmLean.Proofs.Check.MapReport, `TvmLean.Proofs.Check.MapCheck,
