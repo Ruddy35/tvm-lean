@@ -98,9 +98,11 @@ at the start of the rest succeeds, and the rest is the field read, a new variabl
 new rest (theorems about every bit string), or fails, as the instruction does on a cell too short. The
 report of a path so shows the data it read as `c.bits = owner.bits ++ (natToBits x 64 ++ rest)`, and a
 field stored back is the same term. A definition of the data as a term (`Data.encode` among the hints, the
-older examples) still works; `examples/layout/` has the invariants of the wallets, the jettons and the NFT
-item in this vocabulary, and the test contracts `vault` (with `vaultbug`, where anyone may set the owner:
-`NOT PROVED`) and `registry` (a field of each kind).
+older examples) still works; `examples/layout/` has the invariants of wallet v3 and the simple wallet in this
+vocabulary, and the test contracts `vault` (with `vaultbug`, where anyone may set the owner: `NOT PROVED`,
+that one path) and `registry` (a field of each kind; its internal messages proved so far). Those of the
+jettons and the NFT item are written there too, their proofs not finished yet: the examples with lemmas
+stay until they are.
 
 A contract whose code may change (`SETCODE`) adds the line `-- contract-check: code K`: `K` is the
 condition on a code a committed run installs, a predicate on the body of the message (`none` for
