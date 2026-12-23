@@ -141,6 +141,7 @@ import TvmLean.Proofs.Check.AutoLoop
 import TvmLean.Proofs.Check.SliceView
 import TvmLean.Proofs.Exec.DictGetValue
 import TvmLean.Proofs.Layout.Field
+import TvmLean.Proofs.Layout.Header
 import TvmLean.Proofs.Layout.MsgAddr
 import TvmLean.Proofs.Layout.Pilot
 import TvmLean.Proofs.Exec.IteInst
