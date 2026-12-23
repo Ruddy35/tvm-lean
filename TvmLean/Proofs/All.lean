@@ -133,6 +133,11 @@ import TvmLean.Proofs.Exec.FramedBls
 import TvmLean.Proofs.Check.StackNorm
 import TvmLean.Proofs.Check.MsgAddr
 import TvmLean.Proofs.Check.BuilderNorm
+import TvmLean.Proofs.Check.AppendMatch
+import TvmLean.Proofs.Check.Layout
+import TvmLean.Proofs.Layout.Field
+import TvmLean.Proofs.Layout.MsgAddr
+import TvmLean.Proofs.Layout.Pilot
 import TvmLean.Proofs.Exec.IteInst
 import TvmLean.Proofs.Exec.Havoc
 import TvmLean.Proofs.Exec.Dict.Near

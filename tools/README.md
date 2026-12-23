@@ -79,6 +79,31 @@ The runs of a message are stated for an ordinary message cell (`msg.special = fa
 `CTOS` of the message needs): `Ran` records it of every compute phase of a transaction of the
 model, as in C++ (TvmLean/Proofs/Tx/InMsg.lean); `reachable` is the same theorem.
 
+The invariant speaks of the data by its layout (TvmLean/Proofs/Layout/Field.lean): `Layout.Starts data
+[f₁, f₂, ...]`, the data is an ordinary cell that starts with these fields, whatever follows, or
+`Layout.Is data [...]`, these fields and nothing more; a field is what an instruction reads, with its
+value: `.uint 64 x`, `.int 32 x`, `.stdAddr a`, `.optStdAddr a`, `.msgAddr b`, `.coins x`, `.raw b`,
+`.ref c`, `.dict r`. "The owner never changes", for a contract that keeps the owner first, is the whole
+file:
+
+```lean
+-- contract-check: invariant Inv owner
+-- contract-check: params (owner : Layout.Addr)
+def Inv (owner : Layout.Addr) (data : Option Cell) : Prop := Layout.Starts data [.stdAddr owner]
+```
+
+What follows the fields named is not needed: the run finds it from the code's own reads
+(TvmLean/Proofs/Check/Layout.lean). The bits of the data are the fields known and an unknown rest; a read
+at the start of the rest succeeds, and the rest is the field read, a new variable within its width, and a
+new rest (theorems about every bit string), or fails, as the instruction does on a cell too short. The
+report of a path so shows the data it read as `c.bits = owner.bits ++ (natToBits x 64 ++ rest)`, and a
+field stored back is the same term. A definition of the data as a term (`Data.encode` among the hints, the
+older examples) still works; `examples/layout/` has the invariants of wallet v3 and the simple wallet in this
+vocabulary, and the test contracts `vault` (with `vaultbug`, where anyone may set the owner: `NOT PROVED`,
+that one path) and `registry` (a field of each kind; its internal messages proved so far). Those of the
+jettons and the NFT item are written there too, their proofs not finished yet: the examples with lemmas
+stay until they are.
+
 A contract whose code may change (`SETCODE`) adds the line `-- contract-check: code K`: `K` is the
 condition on a code a committed run installs, a predicate on the body of the message (`none` for
 tick-tock) and the code (e.g. "the body is signed with the owner's key"). The runs are then stated
