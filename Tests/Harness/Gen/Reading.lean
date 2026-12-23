@@ -16,6 +16,8 @@ Oracle cases for the differences found by reading the model next to C++ (`docs/a
   closure, or an exception the jump raises, is charged first. The limits sweep over the point where the
   instruction itself runs out. `THROW*` charge the exception with `consume_gas_chk` in every version
   (vm.cpp:389, 399).
+* `flat-gas-prices`: `gas_prices#dd` inside `gas_flat_pfx#d1` does not parse (`do_get_gas_limits_prices`,
+  mc-config.cpp:795-806): cell_und.
 -/
 
 namespace Tests.Gen.Reading
@@ -68,6 +70,28 @@ private def sweep (suite name : String) (prog : Array Instr) (lo cnt : Nat) : Ar
 
 private def deep (n : Nat) : Array Instr := Array.replicate n (pi 7)
 
+private def gasPricesCell (flat ext : Bool) (tail : Nat) : Cell :=
+  let pfx : BitString := if flat then natToBits 0xd1 8 ++ natToBits 100 64 ++ natToBits 40000 64 else #[]
+  let fields : List Nat := if ext then [26214400, 1000000, 2000000, 10000, 10000000, 100000000, 1000000000]
+    else [26214400, 1000000, 10000, 10000000, 100000000, 1000000000]
+  Cell.mkOrdinary (pfx ++ natToBits (if ext then 0xde else 0xdd) 8 ++
+    fields.foldl (fun b x => b ++ natToBits x 64) #[] ++ Array.replicate tail true) #[]
+
+private def gasPriceCases (suite : String) (op : Instr) : Array OracleCase := Id.run do
+  let mut out : Array OracleCase := #[]
+  for flat in [false, true] do
+    for ext in [false, true] do
+      for tail in [0, 3] do
+        for mc in [false, true] do
+          let entry : Value := .slice (Slice.ofCell (gasPricesCell flat ext tail))
+          let unpacked : Array Value := (Array.replicate 7 Value.null).set! (if mc then 2 else 3) entry
+          let params : Array Value := (Array.replicate 18 Value.null).set! 14 (.tuple unpacked)
+          out := out.push
+            { name := s!"oracle/reading/flat-gas-prices/flat-{flat}/ext-{ext}/tail{tail}/mc-{mc}",
+              instr := { name := suite }, program := #[op], initC7 := #[.tuple params],
+              initStack := #[iv 300, iv (if mc then -1 else 0)] }
+  return out
+
 /-- The cases of the suite named `suite`. -/
 def casesFor (suite : String) : Array OracleCase :=
   match suite with
@@ -92,6 +116,8 @@ def casesFor (suite : String) : Array OracleCase :=
       sweep suite "handler-nargs" (closure (k #[pi 0]) 3 ++ #[.popCtr 2, .throw 77]) 60 170
   | "THROWARG" =>
       sweep suite "handler-nargs" (closure (k #[pi 0]) 3 ++ #[.popCtr 2, pi 5, .throwArg 77]) 80 170
+  | "GETGASFEE" => gasPriceCases suite (.tonEnvOp .getGasFee)
+  | "GETGASFEESIMPLE" => gasPriceCases suite (.tonEnvOp .getGasFeeSimple)
   | _ => #[]
 
 end Tests.Gen.Reading

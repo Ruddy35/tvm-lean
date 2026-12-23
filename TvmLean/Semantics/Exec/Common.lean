@@ -162,8 +162,13 @@ def VM.getGasPrices (isMasterchain : Bool) : VM (Nat × Nat × Nat) := do
   let unpacked ← VM.getUnpackedConfigTuple
   let idx : Nat := if isMasterchain then 2 else 3
 
-  let parseTail (tag : Nat) (s : Slice) : Except Excno Nat := do
+  let parseTail (tag : Nat) (flat : Bool) (s : Slice) : Except Excno Nat := do
     if tag == 0xdd then
+      -- `do_get_gas_limits_prices` (mc-config.cpp:795-806) tries `gas_prices_ext#de` on what follows
+      -- `gas_flat_pfx#d1`, but `gas_prices#dd` on the whole slice (`cs = cs0`): after the prefix it is
+      -- not read
+      if flat then
+        throw .cellUnd
       let (gasPrice, s2) ← s.takeBitsAsNatCellUnd 64
       let (_, s3) ← s2.takeBitsAsNatCellUnd 64 -- gas_limit
       let (_, s4) ← s3.takeBitsAsNatCellUnd 64 -- gas_credit
@@ -189,10 +194,10 @@ def VM.getGasPrices (isMasterchain : Bool) : VM (Nat × Nat × Nat) := do
       let (flatLimit, s2) ← s1.takeBitsAsNatCellUnd 64
       let (flatPrice, s3) ← s2.takeBitsAsNatCellUnd 64
       let (tag1, s4) ← s3.takeBitsAsNatCellUnd 8
-      let gasPrice ← parseTail tag1 s4
+      let gasPrice ← parseTail tag1 true s4
       return (gasPrice, flatLimit, flatPrice)
     else
-      let gasPrice ← parseTail tag0 s1
+      let gasPrice ← parseTail tag0 false s1
       return (gasPrice, 0, 0)
 
   match unpacked[idx]? with

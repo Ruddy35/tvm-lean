@@ -47,8 +47,10 @@ theorem getMsgPrices_eq (isMasterchain : Bool) : VM.getMsgPrices isMasterchain =
 /-- The parse of the gas prices of `VM.getGasPrices` (C++ `Config::do_get_gas_limits_prices`),
 irreducible: the same code. -/
 @[irreducible] def parseGas (cs : Slice) : Except Excno (Nat × Nat × Nat) :=
-  let parseTail (tag : Nat) (s : Slice) : Except Excno Nat := do
+  let parseTail (tag : Nat) (flat : Bool) (s : Slice) : Except Excno Nat := do
     if tag == 0xdd then
+      if flat then
+        throw .cellUnd
       let (gasPrice, s2) ← s.takeBitsAsNatCellUnd 64
       let (_, s3) ← s2.takeBitsAsNatCellUnd 64 -- gas_limit
       let (_, s4) ← s3.takeBitsAsNatCellUnd 64 -- gas_credit
@@ -73,10 +75,10 @@ irreducible: the same code. -/
       let (flatLimit, s2) ← s1.takeBitsAsNatCellUnd 64
       let (flatPrice, s3) ← s2.takeBitsAsNatCellUnd 64
       let (tag1, s4) ← s3.takeBitsAsNatCellUnd 8
-      let gasPrice ← parseTail tag1 s4
+      let gasPrice ← parseTail tag1 true s4
       return (gasPrice, flatLimit, flatPrice)
     else
-      let gasPrice ← parseTail tag0 s1
+      let gasPrice ← parseTail tag0 false s1
       return (gasPrice, 0, 0)
   parseGasLimitsPrices cs
 
