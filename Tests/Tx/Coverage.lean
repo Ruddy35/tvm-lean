@@ -957,6 +957,161 @@ def setGasLimitCases (x : Ctx) : Array TxCase := Id.run do
       out := out.push (x.case s!"setgaslimit/{name}/ext" (active code) (extMsg 0 a1 none #[]))
   return out
 
+/-- `n` extra currencies with keys spread over 32 bits, `units` of each: `2n - 1` dictionary nodes, all
+different. -/
+def manyExtra (n : Nat) (units : Nat := 1000000) : Option Cell :=
+  extraOf ((List.range n).map fun i => ((i * 0x9e3779b1) % 2 ^ 32, amt units))
+
+/-- The dictionary with `n`-bit keys of the `2 ^ k` keys below `2 ^ k` (`0 < k < n`), all with the value
+`bits`, `refs`: `k + 1` distinct cells, but `2 ^ (k + 1) - 1` nodes for a validation, which visits a
+shared subtree every time. -/
+def sharedDict (n k : Nat) (bits : BitString) (refs : Array Cell := #[]) : Cell :=
+  let leaf := Cell.mkOrdinary (dictLabelEncode #[] 0 0 ++ bits) refs
+  let sub := (List.range (k - 1)).foldl (fun c j => dictFork #[] (j + 1) c c) leaf
+  dictFork (natToBits 0 (n - k)) n sub sub
+
+/-- A dictionary of `n` libraries (`SimpleLib`, public), as `simpleLibs`. -/
+def manyLibs (n : Nat) : Option Cell := simpleLibs true ((List.range n).map fun i => (({} : W).uint (i + 5) 32).cell)
+
+/-- Parameter 43 v2 with at most 1000 extra currencies in a message. -/
+def limitsManyExtra (cfg : Cell) : Cell :=
+  withParam cfg 43 (Configs.limitsV2 (Configs.defaultsV1 (({} : W).uint 2 8)) (2 ^ 16) (2 ^ 11) 256 256 1000 8 26).cell
+
+/-- `relaxedX` with extra currencies in the value. -/
+def relaxedXE (dest : BitString) (value : Nat) (extra : Option Cell) (init : Option Cell := none)
+    (initInline : Bool := false) (bodyRef : Option Cell := none) (bodyRefs : Array Cell := #[]) : Cell :=
+  let w : W := (((({} : W).bool false).bool true).bool false).bool false
+  let w := (((w.uint 0 2).bitStr dest).grams value).maybeRef extra
+  let w := W.initBody ((((w.grams 0).grams 0).uint 0 64).uint 0 32) init initInline #[] bodyRef
+  { w with refs := w.refs ++ bodyRefs }.cell
+
+/-- The budget of the TL-B validations of a transaction: `validate_ref` and `validate_csr` without
+one stop at 1024 cells (`default_validate_max_cells`, tlblib.hpp:35, `validate_ref_internal`,
+tlblib.cpp:128-148), those of the transaction (transaction.cpp:3834, 3843) at 4096. A dictionary of `n`
+entries has `2n - 1` nodes. For each validation the largest value accepted and the smallest refused:
+* the shard account (474): the account and its currencies, 512 (1 + 1023); the new account (3733) the
+  same, its currencies those of the account and of the message;
+* the `StateInit` of the inbound message (1001, 1009): the cell and its libraries, 512;
+* an action (2169), the code 34 or the action skipped: the node, the message, its currencies, a
+  `^StateInit` and a `^` body: 511 currencies with at most one of the two, 510 with both; a reserve: the
+  node and its currencies, 512. The libraries of the message's `StateInit` (2704, 512) have their own
+  budget;
+* the message built (3107, 3112), the code 34 whatever the mode: before version 10 it takes the
+  currencies of the balance (mode 128) or of the inbound message (mode 64), 512 with neither a
+  `^StateInit` nor a `^` body, 511 with them, also where only the rewrite puts the `StateInit` into a
+  reference; the grams and the value of the inbound message were taken before the check;
+* the transaction (3834, 3843): a bounce has the currencies of the inbound message three times (the
+  message, the credit, the bounced message), 682 (7 + 3 * 1363 = 4096), one less if the VM ran or the
+  message has a `^` body; four messages of 511, 510, 510 and 510 currencies (4096 cells), and a `^` body
+  or a `^StateInit` more; the same in a tick transaction.
+A dictionary whose subtrees are shared costs all its nodes, though it has few cells. A fork with a bit
+after its two references is no `Hashmap` for any of them. The groups that do not depend on the
+version (`all`) run at versions 9 and 16. -/
+def budgetCases (x : Ctx) (all : Bool) : Array TxCase := Id.run do
+  let mut out : Array TxCase := #[]
+  let ton := 1000000000
+  let dest := stdA 0 other
+  let plain := intMsg 0 a1 ton false none #[]
+  let extras := [510, 511, 512, 513].map fun n => (n, manyExtra n)
+  let extra (n : Nat) : Option Cell := (extras.lookup n).getD none
+  let rich := manyExtra 512 100000000
+  let acc (code : Cell) (e : Option Cell) : Cell := mkAccount 0 a1 (.active code data0) (100 * ton) 1700000000 0 1000 e
+  let one := extraOf [(3000000001, amt 5)]
+  let si := stateInitX (some accept) (some data0)
+  let body := Cell.mkOrdinary (natToBits 0xabcd 16)
+  -- the modes: an invalid action skipped (from version 8), one that bounces; a message whose
+  -- `StateInit` has too many libraries skipped from version 13; the message built with the
+  -- currencies of the balance, invalid in every mode
+  let m512 := relaxedXE dest ton (extra 512)
+  out := out.push (x.case "budget/action/512/skip" (acc (asm (sendRaw m512 2)) rich) plain)
+  out := out.push (x.case "budget/action/512/bounce" (acc (asm (sendRaw m512 16)) rich) (intMsg 0 a1 ton true none #[]))
+  for mode in [0, 2] do
+    out := out.push (x.case s!"budget/action-libs/513/ref/{mode}" (active (asm (sendRaw (relaxedX dest ton
+      (init := some (stateInitX (some accept) (some data0) (library := manyLibs 513)))) mode)) (100 * ton)) plain)
+  let all512 := relaxedXE dest 0 none (bodyRef := some body)
+  for mode in [128, 130] do
+    out := out.push (x.case s!"budget/message/512-body/{mode}" (acc (asm (sendRaw all512 mode)) (extra 512)) plain)
+  out := out.push (x.case "budget/message/512-body/144" (acc (asm (sendRaw all512 144)) (extra 512))
+    (intMsg 0 a1 ton true none #[]))
+  if !all then return out
+  let shared (k : Nat) : Option Cell := some (sharedDict 32 k (amt 1000000))
+  let forkBits : Option Cell := (extraOf [(7, amt 500), (100, amt 1000000)]).map fun c => { c with bits := c.bits.push true }
+  -- the shard account
+  for (name, e) in [("512", extra 512), ("513", extra 513), ("shared-512", shared 9), ("shared-1024", shared 10),
+      ("fork-bits", forkBits)] do
+    out := out.push (x.case s!"budget/account/{name}" (acc accept e) plain)
+  -- the new account
+  for (name, e, m) in [("511+1", extra 511, one), ("512+1", extra 512, one),
+      ("512+same", extra 512, extraOf [(0, amt 5)])] do
+    out := out.push (x.case s!"budget/new-account/{name}" (acc accept e) (intMsg 0 a1 ton false none #[] (extra := m)))
+  for n in [512, 513] do
+    out := out.push (x.case s!"budget/new-account/none-{n}" (mkAccount 0 a1 .none 0 0 0 0)
+      (intMsg 0 a1 ton false none #[] (extra := extra n)))
+  -- the `StateInit` of the inbound message
+  let sharedLibs (k : Nat) : Option Cell := some (sharedDict 256 k #[true] #[libCell])
+  let forkLibs : Option Cell := (simpleLibs true [libCell, data1]).map fun c => { c with bits := c.bits.push true }
+  let libs := [("512", manyLibs 512), ("513", manyLibs 513), ("shared-1024", sharedLibs 10), ("fork-bits", forkLibs)]
+  for (name, l) in libs do
+    let si := stateInitX (some accept) (some data0) (library := l)
+    let addr := bytesToBits si.hashBytes
+    for (iname, inline) in [("ref", false), ("inline", true)] do
+      out := out.push (x.case s!"budget/in-init/{name}/{iname}" (mkAccount 0 addr .uninit ton 1700000000 0 1000)
+        (intMsgX (stdA 0 addr) ton (init := some si) (initInline := inline)))
+  -- the actions; from version 10 with a configuration that allows 1000 extra currencies in a message
+  for (name, e, init, initInline, bodyRef) in
+      [("511", extra 511, none, false, none), ("512", extra 512, none, false, none),
+       ("511-body", extra 511, none, false, some body), ("511-init", extra 511, some si, false, none),
+       ("511-init-inline-body", extra 511, some si, true, some body),
+       ("510-init-body", extra 510, some si, false, some body),
+       ("511-init-body", extra 511, some si, false, some body), ("shared-256", shared 8, none, false, none),
+       ("shared-512", shared 9, none, false, none), ("fork-bits", forkBits, none, false, none)] do
+    let bal := if name == "fork-bits" then extra2 else if name.startsWith "shared" then e else rich
+    let a := acc (asm (sendRaw (relaxedXE dest ton e init initInline bodyRef) 0)) bal
+    out := out.push (x.case s!"budget/action/{name}" a plain (if x.v ≥ 10 then limitsManyExtra x.cfg else x.cfg))
+    if x.v ≥ 10 && (name == "511" || name == "512") then
+      out := out.push (x.case s!"budget/action/{name}/two" a plain)
+  for n in [512, 513] do
+    let c5 := node Cell.empty (natToBits 0x36e6b809 32 ++ natToBits 0 8 ++ gramsBits 1000 ++ #[true])
+      #[(extra n).getD Cell.empty]
+    out := out.push (x.case s!"budget/reserve/{n}" (acc (asm (setC5 c5)) rich) plain)
+  for (name, l) in libs do
+    for (iname, inline) in [("ref", false), ("inline", true)] do
+      let m := relaxedX dest ton (init := some (stateInitX (some accept) (some data0) (library := l))) (initInline := inline)
+      out := out.push (x.case s!"budget/action-libs/{name}/{iname}" (active (asm (sendRaw m 0)) (100 * ton)) plain)
+  -- the message built with the currencies of the balance, then of the inbound message
+  if x.v < 10 then
+    for (name, n, init, initInline, bodyRef, bodyRefs) in
+        [("512", 512, none, false, none, #[]), ("511-body", 511, none, false, some body, #[]),
+         ("511-init", 511, some si, false, none, #[]), ("512-init", 512, some si, false, none, #[]),
+         ("511-init-body", 511, some si, false, some body, #[]),
+         ("511-init-moved", 511, some si, true, none, #[data0, data1]),
+         ("512-init-moved", 512, some si, true, none, #[data0, data1])] do
+      let m := relaxedXE dest 0 none init initInline bodyRef bodyRefs
+      out := out.push (x.case s!"budget/message/{name}" (acc (asm (sendRaw m 128)) (extra n)) plain)
+    out := out.push (x.case "budget/message/512-body/second"
+      (acc (asm (sendRaw (relaxedX dest ton) 1 ++ sendRaw all512 128)) (extra 512)) plain)
+    for mode in [64, 80] do
+      out := out.push (x.case s!"budget/message/512-body/{mode}" (acc (asm (sendRaw all512 mode)) none)
+        (intMsg 0 a1 ton true none #[] (extra := extra 512)))
+  -- the transaction
+  let none0 := mkAccount 0 a1 .none 0 0 0 0
+  let thrower := active (asm [.throw 42])
+  for (name, acc, n, bodyRefs) in [("682", none0, 682, none), ("683", none0, 683, none), ("682-body", none0, 682, some body),
+      ("681-vm", thrower, 681, none), ("682-vm", thrower, 682, none)] do
+    let m := intMsg 0 a1 (10 * ton) true none #[] (extra := manyExtra n)
+    -- `body:(Either X ^X)`, the last bit of the message
+    let m := match bodyRefs with | some b => Cell.mkOrdinary (m.bits.set! (m.bits.size - 1) true) (m.refs.push b) | none => m
+    out := out.push (x.case s!"budget/transaction/bounce-{name}" acc m)
+  let send (n : Nat) (init bodyRef : Option Cell := none) : List Instr :=
+    sendRaw (relaxedXE dest ton (extra n) init (bodyRef := bodyRef)) 1
+  for (name, init, bodyRef) in [("4096", none, none), ("4097-body", none, some body), ("4097-init", some si, none)] do
+    let code := asm (send 511 ++ send 510 ++ send 510 ++ send 510 init bodyRef)
+    out := out.push (x.case s!"budget/transaction/{name}" (acc code rich) plain (limitsManyExtra x.cfg))
+  for (name, bodyRef) in [("4096", none), ("4097", some body)] do
+    let code := asm (send 511 ++ send 510 ++ send 510 none bodyRef ++ send 510 none (some body))
+    out := out.push (x.tt s!"budget/tick/{name}" (acc code rich) (config := limitsManyExtra x.cfg))
+  return out
+
 end Cov
 
 open Cov in
@@ -973,6 +1128,7 @@ def coverageCases (cfg0 : Cell) (versions : List Nat) : Array TxCase := Id.run d
         Cov.bounceCases x ++ Cov.inMsgCases x ++ Cov.levelCases x ++ Cov.accountCases x false
     if [4, 5, 9, 16].contains v then out := out ++ Cov.gasOverrideCases x
     if [3, 4, 7, 9].contains v then out := out ++ Cov.tickTockCarryCases x
+    if [4, 9, 13, 16].contains v then out := out ++ Cov.budgetCases x once
     out := out ++ Cov.deployCases x ++ Cov.activeStateCases x ++ Cov.activeInitCases x ++ Cov.actionListCases x true ++ Cov.sendCases x true ++
       Cov.accountCases x true ++ Cov.stateCases x ++ Cov.serializeCases x ++ Cov.gas64Cases x ++ Cov.tickTockAddrCases x ++
       Cov.setGasLimitCases x ++ Cov.gasWrapCases x ++ Cov.flatGasCases x ++ Cov.fwd64Cases x ++
