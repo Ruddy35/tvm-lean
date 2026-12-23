@@ -445,6 +445,30 @@ def Tx.checkStateLimits (t : Tx) (sl : SizeLimits) (maxPublicLibraries : Nat) : 
     if count > maxPublicLibraries then return false
   return true
 
+/-- `Tx.checkStateLimits` for compiled code: one memo of the hashes for the comparisons, the statistic and the depths. -/
+def Compiled.checkStateLimits (t : Tx) (sl : SizeLimits) (maxPublicLibraries : Nat) : Option Bool := do
+  let (sameCode, memo) := sameHash t.account.code t.newCode .empty
+  let (sameData, memo) := sameHash t.account.data t.newData memo
+  let (sameLibrary, memo) := sameHash t.account.library t.newLibrary memo
+  if sameCode && sameData && sameLibrary then
+    return true
+  let roots := [t.newCode, t.newData, t.newLibrary].filterMap id
+  let (memo, m) := collectCellsM roots memo
+  if anyDeeper m 2 roots memo then return false
+  let (cells, _) := cellsAndBits m
+  let maxCells := if t.account.isMasterchain && t.gv ≥ 12 then sl.maxMcAccStateCells else sl.maxAccStateCells
+  if cells > maxCells then return false
+  if t.account.isMasterchain && !sameLibrary then
+    let entries ← dictEntries t.newLibrary 256
+    let count := (entries.filter fun (k, v) => isPublicLibrary k v).size
+    if count > maxPublicLibraries then return false
+  return true
+
+@[csimp] theorem Compiled.checkStateLimits_eq : @Tx.checkStateLimits = @Compiled.checkStateLimits := by
+  funext t sl maxPublicLibraries
+  simp only [Tx.checkStateLimits, Compiled.checkStateLimits, sameHash_fst, collectCellsM_snd, anyDeeper_eq]
+  rfl
+
 /-- The balance as a VM tuple (`CurrencyCollection::as_vm_tuple`): `[grams, extra]`. -/
 def balanceTuple (grams : Nat) (extra : Option Cell) : Value :=
   .tuple #[.int (.num (Int.ofNat grams)), match extra with | some c => .cell c | none => .null]
@@ -753,6 +777,38 @@ def Tx.storageStat (t : Tx) (sl : SizeLimits) (storage : Cell) : Option (Storage
   else
     some ({ t.account.storageUsed with bits := t.account.storageUsed.bits + storage.bits.size - oldBits },
       if storeDictHash then t.account.storageDictHash else none)
+
+/-- `Tx.storageStat` for compiled code: one memo of the hashes for the comparison of the old and the new references, which
+have most of their cells in common, and for the statistic. -/
+def Compiled.storageStat (t : Tx) (sl : SizeLimits) (storage : Cell) : Option (StorageUsed × Option BitString) :=
+  let withoutExtra (rs : Array Cell) (extra : Bool) : Array Cell :=
+    if t.gv ≥ 10 && extra then rs.extract 1 rs.size else rs
+  let oldRefs : Option (Array Cell) := t.account.storage.map fun s =>
+    withoutExtra (s.cell.refs.extract s.refPos s.cell.refs.size) t.account.balance.extra.isSome
+  let newRefs := withoutExtra storage.refs t.balanceExtra.isSome
+  let oldBits : Nat := (t.account.storage.map (·.bitsRemaining)).getD 0
+  let (refsChanged, memo) : Bool × LevelMemo :=
+    match oldRefs with
+    | none => (true, .empty)
+    | some rs => refsDiffer rs newRefs
+  let storeDictHash := t.gv ≥ 11 && !t.account.isMasterchain
+  if refsChanged || (storeDictHash && t.account.storageDictHash.isNone && t.account.storageUsed.cells > 25) then
+    let m := (collectCellsM newRefs.toList memo).2
+    let (c, b) := cellsAndBits m
+    let used : StorageUsed := { cells := c + 1, bits := b + storage.bits.size }
+    let dh := if storeDictHash && used.cells ≥ sl.accStateCellsForStorageDict then TvmLean.Tx.storageDictHash m else none
+    some (used, dh)
+  else if t.account.storageUsed.bits + storage.bits.size < oldBits then none
+  else
+    some ({ t.account.storageUsed with bits := t.account.storageUsed.bits + storage.bits.size - oldBits },
+      if storeDictHash then t.account.storageDictHash else none)
+
+@[csimp] theorem Compiled.storageStat_eq : @Tx.storageStat = @Compiled.storageStat := by
+  funext t sl storage
+  simp only [Tx.storageStat, Compiled.storageStat, collectCellsM_snd]
+  cases t.account.storage with
+  | none => rfl
+  | some s => simp only [Option.map_some, refsDiffer_fst]
 
 /-- `Transaction::compute_state` (transaction.cpp:3552-3735): the new `Account` cell, or `none` where C++
 returns `false` (a store of a `FAIL_UNLESS` that does not fit; `serialize` fails and so does the

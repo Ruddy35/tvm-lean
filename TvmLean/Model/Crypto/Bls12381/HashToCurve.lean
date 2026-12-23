@@ -1,4 +1,4 @@
-import TvmLean.Model.Basics.Bytes
+import TvmLean.Model.Basics.Sha256
 import TvmLean.Model.Crypto.Bls12381.Curve
 
 /-!
