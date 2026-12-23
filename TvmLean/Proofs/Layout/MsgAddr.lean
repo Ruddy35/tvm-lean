@@ -301,6 +301,15 @@ theorem skipMsg_cases {c : Cell} {b A : BitString} {p a r gv : Nat} (hc : c.bits
     rw [h1, hc, hb]
     exact (cut_drop rfl (by omega : A.size = A.size + 0) rfl (cut_take hx (Nat.le_refl _) (cut_all hx (Nat.le_refl _)))).symm
 
+/-- The address read, `t` the rest of the slice after it. -/
+theorem skipMsg_ok_cases {c : Cell} {b A : BitString} {p a r gv : Nat} {t : Slice} (hc : c.bits = A ++ b) (ha : A.size = a)
+    (hp : p = a) (h : Slice.skipMessageAddr ⟨c, p, r⟩ gv = .ok t) :
+    ∃ (x b' : BitString), b = x ++ b' ∧ MsgAddrOk gv x ∧ t = ⟨c, p + x.size, r⟩ := by
+  rcases skipMsg_cases (r := r) (gv := gv) hc ha hp with ⟨e, he⟩ | ⟨x, b', hb, hx, ht⟩
+  · rw [he] at h; cases h
+  · rw [ht] at h; cases h
+    exact ⟨x, b', hb, hx, rfl⟩
+
 /-- **`LDMSGADDR` where the bits are an `addr_std` without anycast**: the 267 bits read. -/
 theorem skipMsg_std {c : Cell} {p r gv : Nat} (h : c.bits.extract p (p + 3) = #[true, false, false])
     (hn : p + 267 ≤ c.bits.size) : Slice.skipMessageAddr ⟨c, p, r⟩ gv = .ok ⟨c, p + 267, r⟩ := by

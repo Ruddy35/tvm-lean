@@ -143,6 +143,7 @@ import TvmLean.Proofs.Check.SliceView
 import TvmLean.Proofs.Exec.DictGetValue
 import TvmLean.Proofs.Exec.FineDict
 import TvmLean.Proofs.Exec.FineMinMax
+import TvmLean.Proofs.Exec.FineAddr
 import TvmLean.Proofs.Exec.DictCodes
 import TvmLean.Proofs.Layout.Field
 import TvmLean.Proofs.Layout.Header
