@@ -1,0 +1,671 @@
+import TvmLean.Proofs.Check.InMsg
+import TvmLean.Proofs.Check.MsgAddr
+import TvmLean.Proofs.Check.Loops
+import TvmLean.Proofs.Check.Layout
+import TvmLean.Proofs.Layout.Change
+import TvmLean.Proofs.Tx.Rules
+
+/-!
+# Checking rules on the transactions of a contract
+
+`RunsRule C P R K G` states the runs of a contract for an invariant `P` of its data and a rule `R env old c4 c5`
+on its transactions (`KeepsRule`, TvmLean/Proofs/Tx/Rules.lean): every run of the code `C` in an environment `e`
+(TvmLean/Proofs/Tx/Env.lean) of a kind in `K` and a global version in `G`, from data satisfying `P`, that commits
+leaves data satisfying `P`, actions `SENDRAWMSG` and `RAWRESERVE` only, and satisfies `R`. `keepsRule_of`
+collects the six kinds. `ran_rule [hints]` proves one of them as `ran_case` (TvmLean/Proofs/Check/Tactic.lean)
+does `RunsKeep`, the environment written out: the run then knows
+
+* the parameters `c7[0]` (`Env.Params`): `NOW`, `MYADDR`, `BALANCE`, `INMSG_SRC`, ... push the values of the
+  environment (`check_env_param`, a step of `check_extra_step`); an instruction that writes the seed (`RAND`)
+  leaves parameters of the same environment (`check_forget_seed`);
+* the sender in the message cell (`IntHeader`): `LDMSGADDR` after the four flags of `in_msg_full` reads the bits
+  of `e.info.src` (`check_env_src`), the slice `INMSG_SRC` pushes;
+
+and the end of a path that commits must satisfy `R` (`check_rule_close`): the rule unfolded, its hypotheses taken
+apart, its witnesses found by unification, the rest from the facts of the path.
+-/
+
+namespace TvmLean.Tx.Env
+
+/-! ## The parameters of the environment, read by the run -/
+
+section
+
+variable {e : Env} {code : Cell} {params : Array Value}
+
+/-- The start of a read of `c7[0]`: what the specifications of TvmLean/Proofs/Exec/Spec/TonEnv.lean ask. -/
+theorem Params.c7 {st : VmState} (h : e.Params code params) (hc7 : st.regs.c7 = #[.tuple params]) :
+    0 < st.regs.c7.size ∧ st.regs.c7[0]! = .tuple params ∧ params.size ≤ 255 := by
+  rw [hc7]
+  exact ⟨by simp, rfl, Nat.le_trans h.size_le (by decide)⟩
+
+theorem Params.run_now (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7 = #[.tuple params]) :
+    ExceptT.run (execInstr (.tonEnvOp .now)) st =
+      (.ok (), { st with stack := st.stack.push (.int (.num (Int.ofNat e.now))) }) := by
+  obtain ⟨h0, h1, h2⟩ := h.c7 hc7
+  rw [Spec.now' st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h.size_ge) h2, h.now]
+
+theorem Params.run_blockLt (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7 = #[.tuple params]) :
+    ExceptT.run (execInstr (.tonEnvOp .blockLt)) st =
+      (.ok (), { st with stack := st.stack.push (.int (.num (Int.ofNat e.blockLt))) }) := by
+  obtain ⟨h0, h1, h2⟩ := h.c7 hc7
+  rw [Spec.blockLt st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h.size_ge) h2, h.blockLt]
+
+theorem Params.run_lTime (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7 = #[.tuple params]) :
+    ExceptT.run (execInstr (.tonEnvOp .lTime)) st =
+      (.ok (), { st with stack := st.stack.push (.int (.num (Int.ofNat e.lt))) }) := by
+  obtain ⟨h0, h1, h2⟩ := h.c7 hc7
+  rw [Spec.lTime st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h.size_ge) h2, h.lt]
+
+theorem Params.run_balance (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7 = #[.tuple params]) :
+    ExceptT.run (execInstr (.tonEnvOp .balance)) st =
+      (.ok (), { st with stack := st.stack.push (balanceTuple e.balance e.balanceExtra) }) := by
+  obtain ⟨h0, h1, h2⟩ := h.c7 hc7
+  rw [Spec.balance st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h.size_ge) h2, h.balance]
+
+theorem Params.run_myAddr (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7 = #[.tuple params]) :
+    ExceptT.run (execInstr (.tonEnvOp .myAddr)) st =
+      (.ok (), { st with stack := st.stack.push (.slice (Slice.ofCell e.myAddr)) }) := by
+  obtain ⟨h0, h1, h2⟩ := h.c7 hc7
+  rw [Spec.myAddr st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h.size_ge) h2, h.myAddr]
+
+theorem Params.run_configRoot (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7 = #[.tuple params]) :
+    ExceptT.run (execInstr (.tonEnvOp .configRoot)) st =
+      (.ok (), { st with stack := st.stack.push (.cell e.configRoot) }) := by
+  obtain ⟨h0, h1, h2⟩ := h.c7 hc7
+  rw [Spec.configRoot st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h.size_ge) h2, h.config]
+
+theorem Params.run_myCode (h : e.Params code params) (hv : 4 ≤ e.gv) (st : VmState)
+    (hc7 : st.regs.c7 = #[.tuple params]) :
+    ExceptT.run (execInstr (.tonEnvOp .myCode)) st =
+      (.ok (), { st with stack := st.stack.push (.cell code) }) := by
+  obtain ⟨h0, h1, h2⟩ := h.c7 hc7
+  obtain ⟨h3, h4, _⟩ := h.v4 hv
+  rw [Spec.myCode st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h3) h2, h4]
+
+theorem Params.run_incomingValue (h : e.Params code params) (hv : 4 ≤ e.gv) (st : VmState)
+    (hc7 : st.regs.c7 = #[.tuple params]) :
+    ExceptT.run (execInstr (.tonEnvOp .incomingValue)) st =
+      (.ok (), { st with stack := st.stack.push (balanceTuple e.value e.valueExtra) }) := by
+  obtain ⟨h0, h1, h2⟩ := h.c7 hc7
+  obtain ⟨h3, _, h4, _⟩ := h.v4 hv
+  rw [Spec.incomingValue st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h3) h2, h4]
+
+theorem Params.run_prevBlocks (h : e.Params code params) (hv : 4 ≤ e.gv) (st : VmState)
+    (hc7 : st.regs.c7 = #[.tuple params]) :
+    ExceptT.run (execInstr (.tonEnvOp .prevBlocksInfoTuple)) st =
+      (.ok (), { st with stack := st.stack.push e.prevBlocks }) := by
+  obtain ⟨h0, h1, h2⟩ := h.c7 hc7
+  obtain ⟨h3, _, _, _, h4⟩ := h.v4 hv
+  rw [Spec.prevBlocksInfoTuple st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h3) h2, h4]
+
+theorem Params.run_storageFees (h : e.Params code params) (hv : 4 ≤ e.gv) (st : VmState)
+    (hc7 : st.regs.c7 = #[.tuple params]) :
+    ExceptT.run (execInstr (.tonEnvOp .storageFees)) st =
+      (.ok (), { st with stack := st.stack.push (.int (.num (Int.ofNat e.storageFees))) }) := by
+  obtain ⟨h0, h1, h2⟩ := h.c7 hc7
+  obtain ⟨h3, _, _, h4, _⟩ := h.v4 hv
+  rw [Spec.storageFees st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h3) h2, h4]
+
+theorem Params.run_duePayment (h : e.Params code params) (hv : 6 ≤ e.gv) (st : VmState)
+    (hc7 : st.regs.c7 = #[.tuple params]) :
+    ExceptT.run (execInstr (.tonEnvOp .duePayment)) st =
+      (.ok (), { st with stack := st.stack.push (.int (.num (Int.ofNat e.duePayment))) }) := by
+  obtain ⟨h0, h1, h2⟩ := h.c7 hc7
+  obtain ⟨h3, h4⟩ := h.v6 hv
+  rw [Spec.duePayment st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h3) h2, h4]
+
+/-- `INMSG_*` and `INMSGPARAM i`: the parameter `i` of the message of the environment. -/
+theorem Params.run_inMsgParam (h : e.Params code params) (hv : 11 ≤ e.gv) (i : Nat) (hi : i < 10) (st : VmState)
+    (hc7 : st.regs.c7 = #[.tuple params]) :
+    ExceptT.run (execInstr (.tonEnvOp (.inMsgParam i))) st =
+      (.ok (), { st with stack := st.stack.push e.inMsgParams[i]! }) := by
+  obtain ⟨h0, h1, h2⟩ := h.c7 hc7
+  obtain ⟨h3, h4⟩ := h.v11 hv
+  have hs : e.inMsgParams.size = 10 := by
+    unfold Env.inMsgParams
+    cases e.kind <;> rfl
+  rw [Spec.inMsgParam st i params e.inMsgParams h0 h1 (by rw [h3]; decide) h2 h4 (by rw [hs]; exact hi)]
+
+end
+
+/-- The stack of tick-tock (`run_ticktock`): the balance, the address, -1 for tock or 0 for tick, -2. -/
+theorem stack_tickTock {e : Env} (h : e.kind = .tick ∨ e.kind = .tock) :
+    e.stack = Check.tickTockStack (Int.ofNat e.balance) (bitsToIntSignedTwos e.addr)
+      (if e.kind = .tock then -1 else 0) := by
+  unfold stack Check.tickTockStack
+  rcases h with h | h <;> rw [h] <;> rfl
+
+end TvmLean.Tx.Env
+
+namespace TvmLean.Check
+
+open TvmLean.Tx
+
+/-! ## The statements -/
+
+/-- The runs of `code` in every environment of a kind in `K` and a global version in `G`, from data satisfying
+`P`, for any gas limits, libraries, limits, loaded cells and number of steps: a run that commits leaves data
+satisfying `P`, an action list of `SENDRAWMSG` and `RAWRESERVE` actions, and satisfies the rule `R`. -/
+def RunsRule (code : Cell) (P : Option Cell → Prop) (R : Env → Cell → Cell → Cell → Prop)
+    (K : MsgKind → Prop) (G : Nat → Prop) : Prop :=
+  ∀ e : Env, K e.kind → e.WF → G e.gv → ∀ data : Option Cell, P data →
+    ∀ params : Array Value, e.Params code params →
+    ∀ (gl gm gc : Int) (libs : Array Cell) (mdd : Nat) (mll : Option Nat) (lc : Array (Array UInt8)) (fuel : Nat),
+      KeepsActs P (fun c4 c5 => SafeActs c5 ∧ R e (data.getD Cell.empty) c4 c5) (VmState.runWith execInstr fuel
+        (start code (data.getD Cell.empty) e.stack (.tuple params) gl gm gc e.gv libs mdd mll lc))
+
+/-- Tick-tock (`RunsRule`). -/
+def TickTock (k : MsgKind) : Prop := k = .tick ∨ k = .tock
+
+/-- **The obligation of an invariant and a rule from the runs of each kind of transaction.** -/
+theorem keepsRule_of {C : Cell} {P : Option Cell → Prop} {R : Env → Cell → Cell → Cell → Prop}
+    (hC : C.special = false)
+    (hext : RunsRule C P R (· = .external) (4 ≤ ·)) (hextOld : RunsRule C P R (· = .external) (· < 4))
+    (hint : RunsRule C P R (· = .internal) (4 ≤ ·)) (hintOld : RunsRule C P R (· = .internal) (· < 4))
+    (htt : RunsRule C P R TickTock (4 ≤ ·)) (httOld : RunsRule C P R TickTock (· < 4)) : KeepsRule C P R := by
+  intro e data c4 c5 hwf hP hr
+  obtain ⟨st, ⟨gv, libs, stack, c7, gl, gm, gc, mdd, mll, -, rfl⟩, ⟨hs, ⟨params, hc7, hpar⟩, hgv⟩, hcomm, -,
+    rfl, rfl⟩ := hr
+  replace hs : stack = e.stack := hs
+  replace hgv : gv = e.gv := hgv
+  replace hc7 : c7 = .tuple params := by
+    have h : (#[c7] : Array Value) = #[.tuple params] := hc7
+    exact (List.cons.inj (congrArg Array.toList h)).1
+  subst hs hgv hc7
+  rw [convertCodeCell_ordinary C e.gv libs hC] at hcomm ⊢
+  have hst : ({ computePhaseInit C (data.getD Cell.empty) e.stack #[.tuple params] gl gm gc e.gv with
+      libraries := libs, maxDataDepth := mdd, maxLibraryLoads := mll } : VmState) =
+      start C (data.getD Cell.empty) e.stack (.tuple params) gl gm gc e.gv libs mdd mll #[] := rfl
+  rw [hst, vmFinal_eq] at hcomm ⊢
+  have hk : ∀ fuel, KeepsActs P (fun c4 c5 => SafeActs c5 ∧ R e (data.getD Cell.empty) c4 c5) (VmState.runWith execInstr fuel
+      (start C (data.getD Cell.empty) e.stack (.tuple params) gl gm gc e.gv libs mdd mll #[])) := by
+    intro fuel
+    by_cases hv : 4 ≤ e.gv
+    · cases hk : e.kind
+      · exact hext e hk hwf hv data hP params hpar gl gm gc libs mdd mll #[] fuel
+      · exact hint e hk hwf hv data hP params hpar gl gm gc libs mdd mll #[] fuel
+      · exact htt e (Or.inl hk) hwf hv data hP params hpar gl gm gc libs mdd mll #[] fuel
+      · exact htt e (Or.inr hk) hwf hv data hP params hpar gl gm gc libs mdd mll #[] fuel
+    · have hv' : e.gv < 4 := by omega
+      cases hk : e.kind
+      · exact hextOld e hk hwf hv' data hP params hpar gl gm gc libs mdd mll #[] fuel
+      · exact hintOld e hk hwf hv' data hP params hpar gl gm gc libs mdd mll #[] fuel
+      · exact httOld e (Or.inl hk) hwf hv' data hP params hpar gl gm gc libs mdd mll #[] fuel
+      · exact httOld e (Or.inr hk) hwf hv' data hP params hpar gl gm gc libs mdd mll #[] fuel
+  obtain ⟨h4, h5, hR⟩ := hk _ hcomm
+  exact ⟨h4, h5.noSetCode, hR⟩
+
+open Lean Meta Elab Tactic
+
+/-! ## What the run knows of its environment -/
+
+/-- The hypothesis `h : Env.Params e code params` of the context on the parameters `params`, with its `e` and
+`code`. -/
+def envParams? (params : Expr) : MetaM (Option (Expr × Expr × Expr)) := do
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let ty ← instantiateMVars d.type
+    if ty.isAppOfArity ``Env.Params 3 && ty.getArg! 2 == params then
+      return some (d.toExpr, ty.getArg! 0, ty.getArg! 1)
+  return none
+
+/-- The register `c7` of the state `S` written out, and the term `params` if it is `#[.tuple params]`. -/
+def c7Params? (S : Expr) : MetaM (Option (Expr × Expr)) := do
+  unless S.isAppOfArity ``VmState.mk 20 do return none
+  let fields := getStructureFields (← getEnv) ``VmState
+  let some iR := fields.idxOf? `regs | return none
+  let regs := S.getArg! iR
+  unless regs.isAppOfArity ``Regs.mk 7 do return none
+  let c7 := regs.getArg! 6
+  let isEmpty (b : Expr) : Bool := (b.isAppOfArity ``List.toArray 2 && (b.getArg! 1).isAppOfArity ``List.nil 1) ||
+    b.isAppOfArity ``Array.empty 1 || b.isAppOfArity ``Array.mkEmpty 2
+  let one? : Option Expr :=
+    if c7.isAppOfArity ``Array.push 3 && isEmpty (c7.getArg! 1) then some (c7.getArg! 2)
+    else if c7.isAppOfArity ``List.toArray 2 then
+      let l := c7.getArg! 1
+      if l.isAppOfArity ``List.cons 3 && (l.getArg! 2).isAppOfArity ``List.nil 1 then some (l.getArg! 1) else none
+    else none
+  let some v := one? | return none
+  unless v.isAppOfArity ``Value.tuple 1 do return none
+  return some (c7, v.appArg!)
+
+/-- The lemma of `Env.Params` that runs the instruction `i` (a read of `c7[0]`), the least global version it needs
+and, for `INMSG_*`, the index of the parameter. -/
+def envRead? : Instr → Option (Name × Nat × Option Nat)
+  | .tonEnvOp .now => some (``Env.Params.run_now, 0, none)
+  | .tonEnvOp .blockLt => some (``Env.Params.run_blockLt, 0, none)
+  | .tonEnvOp .lTime => some (``Env.Params.run_lTime, 0, none)
+  | .tonEnvOp .balance => some (``Env.Params.run_balance, 0, none)
+  | .tonEnvOp .myAddr => some (``Env.Params.run_myAddr, 0, none)
+  | .tonEnvOp .configRoot => some (``Env.Params.run_configRoot, 0, none)
+  | .tonEnvOp .myCode => some (``Env.Params.run_myCode, 4, none)
+  | .tonEnvOp .incomingValue => some (``Env.Params.run_incomingValue, 4, none)
+  | .tonEnvOp .prevBlocksInfoTuple => some (``Env.Params.run_prevBlocks, 4, none)
+  | .tonEnvOp .storageFees => some (``Env.Params.run_storageFees, 4, none)
+  | .tonEnvOp .duePayment => some (``Env.Params.run_duePayment, 6, none)
+  | .tonEnvOp (.inMsgParam i) => if i < 10 then some (``Env.Params.run_inMsgParam, 11, some i) else none
+  | _ => none
+
+/-- `e` with every projection of a structure written out reduced, and `ite`s of literals left: a value of the
+environment as the run holds it. -/
+def envValue (e : Expr) : MetaM Expr := do
+  reduceProjCtors (← whnf (← reduceProjCtors e))
+
+/-- `check_env_param`: the run is about to read a parameter of `c7[0]` that its environment knows
+(`Env.Params`, `envRead?`): the instruction pushes the value of the environment. Under a global version the run
+does not know to reach the parameter's, split on it first. -/
+elab "check_env_param" : tactic => do
+  let (g, i, S) ← mainNextInstr "check_env_param"
+  let some (lem, k, idx?) := envRead? i | throwError "check_env_param: not a read of the environment"
+  let (gPos, gNeg?) ← g.withContext do
+    let some (_, params) ← c7Params? S | throwError "check_env_param: c7 is not the parameters"
+    let some _ ← envParams? params | throwError "check_env_param: no environment"
+    if k == 0 then return (g, none)
+    let gvW ← whnfCore (← whnfR (← mkAppM ``VmState.globalVersion #[S]))
+    let p ← mkAppM ``LE.le #[mkNatLit k, gvW]
+    if (← Exec.omegaFrom? gvW p).isSome then return (g, none)
+    if (← Exec.omegaFrom? gvW (mkNot p)).isSome then
+      throwError "check_env_param: the global version is below the {k} of the parameter"
+    let (pos, neg) ← g.byCases p `hver
+    return (pos.mvarId, some neg.mvarId)
+  let g' ← gPos.withContext do
+    let some (c7, params) ← c7Params? S | throwError "check_env_param: c7 is not the parameters"
+    let some (h, _, _) ← envParams? params | throwError "check_env_param: no environment"
+    let mut pf ← mkAppM lem #[h]
+    if k != 0 then
+      let gvW ← whnfCore (← whnfR (← mkAppM ``VmState.globalVersion #[S]))
+      let some hv ← Exec.omegaFrom? gvW (← mkAppM ``LE.le #[mkNatLit k, gvW])
+        | throwError "check_env_param: the global version"
+      pf := mkApp pf hv
+    if let some j := idx? then
+      let hj ← mkDecideProof (← mkAppM ``LT.lt #[mkNatLit j, mkNatLit 10])
+      pf := mkApp2 pf (mkNatLit j) hj
+    -- `∀ st, st.regs.c7 = #[.tuple params] → run = (.ok (), { st with stack := st.stack.push v })`, stated with
+    -- `c7` as the state has it and `v` reduced
+    let stTy := mkConst ``VmState
+    let (ty, val) ← withLocalDeclD `st stTy fun st => do
+      let c7st ← mkAppM ``Regs.c7 #[← mkAppM ``VmState.regs #[st]]
+      withLocalDeclD `h (← mkEq c7st c7) fun hc => do
+        let e := mkApp2 pf st hc
+        let ty0 ← inferType e
+        let some (α, lhs, rhs) := ty0.eq? | throwError "check_env_param: the lemma"
+        -- the value pushed: the last argument of the `Array.push`
+        let some push := rhs.find? (·.isAppOfArity ``Array.push 3) | throwError "check_env_param: the lemma"
+        let v := push.getArg! 2
+        let v' ← envValue v
+        let rhs' := rhs.replace fun x => if x == v then some v' else none
+        let ty := mkApp3 (mkConst ``Eq [← getLevel α]) α lhs rhs'
+        return (← mkForallFVars #[st, hc] ty, ← mkLambdaFVars #[st, hc] e)
+    let (_, g') ← (← gPos.assert `hvm_env ty val).intro1P
+    return g'
+  replaceMainGoal [g']
+  let hI := mkIdent `hvm_env
+  evalTactic (← `(tactic| check_mark_pos))
+  evalTactic (← `(tactic| try (vm_fuel <;> try simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt])))
+  let mut out : List MVarId := []
+  for g in ← getGoals do
+    if ← g.isAssigned then continue
+    let t ← instantiateMVars (← g.getType)
+    if (t.find? (·.isAppOfArity ``VmState.runWith 3)).isSome then
+      setGoals [g]
+      evalTactic (← `(tactic| check_step [$hI:ident]))
+      for g in ← getGoals do
+        let t ← instantiateMVars (← g.getType)
+        if (t.find? (·.isAppOfArity ``execInstr 1)).isSome then
+          throwError "check_env_param: the step left the instruction"
+      evalTactic (← `(tactic| all_goals try clear $hI:ident))
+      out := out ++ (← getGoals)
+    else out := out ++ [g]
+  setGoals (out ++ gNeg?.toList)
+
+/-- A slice `⟨msg, 4, 0⟩` of a message cell whose internal header the run knows (`IntHeader msg info`): the
+hypothesis, `msg` and `info`. -/
+def msgAfterFlags? (sl : Expr) : MetaM (Option (Expr × Expr × Expr)) := do
+  let sl ← whnf sl
+  unless sl.isAppOfArity ``Slice.mk 3 do return none
+  let c ← whnfR (sl.getArg! 0)
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let ty ← instantiateMVars d.type
+    if ty.isAppOfArity ``IntHeader 2 && ty.getArg! 0 == c then
+      unless (← whnf (sl.getArg! 1)).nat? == some 4 || (← whnf (sl.getArg! 1)).rawNatLit? == some 4 do return none
+      return some (d.toExpr, ty.getArg! 0, ty.getArg! 1)
+  return none
+
+/-- `check_env_src`: the goal holds the read of an address (`Slice.skipMessageAddr`, `LDMSGADDR`) after the flags
+of an internal message whose header the run knows: the sender, `info.src` (`IntHeader.read`), as the slice
+`INMSG_SRC` pushes (`IntHeader.prefix_src`), or cell_und. -/
+elab "check_env_src" : tactic => withMainContext do
+  let g ← getMainGoal
+  let t ← instantiateMVars (← g.getType)
+  let some e := t.find? (fun x => x.isAppOfArity ``Slice.skipMessageAddr 2 && !x.hasLooseBVars)
+    | throwError "check_env_src: no read of an address"
+  let some (h, msg, info) ← msgAfterFlags? (e.getArg! 0) | throwError "check_env_src: not the sender"
+  let pf := mkApp (← mkAppM ``And.right #[← mkAppM ``And.right #[← mkAppM ``And.right #[
+    ← mkAppM ``IntHeader.read #[h]]]]) (e.getArg! 1)
+  let src ← envValue (← mkAppM ``IntMsgInfo.src #[info])
+  let mk (p : Expr) := mkApp3 (mkConst ``Slice.mk) msg p (mkNatLit 0)
+  let q ← mkAppM ``HAdd.hAdd #[mkNatLit 4, ← mkAppM ``Array.size #[src]]
+  let okT := mkApp3 (mkConst ``Except.ok [0, 0]) (mkConst ``Excno) (mkConst ``Slice) (mk q)
+  let erT := mkApp3 (mkConst ``Except.error [0, 0]) (mkConst ``Excno) (mkConst ``Slice) (mkConst ``Excno.cellUnd)
+  let ty ← mkAppM ``Or #[← mkEq e okT, ← mkEq e erT]
+  let pre ← mkAppM ``IntHeader.prefix_src #[h]
+  let preTy ← mkEq (← mkAppM ``Slice.prefixCell #[e.getArg! 0, mk q])
+    (← mkAppM ``Cell.mkOrdinary #[src, ← mkArrayLit (mkConst ``Cell) []])
+  let (_, g) ← (← g.assert `hvm_src ty (← mkExpectedTypeHint pf ty)).intro1P
+  let (_, g) ← (← g.assert `hvm_pre preTy (← mkExpectedTypeHint pre preTy)).intro1P
+  replaceMainGoal [g]
+  let hs := mkIdent `hvm_src
+  let hp := mkIdent `hvm_pre
+  evalTactic (← `(tactic| rcases $hs:ident with $hs:ident | $hs:ident <;> simp only [$hs:ident, $hp:ident] <;>
+    clear $hs:ident $hp:ident))
+
+/-- `check_split_facts`: the conditions `A ∧ B` of the path taken apart, so that the closers at its end find `A` and
+`B` (the address `STSTDADDR` takes is a valid one, and the builder has room for it). Only in a run with rules; fails
+if there is none. -/
+elab "check_split_facts" : tactic => do
+  let mut g ← getMainGoal
+  unless (← instantiateMVars (← g.getType)).isAppOfArity ``KeepsActs 3 do throwError "check_split_facts: no rules"
+  let mut any := false
+  for _ in [0:64] do
+    let h? ← g.withContext do
+      for d in ← getLCtx do
+        if d.isImplementationDetail then continue
+        if (← instantiateMVars d.type).isAppOfArity ``And 2 then return some d.fvarId
+      return none
+    let some h := h? | break
+    let some sg := (← g.cases h #[{ varNames := [`h, `h] }])[0]? | break
+    g := sg.mvarId
+    any := true
+  unless any do throwError "check_split_facts: no conjunction"
+  replaceMainGoal [g]
+
+/-! ## The rules at the end of a path -/
+
+/-- `e` with the names of the parts of an environment (`Env.sender`, `Env.bounced`) unfolded and the projections of the
+environment written out reduced: a rule about the variables of the path (`src`, `bounced`), as a report shows it. -/
+def envReduce (e : Expr) : MetaM Expr := do
+  let e ← Meta.transform e (post := fun x => do
+    if x.isAppOfArity ``Env.sender 1 || x.isAppOfArity ``Env.bounced 1 then
+      if let some x' ← unfoldDefinition? x then return .done x'
+    return .continue)
+  reduceProjCtors e
+
+/-- The definitions among the hints `args` (to unfold in hypotheses, as `check_destruct` does). -/
+def hintDefs (args : Array Syntax) : TacticM (Array Name) := do
+  let mut names : Array Name := #[]
+  for a in args do
+    if let some id := a.find? (·.isIdent) then
+      try
+        let n ← realizeGlobalConstNoOverload id
+        if let some (.defnInfo _) := (← getEnv).find? n then names := names.push n
+      catch _ => pure ()
+  return names
+
+/-- The first `n` bits read, cut to `m ≥ n` bits (the signature slice that `LDSLICEX` cuts from the bits read):
+all of them. -/
+theorem readBits_extract_all (s : Slice) (n m : Nat) (h : n ≤ m) : (s.readBits n).extract 0 m = s.readBits n :=
+  Array.extract_eq_self_of_le (by simp [Slice.readBits]; omega)
+
+/-- A hypothesis `h` that is false by itself: `False`, an equation of two different constructors, `a ≠ a`; the goal
+`g` closed by it. -/
+def closeByAbsurd (g : MVarId) (h : FVarId) : MetaM Bool := g.withContext do
+  let ty ← whnfR (← instantiateMVars (← h.getType))
+  if ty.isConstOf ``False then
+    g.assign (← mkAppOptM ``False.elim #[← g.getType, mkFVar h])
+    return true
+  if let some (_, a, b) := ty.eq? then
+    let a ← whnfR a
+    let b ← whnfR b
+    let env ← getEnv
+    if let (.const ca _, .const cb _) := (a.getAppFn, b.getAppFn) then
+      if ca != cb && env.isConstructor ca && env.isConstructor cb then
+        g.assign (← mkNoConfusion (← g.getType) (mkFVar h))
+        return true
+  let body? := if ty.isAppOfArity ``Not 1 then some ty.appArg! else
+    if ty.isAppOfArity ``Ne 3 then some (mkApp3 (mkConst ``Eq ty.getAppFn.constLevels!) (ty.getArg! 0) (ty.getArg! 1) (ty.getArg! 2))
+    else none
+  if let some p := body? then
+    if let some (_, a, b) := p.eq? then
+      if ← withReducible (isDefEq a b) then
+        g.assign (← mkAppOptM ``absurd #[p, ← g.getType, ← mkEqRefl a, mkFVar h])
+        return true
+  return false
+
+/-- With `check.debug`, a line of the progress log: what was tried and the time it took. -/
+def ruleLine (t0 : Nat) (what : String) (g : MVarId) : TacticM Unit := do
+  if check.debug.get (← getOptions) then
+    let t ← g.withContext do ppExpr (← instantiateMVars (← g.getType))
+    progressLine s!"  rule: {what} ({(← IO.monoMsNow) - t0} ms): {(toString t).take 200}"
+
+/-- Closes a part of a rule that is neither a connective nor a quantifier, after the closers of the data
+(`closeData`), by the facts of the path: a contradiction among them, one of them the other way round, `simp_all`
+with the hints. -/
+def closeRuleFact (g : MVarId) (args : Array Syntax) : TacticM Bool := do
+  let sargs : Syntax.TSepArray [`Lean.Parser.Tactic.simpErase, `Lean.Parser.Tactic.simpLemma] "," := ⟨args⟩
+  let closers : Array (TSyntax `tactic) := #[← `(tactic| with_reducible contradiction),
+    -- slices moved forward (`advanceBits` of a rule, `bitPos := p + 32 + 32` of the run) in one form
+    ← `(tactic| (simp only [check_close, Slice.advanceBits, Nat.add_assoc, Nat.reduceAdd, Nat.le_refl,
+        readBits_extract_all, $sargs,*] at *; first | done | with_reducible assumption | omega)),
+    ← `(tactic| (exfalso; check_omega_rel)), ← `(tactic| (exfalso; omega)),
+    ← `(tactic| (simp_all only [check_close, not_true_eq_false, not_false_eq_true, ne_eq, false_implies,
+        true_implies, reduceCtorEq, $sargs,*]; done)),
+    ← `(tactic| (simp_all [check_close, $sargs,*]; done))]
+  for (c, i) in closers.zipIdx do
+    let t0 ← IO.monoMsNow
+    let ok ← closeChecked g c 100000
+    ruleLine t0 s!"closer {i} {if ok then "applies" else "fails"}" g
+    if ok then return true
+  return false
+
+/-- The hypothesis a rule introduced taken apart (`destructStep`: `∃`, `∧`, equations of variables, the
+definitions of `names`), a disjunction in its cases: the hypotheses `old` of the path are left as they are (over
+all of them, whose terms are large after a message is sent, it takes minutes). -/
+def destructNew (g : MVarId) (names : Array Name) (old : Array FVarId) : (fuel : Nat := 16) → MetaM (List MVarId)
+  | 0 => pure [g]
+  | fuel + 1 => do
+    let mut g := g
+    for _ in [0:100] do
+      match ← destructStep g names old with
+      | some g' => g := g'
+      | none => break
+    let orH ← g.withContext do
+      for d in ← getLCtx do
+        if d.isImplementationDetail || old.contains d.fvarId then continue
+        if (← whnfR (← instantiateMVars d.type)).isAppOfArity ``Or 2 then return some d.fvarId
+      return none
+    let some h := orH | return [g]
+    let mut out := []
+    for sg in ← g.cases h do
+      out := out ++ (← destructNew sg.mvarId names old fuel)
+    return out
+
+/-- Proves a rule `g` at the end of a path: a hypothesis introduced and taken apart (`destructNew`), a
+conjunction part by part, a disjunction by its first case or, with that one refuted, by its second, the witnesses
+of an `∃` by unification (`closeData`), a definition unfolded when its closers fail, the rest by `closeData` and
+`closeRuleFact`. The parts left. -/
+def proveRule (args : Array Syntax) (names : Array Name) : (fuel : Nat) → MVarId → TacticM (List MVarId)
+  | 0, g => return [g]
+  | fuel + 1, g => g.withContext do
+    let ty ← whnfR (← instantiateMVars (← g.getType))
+    let tag ← g.getTag
+    if ty.isConstOf ``True then
+      g.assign (mkConst ``True.intro)
+      return []
+    if ty.isAppOfArity ``And 2 then
+      let ga ← mkFreshExprSyntheticOpaqueMVar (ty.getArg! 0) tag
+      let gb ← mkFreshExprSyntheticOpaqueMVar (ty.getArg! 1) tag
+      g.assign (← mkAppM ``And.intro #[ga, gb])
+      return (← proveRule args names fuel ga.mvarId!) ++ (← proveRule args names fuel gb.mvarId!)
+    if ty.isAppOfArity ``Iff 2 then
+      let a := ty.getArg! 0
+      let b := ty.getArg! 1
+      let ga ← mkFreshExprSyntheticOpaqueMVar (← mkArrow a b) tag
+      let gb ← mkFreshExprSyntheticOpaqueMVar (← mkArrow b a) tag
+      g.assign (← mkAppM ``Iff.intro #[ga, gb])
+      return (← proveRule args names fuel ga.mvarId!) ++ (← proveRule args names fuel gb.mvarId!)
+    if ty.isForall || ty.isAppOfArity ``Not 1 || ty.isAppOfArity ``Ne 3 then
+      let old := (← getLCtx).getFVarIds
+      let (h, g1) ← g.intro1P
+      -- a hypothesis false by itself (`external = internal`, `Cell.empty ≠ Cell.empty`)
+      let t0 ← IO.monoMsNow
+      if ← closeByAbsurd g1 h then return []
+      ruleLine t0 "a hypothesis introduced" g1
+      let gs ← if ← g1.withContext do isProp (← instantiateMVars (← h.getType)) then destructNew g1 names old
+        else pure [g1]
+      ruleLine t0 s!"taken apart, {gs.length} cases" g1
+      let mut left := []
+      for g2 in gs do
+        g2.setTag tag
+        left := left ++ (← proveRule args names fuel g2)
+      return left
+    if ty.isAppOfArity ``Or 2 then
+      let a := ty.getArg! 0
+      let b := ty.getArg! 1
+      let s ← saveState
+      let ga ← mkFreshExprSyntheticOpaqueMVar a tag
+      if (← proveRule args names fuel ga.mvarId!).isEmpty then
+        g.assign (← mkAppOptM ``Or.inl #[a, b, ga])
+        return []
+      s.restore
+      -- the first case refuted, the second
+      let gb ← mkFreshExprSyntheticOpaqueMVar (← mkArrow (mkNot a) b) tag
+      g.assign (← mkAppM ``Iff.mpr #[mkApp2 (mkConst ``Classical.or_iff_not_imp_left) a b, gb])
+      return ← proveRule args names fuel gb.mvarId!
+    -- a fact of the path as it is, or the other way round
+    for c in #[← `(tactic| with_reducible rfl), ← `(tactic| with_reducible assumption),
+        ← `(tactic| (symm; with_reducible assumption))] do
+      if ← closeChecked g c 20000 then return []
+    -- the data's closers, on the whole and on what they leave of it
+    let s ← saveState
+    let g0 ← g.replaceTargetDefEq ty
+    let t0 ← IO.monoMsNow
+    let parts ← closeData g0 args
+    ruleLine t0 s!"closeData leaves {parts.length} parts" g0
+    let mut left := []
+    for p in parts do
+      let pty ← p.withContext do whnfR (← instantiateMVars (← p.getType))
+      p.setTag tag
+      if pty != ty && (pty.isForall || pty.isAppOfArity ``And 2 || pty.isAppOfArity ``Or 2 || pty.isAppOfArity ``Not 1 ||
+          pty.isAppOfArity ``Ne 3 || pty.isAppOfArity ``Iff 2) then
+        left := left ++ (← proveRule args names fuel p)
+      else unless ← closeRuleFact p args do left := left ++ [p]
+    if left.isEmpty then return []
+    -- a definition (of the rule's file) unfolded
+    if let .const n _ := ty.getAppFn then
+      if let some (.defnInfo _) := (← getEnv).find? n then
+        if let some ty' ← unfoldDefinition? ty then
+          s.restore
+          return ← proveRule args names fuel (← g.replaceTargetDefEq (← envReduce ty'.headBeta))
+    return left
+
+/-- A part of the data left at the end of a path, by one of the theorems among the hints, its hypotheses from the path
+(`closeByHint`, TvmLean/Proofs/Check/Loops.lean): e.g. "the bits of an address `STSTDADDR` takes are standard". -/
+@[tactic checkDataClose] def evalCheckDataClose : Tactic := fun stx => do
+  let g ← getMainGoal
+  for a in stx[2].getSepArgs do
+    if let some id := a.find? (·.isIdent) then
+      let n? ← try some <$> realizeGlobalConstNoOverload id catch _ => pure none
+      if let some n := n? then
+        if let some (.thmInfo _) := (← getEnv).find? n then
+          if ← closeByHint g n then
+            replaceMainGoal []
+            return
+  throwError "check_data_close: no hint closes the part"
+
+/-- The rules at the end of a path, one by one (their conjunction), each unfolded and proved (`proveRule`); the
+parts not shown, their tags the names of their rules. -/
+@[tactic checkRuleClose] def evalCheckRuleClose : Tactic := fun stx => do
+  let args := stx[2].getArgs
+  let names ← hintDefs stx[2].getSepArgs
+  let g ← getMainGoal
+  let mut todo : List MVarId := [g]
+  let mut left : List MVarId := []
+  for _ in [0:1000] do
+    let h :: rest := todo | break
+    todo := rest
+    let ty := (← instantiateMVars (← h.getType)).headBeta
+    if ty.isAppOfArity ``And 2 then
+      let ga ← h.withContext do mkFreshExprSyntheticOpaqueMVar (ty.getArg! 0) .anonymous
+      let gb ← h.withContext do mkFreshExprSyntheticOpaqueMVar (ty.getArg! 1) .anonymous
+      h.assign (← h.withContext do mkAppM ``And.intro #[ga, gb])
+      todo := ga.mvarId! :: gb.mvarId! :: rest
+      continue
+    let name := match ty.getAppFn with
+      | .const n _ => n
+      | _ => `rule
+    h.setTag name
+    let ty' ← h.withContext do return (← unfoldDefinition? ty).getD ty
+    left := left ++ (← proveRule args names 64 (← h.replaceTargetDefEq (← h.withContext do envReduce ty'.headBeta)))
+  replaceMainGoal left
+
+/-! ## The runs -/
+
+/-- `ran_rule [hints] (loop k := Q)*`: one statement `RunsRule C P R K G`: as `ran_case` (the invariant taken
+apart, the start state written out, the run to the end of every path, every end closed or reported), with the
+environment written out (`kind`, `msg`, the header `ihrDisabled`, `bounce`, `bounced`, `src`, `dest`, ..., `body`,
+`value`, `balance`, `now`, ...) and what is known of it as hypotheses. -/
+syntax (name := ranRule) "ran_rule" " [" Lean.Parser.Tactic.simpArg,* "]" (checkLoopInv)* : tactic
+
+@[tactic ranRule] def evalRanRule : Tactic := fun stx => do
+  match stx with
+  | `(tactic| ran_rule [$args,*] $loops:checkLoopInv*) =>
+    -- the loop invariants bound while the parameters are variables (as in `ran_case`)
+    let mut loops' : Array (TSyntax `TvmLean.Check.checkLoopInv) := #[]
+    for (l, i) in loops.zipIdx do
+      let nm := mkIdent (Name.mkSimple s!"loopInv{i}")
+      let P : Term := ⟨l.raw[4]⟩
+      evalTactic (← `(tactic| let $nm:ident := $P))
+      let k : TSyntax `num := ⟨l.raw[2]⟩
+      loops' := loops'.push (← `(checkLoopInv| (loop $k := $nm)))
+    let loops := loops'
+    evalTactic (← `(tactic| unfold TvmLean.Check.RunsRule))
+    let (_, gr) ← (← getMainGoal).introN 16
+      [`e, `hkind, `hwf, `hgv, `data, `hP, `params, `hpar, `gl, `gm, `gc, `libs, `mdd, `mll, `lc, `fuel]
+    replaceMainGoal [gr]
+    let id (n : Name) := mkIdent n
+    -- the stack of tick-tock, tick or tock in one run (`-1` or `0` by the kind)
+    evalTactic (← `(tactic| first | rw [Env.stack_tickTock $(id `hkind):ident] | skip))
+    evalTactic (← `(tactic| obtain ⟨$(id `kind), $(id `msg), ⟨$(id `ihrDisabled), $(id `bounce), $(id `bounced),
+      $(id `src), $(id `dest), $(id `valueHdr), $(id `extraFlags), $(id `fwdFee), $(id `createdLt), $(id `createdAt),
+      $(id `extraFlagsCanonical)⟩, $(id `init), $(id `body), $(id `value), $(id `valueExtra), $(id `balance),
+      $(id `balanceExtra), $(id `now), $(id `blockLt), $(id `lt), $(id `addr), $(id `myAddr), $(id `myAddrExact), $(id `configRoot),
+      $(id `prevBlocks), $(id `storageFees), $(id `duePayment), $(id `gv)⟩ := $(id `e)))
+    let hkind := id `hkind
+    let hwf := id `hwf
+    let hP := id `hP
+    let hgv := id `hgv
+    let rflI := id `rfl
+    evalTactic (← `(tactic| dsimp only at $hkind:ident $hgv:ident))
+    -- the kind of the transaction, the message's header
+    evalTactic (← `(tactic| first
+      | (obtain $rflI:ident := $hkind:ident
+         first
+           | obtain ⟨$(id `hmsg), $(id `hhdr)⟩ := Env.WF.internal $hwf:ident rfl
+           | obtain ⟨$(id `hmsg), $(id `hhdr)⟩ := Env.WF.external $hwf:ident rfl)
+      | unfold TvmLean.Check.TickTock at $hkind:ident))
+    evalTactic (← `(tactic| clear $hwf:ident))
+    evalTactic (← `(tactic| try dsimp only at $(id `hmsg):ident $(id `hhdr):ident))
+    evalTactic (← `(tactic| check_destruct $hP [$args,*]))
+    evalTactic (← `(tactic| all_goals try simp only [Nat.reducePow] at *))
+    evalTactic (← `(tactic| all_goals simp only [TvmLean.Check.start, computePhaseInit, VmState.initial, Env.stack,
+      computePhaseStack, TvmLean.Check.tickTockStack, Regs.initial, Option.getD_some, reduceIte, $args,*]))
+    evalTactic (← `(tactic| all_goals check_init [$args,*]))
+    evalTactic (← `(tactic| check_paths [$hgv:ident, $args,*] $loops*))
+  | _ => throwUnsupportedSyntax
+
+-- an address pushed by `LDMSGADDR` or `LDSTDADDR`, the slice between two positions: its bits, no reference
+attribute [check_run_simp, check_close] TvmLean.Tx.prefixCell_moved
+
+-- the vocabulary of rules on the data before and after
+attribute [check_close] Layout.Changes
+
+end TvmLean.Check
+
+namespace TvmLean
+
+macro_rules
+  | `(tactic| check_extra_step [$_args,*]) => `(tactic| first | check_env_param | check_env_src | check_split_facts)
+
+end TvmLean

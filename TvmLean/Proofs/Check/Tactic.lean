@@ -156,17 +156,18 @@ def RunsKeep (code : Cell) (P : Option Cell → Prop) (stack : Stack) (G : Nat �
       Keeps P (VmState.runWith execInstr fuel
         (start code (data.getD Cell.empty) stack c7 gl gm gc gv libs mdd mll lc))
 
-/-- `Keeps P r` with the committed action list described by `A` instead of `SafeActs` (for a contract
-that may change its code: `Acts K`, TvmLean/Proofs/Tx/Acts.lean). -/
-def KeepsActs (P : Option Cell → Prop) (A : Cell → Prop) (r : StepResult) : Prop :=
-  r.state.cstate.committed = true → P (some r.state.cstate.c4) ∧ A r.state.cstate.c5
+/-- `Keeps P r` with what the run committed, the data `c4` and the action list `c5`, described by `A c4 c5`
+instead of `SafeActs c5`: the action list of a contract that may change its code (`Acts K`,
+TvmLean/Proofs/Tx/Acts.lean), the rules on a transaction (`RunsRule`, TvmLean/Proofs/Check/Rules.lean). -/
+def KeepsActs (P : Option Cell → Prop) (A : Cell → Cell → Prop) (r : StepResult) : Prop :=
+  r.state.cstate.committed = true → P (some r.state.cstate.c4) ∧ A r.state.cstate.c4 r.state.cstate.c5
 
 /-- `RunsKeep code P stack G` with the committed action lists described by `A` (`KeepsActs`). -/
 def RunsKeepActs (code : Cell) (P : Option Cell → Prop) (A : Cell → Prop) (stack : Stack) (G : Nat → Prop) :
     Prop :=
   ∀ data : Option Cell, P data → ∀ (c7 : Value) (gl gm gc : Int) (gv : Nat), G gv →
     ∀ (libs : Array Cell) (mdd : Nat) (mll : Option Nat) (lc : Array (Array UInt8)) (fuel : Nat),
-      KeepsActs P A (VmState.runWith execInstr fuel
+      KeepsActs P (fun _ c5 => A c5) (VmState.runWith execInstr fuel
         (start code (data.getD Cell.empty) stack c7 gl gm gc gv libs mdd mll lc))
 
 /-- The stack of a tick-tock transaction (`ComputeStack`). -/
@@ -245,9 +246,9 @@ theorem keeps_continue {P : Option Cell → Prop} (st : VmState)
     Keeps P (StepResult.continue st) := h1
 
 /-- `keeps_haltResult` for `KeepsActs`. -/
-theorem keepsActs_haltResult {P : Option Cell → Prop} {A : Cell → Prop} (ec : Int) (st : VmState)
-    (h1 : st.cstate.committed = true → P (some st.cstate.c4) ∧ A st.cstate.c5)
-    (h2 : ec = -1 ∨ ec = -2 → P (some st.regs.c4) ∧ A st.regs.c5) :
+theorem keepsActs_haltResult {P : Option Cell → Prop} {A : Cell → Cell → Prop} (ec : Int) (st : VmState)
+    (h1 : st.cstate.committed = true → P (some st.cstate.c4) ∧ A st.cstate.c4 st.cstate.c5)
+    (h2 : ec = -1 ∨ ec = -2 → P (some st.regs.c4) ∧ A st.regs.c4 st.regs.c5) :
     KeepsActs P A (VmState.haltResult ec st) := by
   unfold KeepsActs VmState.haltResult
   by_cases hec : ec = -1 ∨ ec = -2
@@ -261,12 +262,12 @@ theorem keepsActs_haltResult {P : Option Cell → Prop} {A : Cell → Prop} (ec 
   · rw [if_neg hec]
     exact h1
 
-theorem keepsActs_halt {P : Option Cell → Prop} {A : Cell → Prop} (ec : Int) (st : VmState)
-    (h1 : st.cstate.committed = true → P (some st.cstate.c4) ∧ A st.cstate.c5) :
+theorem keepsActs_halt {P : Option Cell → Prop} {A : Cell → Cell → Prop} (ec : Int) (st : VmState)
+    (h1 : st.cstate.committed = true → P (some st.cstate.c4) ∧ A st.cstate.c4 st.cstate.c5) :
     KeepsActs P A (StepResult.halt ec st) := h1
 
-theorem keepsActs_continue {P : Option Cell → Prop} {A : Cell → Prop} (st : VmState)
-    (h1 : st.cstate.committed = true → P (some st.cstate.c4) ∧ A st.cstate.c5) :
+theorem keepsActs_continue {P : Option Cell → Prop} {A : Cell → Cell → Prop} (st : VmState)
+    (h1 : st.cstate.committed = true → P (some st.cstate.c4) ∧ A st.cstate.c4 st.cstate.c5) :
     KeepsActs P A (StepResult.continue st) := h1
 
 /-! ## Reading bits that `natToBits` wrote
@@ -799,6 +800,16 @@ TvmLean/Proofs/Check/Framed.lean: instructions on cells the run does not know), 
 `check_one_step`; none here (it fails). -/
 syntax "check_extra_step" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
 
+/-- `check_rule_close [hints]`: closes the rules on the transaction at the end of a path (`commitPath`,
+`RunsRule`), or leaves the parts it does not show, their tags the names of the rules (its elaborator:
+TvmLean/Proofs/Check/Rules.lean). -/
+syntax (name := checkRuleClose) "check_rule_close" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
+
+/-- `check_data_close [hints]`: one more way to close a part of the data that `closeData` left, tried in a run with
+rules only (`commitPath`; its elaborator, a theorem among the hints with its hypotheses from the path:
+TvmLean/Proofs/Check/Rules.lean). -/
+syntax (name := checkDataClose) "check_data_close" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
+
 /-- A loop invariant of the user: the number `k` of top stack entries it is about and the property
 `P` of them (`check_loop_user`, TvmLean/Proofs/Check/Loops.lean). -/
 syntax checkLoopInv := " (" &"loop" num " := " term ")"
@@ -989,6 +1000,10 @@ where
       | _ => none
     | _ => none
 
+/-- What `ran_rule` (TvmLean/Proofs/Check/Rules.lean) tells the run of its environment: no condition of a path,
+not printed. -/
+def envFacts : Array Name := #[`TvmLean.Tx.Env.Params, `TvmLean.Tx.IntHeader, `TvmLean.Tx.ExtHeader]
+
 /-- The hypotheses of the path, printed. -/
 def pathCondition (g : MVarId) : MetaM (Array String) := g.withContext do
   let lctx ← getLCtx
@@ -1005,6 +1020,7 @@ def pathCondition (g : MVarId) : MetaM (Array String) := g.withContext do
     let ty ← instantiateMVars d.type
     unless ← isProp ty do continue
     if d.userName == `ih then continue
+    if envFacts.any (ty.isAppOf ·) then continue
     if (ty.find? fun x => x.isFVar && gasVars.contains x.fvarId! ||
         x.isAppOf ``cellLoadGas || x.isAppOf ``GasLimits.gasRemaining).isSome then
       gas := gas + 1
@@ -1058,8 +1074,18 @@ def report (g : MVarId) (what : String) (ec : Option Expr) (left : List MVarId) 
     | some e => pure (toString (← ppExpr e))
     | none => pure "-"
   let mut goals : Array String := #[]
+  let known := (← g.getDecl).lctx
   for g' in left do
     let s := toString (← g'.withContext (ppExpr (← instantiateMVars (← g'.getType))))
+    -- the hypotheses of the part itself (those of a rule: `external → …`)
+    let given ← g'.withContext do
+      let mut out : Array String := #[]
+      for d in ← getLCtx do
+        if d.isImplementationDetail || known.contains d.fvarId then continue
+        let ty ← instantiateMVars d.type
+        if ← isProp ty then out := out.push ((toString (← ppExpr ty)).take 400)
+      return out
+    let s := if given.isEmpty then s else s!"{s}\n(given {", ".intercalate given.toList})"
     goals := goals.push ((if s.length > 2000 then (s.take 2000) ++ " …" else s).replace "\n" "\n        ")
   let condS := "\n".intercalate (cond.toList.map ("      " ++ ·))
   let goalS := "\n".intercalate (goals.toList.map ("      ⊢ " ++ ·))
@@ -1160,10 +1186,23 @@ def closeData (gP : MVarId) (args : Array Syntax) : TacticM (List MVarId) := do
         | none => left := left ++ [g'']
   return left
 
+/-- With the option `check.progress`: the line `s` to the process's standard error itself
+(`/dev/stderr`), which the elaborator does not capture as it does `IO.getStderr` for the messages of
+a command: seen as the run goes. -/
+def progressLine (s : String) : CoreM Unit := do
+  if check.progress.get (← getOptions) then
+    let h ← IO.FS.Handle.mk "/dev/stderr" .append
+    h.putStrLn s!"[check] {s}"
+    h.flush
+
 /-- The goal `X → P (some c4) ∧ SafeActs c5` of a path that commits (`X` its exit or `COMMIT`): `c5`
 by `safe_acts_close`; `P` unfolded and shown by `closeData`. The report if a part is left. -/
 def commitPath (g : MVarId) (args : Array Syntax) (what : String)
     (ec : Option Expr) : TacticM (Option MessageData) := do
+  let t0 ← IO.monoMsNow
+  -- with `check.debug`: the parts of the end shown so far, and when
+  let mark (what : String) : TacticM Unit := do
+    if check.debug.get (← getOptions) then progressLine s!"  commit: {what} ({(← IO.monoMsNow) - t0} ms)"
   let (_, g) ← g.intro1
   -- the registers after a jump counted (`VmState.countJump`, the end of the run) are those before
   let g ← match ← tryTac g (← `(tactic| simp only [countJump_regs, countJump_cstate])) 20000 with
@@ -1175,6 +1214,8 @@ def commitPath (g : MVarId) (args : Array Syntax) (what : String)
   let .app P a1 := a | return some (← report g what ec [g])
   let x := a1.appArg!
   let x' ← projTerm x
+  -- beside the action list, the rules on the transaction (`RunsRule`): `A c5 ∧ R e data c4 c5`
+  let (b, rule?) := if b.isAppOfArity ``And 2 then (b.getArg! 0, some (b.getArg! 1)) else (b, none)
   -- the predicate of the action list: `SafeActs`, or that of `KeepsActs` (`Acts K`)
   let .app A y := b | return some (← report g what ec [g])
   let y' ← projTerm y
@@ -1183,7 +1224,11 @@ def commitPath (g : MVarId) (args : Array Syntax) (what : String)
   let pb := mkApp A y'
   let gA ← mkFreshExprSyntheticOpaqueMVar pa tag
   let gB ← mkFreshExprSyntheticOpaqueMVar pb tag
-  g.assign (← mkAppM ``And.intro #[gA, gB])
+  let gR? ← rule?.mapM fun r => do mkFreshExprSyntheticOpaqueMVar (← reduceProjCtors r) tag
+  g.assign (← mkAppM ``And.intro #[gA, ← match gR? with
+    | some gR => mkAppM ``And.intro #[gB, gR]
+    | none => pure gB])
+  mark "the parts stated"
   -- the action list; what it leaves (the condition `K` on the code of a `SETCODE` of `Acts K`) is
   -- closed as the data is
   let ks ← match ← tryTac gB.mvarId! (← `(tactic| check_acts_close)) 200000 with
@@ -1191,6 +1236,7 @@ def commitPath (g : MVarId) (args : Array Syntax) (what : String)
     | none => return some (← report g (what ++ (if A.isConstOf ``SafeActs then
         ": the action list is not made of SENDRAWMSG and RAWRESERVE actions"
         else ": the action list is not made of the actions allowed")) ec [gB.mvarId!])
+  mark "the action list"
   -- the data
   let mut gP := gA.mvarId!
   let pTy ← instantiateMVars (← gP.getType)
@@ -1220,9 +1266,23 @@ def commitPath (g : MVarId) (args : Array Syntax) (what : String)
         gls[i]!.assign (← mkAppM ``And.left #[rest])
         rest ← mkAppM ``And.right #[rest]
     gP := gC.mvarId!
-  let left ← closeData gP args
-  if left.isEmpty then return none
-  return some (← report g (what ++ ": the data left does not satisfy the invariant") ec left)
+  let sargs : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Parser.Tactic.simpErase,
+    `Lean.Parser.Tactic.simpLemma] "," := ⟨args⟩
+  let mut left ← closeData gP args
+  if gR?.isSome && !left.isEmpty then
+    let hintTac ← `(tactic| check_data_close [$sargs,*])
+    left ← left.filterM fun h => return (← tryTac h hintTac 200000) != some []
+  unless left.isEmpty do
+    return some (← report g (what ++ ": the data left does not satisfy the invariant") ec left)
+  -- the rules, by `check_rule_close`: what it leaves is reported, each rule by the name in its goal's tag
+  let some gR := gR? | return none
+  mark "the data"
+  let unshown ← match ← tryTac gR.mvarId! (← `(tactic| check_rule_close [$sargs,*])) with
+    | some gs => pure gs
+    | none => pure [gR.mvarId!]
+  if unshown.isEmpty then return none
+  let names ← unshown.mapM fun h => do return (← h.getTag).eraseMacroScopes.componentsRev.headD `rule |>.toString
+  return some (← report g (what ++ s!": the rule {", ".intercalate names.eraseDups} is not shown") ec unshown)
 
 /-- The end of a path, `Keeps P r`: closed, or the report of what is left. -/
 def closeLeaf (g : MVarId) (args : Array Syntax) :
@@ -1254,15 +1314,6 @@ def closeLeaf (g : MVarId) (args : Array Syntax) :
   match ← tryTac h2 (← `(tactic| (intro hex; exfalso; revert hex; decide))) 20000 with
   | some [] => return none
   | _ => commitPath h2 args "a normal exit (the data and actions are committed)" ec?
-
-/-- With the option `check.progress`: the line `s` to the process's standard error itself
-(`/dev/stderr`), which the elaborator does not capture as it does `IO.getStderr` for the messages of
-a command: seen as the run goes. -/
-def progressLine (s : String) : CoreM Unit := do
-  if check.progress.get (← getOptions) then
-    let h ← IO.FS.Handle.mk "/dev/stderr" .append
-    h.putStrLn s!"[check] {s}"
-    h.flush
 
 /-- The end of a path (`closeLeaf`), with what its closers left unassigned (nothing, if they did
 their work) reported. -/
