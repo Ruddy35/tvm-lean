@@ -32,6 +32,8 @@ namespace Check
 
 open Lean Meta Elab Tactic
 
+@[check_close] theorem vals_none (P : Cell → Prop) (n : Nat) : Dict.Vals P none n = True := eq_true (Dict.Vals.empty P n)
+
 /-- The dictionary a set or a delete was given, the key, the new root and the theorem that keeps
 `Dict.Vals`, from the type `… = .ok …` of a hypothesis. -/
 def dictWrite? (ty : Expr) : MetaM (Option (Expr × Expr × Expr × Name)) := do

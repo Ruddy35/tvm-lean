@@ -1,5 +1,9 @@
 import TvmLean.Proofs.Check.Framed
 import TvmLean.Proofs.Exec.FineStep
+import TvmLean.Proofs.Exec.FineDict
+import TvmLean.Proofs.Exec.FineMinMax
+import TvmLean.Proofs.Exec.FineAddr
+import TvmLean.Proofs.Exec.DictCodes
 import TvmLean.Proofs.Exec.Spec.InMsgAny
 import TvmLean.Proofs.Exec.Spec.ParamAny
 import TvmLean.Proofs.Exec.Spec.TypeErrors
@@ -18,6 +22,9 @@ instruction from its specification (`vm_spec`, `Exec.applySpec`):
   (`decideByHyps`, `omegaLinked?`), is taken; else a goal for each side, with the condition as a
   hypothesis (one about the gas is dropped: the gas after the step is any);
 * a branch that ends with an exception is closed at once (`Fine.error`, `Fine.throwToHandler`);
+* a `match` on an optional value the run does not know (the key of an index) is split, and the write or the lookup
+  of a dictionary known well-formed has the outcomes of `Framed.Fine.setRun` and the like
+  (TvmLean/Proofs/Exec/FineDict.lean): the new root a variable, with what it is as a hypothesis;
 * a success leaves the run from the state after the instruction, written out: only what the
   instruction made is simplified (new stack entries, a new register or continuation), by the lemmas of
   `check_step`, so that the terms have the same forms, with the entries it only moved as variables.
@@ -278,6 +285,8 @@ structure StepCtx where
   inert : Array Expr
   fields : Array Name
   tag : Name
+  /-- The conditions the outcome was taken under, each with its proof. -/
+  taken : IO.Ref (Array (Expr × Expr))
 
 /-- The constant `n` applied to all its arguments: every one is known and of the type it must have, and
 unifying the types again would unfold the run to compare two states. -/
@@ -369,6 +378,126 @@ def decideCond (c : Expr) : MetaM (Option (Bool × Expr)) := do
   if let some h ← omegaLinked? c facts then return some (true, h)
   return none
 
+/-- The theorem `pf` (its last hypotheses the runs that go on: `∀ …, facts → ∀ g lc ll ck k, k < fuel → pred (run)`)
+applied to the goals of those runs, the variables and the facts of each in its context. -/
+def withLeaves (C : StepCtx) (fuel pf : Expr) (out : IO.Ref (Array MVarId)) : MetaM Expr := do
+  let mut pf := pf
+  for _ in [0:16] do
+    let .forallE _ hTy _ _ ← whnfR (← inferType pf) | break
+    let front ← forallTelescope hTy fun xs _ => return xs.size - 6
+    let h ← forallBoundedTelescope hTy (some front) fun xs rest => do
+      let some s ← forallTelescope rest fun _ b => return (b.find? (·.isAppOfArity ``Framed.onward 5)).map (·.getArg! 0)
+        | throwError "check_fast_step: the theorem"
+      mkLambdaFVars xs (← okLeaf C fuel s out)
+    pf := mkApp pf h
+  return pf
+
+/-- The length `n` of a dictionary's key as the outcome has it, and a proof of `key.size = n`: the bits read from a
+slice, as many as the condition of the outcome says it has, or the bits of an index. -/
+def keyLength? (C : StepCtx) (key : Expr) : MetaM (Option (Expr × Expr)) := do
+  if key.isAppOfArity ``Slice.readBits 2 then
+    let want ← mkEq (mkApp2 (mkConst ``Slice.haveBits) (key.getArg! 0) (key.getArg! 1)) (mkConst ``Bool.true)
+    for (c, h) in ← C.taken.get do
+      if ← withReducible (isDefEq c want) then
+        return some (key.getArg! 1, mkApp3 (mkConst ``Slice.readBits_size_of_haveBits) (key.getArg! 0) (key.getArg! 1) h)
+    return none
+  for d in ← getLCtx do
+    let some (_, lhs, rhs) := (← instantiateMVars d.type).eq? | continue
+    if lhs.isAppOfArity ``dictKeyBits? 3 && rhs.isAppOfArity ``Option.some 2 && rhs.appArg! == key then
+      return some (lhs.getArg! 1, ← mkAppM ``dictKeyBits?_size #[d.toExpr])
+  return none
+
+/-- A proof of `Dict.WF root n`: a hypothesis, or that of the empty dictionary. -/
+def wfProof? (root n : Expr) : MetaM (Option Expr) := do
+  let root' ← whnfR root
+  if root'.isAppOfArity ``Option.none 1 then return some (← mkAppM ``Dict.WF.empty #[n])
+  for d in ← getLCtx do
+    let ty ← instantiateMVars d.type
+    unless ty.isAppOfArity ``Dict.WF 2 do continue
+    if ← withReducible (isDefEq (ty.getArg! 0) root') then
+      if ← isDefEq (ty.getArg! 1) n then return some d.toExpr
+  return none
+
+/-- The outcome `x` of the write or the lookup of a dictionary known well-formed, by its theorem
+(TvmLean/Proofs/Exec/FineDict.lean). -/
+def dictOutcome? (C : StepCtx) (fuel R mll x : Expr) (out : IO.Ref (Array MVarId)) : MetaM (Option Expr) := do
+  unless x.isAppOfArity ``ExceptT.run 5 do return none
+  let run := x.getArg! 3
+  let s := x.getArg! 4
+  let .const f _ := run.getAppFn | return none
+  let at0 : MetaM Expr := return mkAppN (mkConst ``Framed.FineAt.mk) #[C.cs, R, mll, s, ← rflProof (← stateFieldOf `cstate s) C.cs,
+    ← rflProof (← stateFieldOf `librariesRefused s) R, ← missedProof mll s, ← rflProof (← stateFieldOf `maxLibraryLoads s) mll,
+    ← rflProof (← mkAppM ``Regs.c2 #[← stateFieldOf `regs s]) (mkConst ``Continuation.excQuit)]
+  let general := #[C.pred, C.cs, fuel, R, mll, s]
+  -- the walk to the first or the last key
+  if f == ``DictTail.minMaxTail then
+    let root ← whnfR (run.getArg! 0)
+    unless root.isAppOfArity ``Option.some 2 do return none
+    let n := run.getArg! 1
+    let some hwf ← wfProof? root n | throwError "check_fast_step: the dictionary not known well-formed"
+    let a ← stateField `stack s
+    let remove := (run.getArg! 4).isConstOf ``Bool.true
+    if remove then sayDead C.pred (mkApp (mkConst ``Excno.toInt) (mkConst ``Excno.cellOv))
+    if (run.getArg! 5).isConstOf ``Bool.true then sayDead C.pred (mkApp (mkConst ``Excno.toInt) (mkConst ``Excno.dictErr))
+    let thm := if remove then ``Framed.Fine.remMinMax else ``Framed.Fine.minMax
+    return some (← withLeaves C fuel (mkAppN (mkConst thm) (general ++ #[root.appArg!, n, run.getArg! 2, run.getArg! 3, run.getArg! 5,
+      run.getArg! 6, a, ← at0, hwf, ← rflProof (← stateFieldOf `stack s) a])) out)
+  let (thm, set, get) ← match f with
+    | ``Dict.setRun => pure (``Framed.Fine.setRun, true, false)
+    | ``Dict.setRunSet => pure (``Framed.Fine.setRunSet, true, false)
+    | ``Dict.delRun => pure (``Framed.Fine.delRun, false, false)
+    | ``Dict.getRun =>
+      match (← whnfR (run.getArg! 2)).constName? with
+      | some ``Bool.true => pure (``Framed.Fine.getRunRef, false, true)
+      | some ``Bool.false => pure (``Framed.Fine.getRun, false, true)
+      | _ => return none
+    | _ => return none
+  let root := run.getArg! 0
+  let key := run.getArg! 1
+  let h0 ← at0
+  let a ← stateField `stack s
+  let hs ← rflProof (← stateFieldOf `stack s) a
+  let rk ← C.simp.runAbstract C.inert key
+  let hkey ← rk.getProof
+  if get then
+    if thm == ``Framed.Fine.getRunRef then sayDead C.pred (mkApp (mkConst ``Excno.toInt) (mkConst ``Excno.dictErr))
+    return some (← withLeaves C fuel (mkAppN (mkConst thm) (general ++ #[root, key, rk.expr, a, h0, hkey, hs])) out)
+  -- (the only exception of a write on a well-formed dictionary: `Dict.setRes_codes`, `Dict.delRes_codes`)
+  sayDead C.pred (mkApp (mkConst ``Excno.toInt) (mkConst ``Excno.cellOv))
+  let some (n, hk) ← keyLength? C key | throwError "check_fast_step: the length of the key {key}"
+  let n' ← match ← getNatValue? (← whnf n) with
+    | some v => pure (mkNatLit v)
+    | none => pure n
+  let some hwf ← wfProof? root n' | throwError "check_fast_step: the dictionary not known well-formed"
+  let hk ← mkExpectedTypeHint hk (← mkEq (← mkAppM ``Array.size #[key]) n')
+  let root' ← whnfR root
+  let rv := if root'.isAppOfArity ``Option.none 1 then mkConst ``Value.null
+    else if root'.isAppOfArity ``Option.some 2 then mkApp (mkConst ``Value.cell) root'.appArg!
+    else mkApp (mkConst ``Framed.rootValue) root
+  let hrv ← rflProof (mkApp (mkConst ``Framed.rootValue) root) rv
+  let pf ← if set then do
+      let vb := run.getArg! 2
+      if f == ``Dict.setRun then do
+        let mode := run.getArg! 3
+        let hm ← mkDecideProof (mkNot (← mkEq mode (mkConst ``DictSetMode.set)))
+        pure (mkAppN (mkConst thm) (general ++ #[root, key, rk.expr, vb, mode, n', a, rv, h0, hm, hwf, hk, hkey, hs, hrv]))
+      else pure (mkAppN (mkConst thm) (general ++ #[root, key, rk.expr, vb, n', a, h0, hwf, hk, hkey, hs]))
+    else pure (mkAppN (mkConst thm) (general ++ #[root, key, rk.expr, n', a, rv, h0, hwf, hk, hkey, hs, hrv]))
+  return some (← withLeaves C fuel pf out)
+where
+  stateFieldOf (n : Name) (s : Expr) : MetaM Expr := return mkApp (mkConst (``VmState ++ n)) s
+
+/-- `x`, a `match` on a value of the inductive type `T` (one argument, or an exception and one): the argument, the
+value, and `x` as a function of it. -/
+def matchOn? (T : Name) (x : Expr) : MetaM (Option (Expr × Expr × Expr)) := do
+  let some m ← matchMatcherApp? x | return none
+  unless m.discrs.size == 1 && m.remaining.isEmpty do return none
+  let o := m.discrs[0]!
+  let ty ← whnfR (← inferType o)
+  unless ty.isAppOf T do return none
+  let f ← withLocalDeclD `o ty fun y => mkLambdaFVars #[y] { m with discrs := #[y] }.toExpr
+  return some (ty.appArg!, o, f)
+
 /-- A proof of `Fine pred fuel R mll x` for the outcome `x`; the goals of the runs that go on in `out`. -/
 def fineProof (C : StepCtx) (fuel R mll : Expr) (out : IO.Ref (Array MVarId)) :
     (depth : Nat) → Expr → MetaM Expr
@@ -445,27 +574,37 @@ def fineProof (C : StepCtx) (fuel R mll : Expr) (out : IO.Ref (Array MVarId)) :
       let r ← timed "simp of a condition" (C.simp.runAbstract C.inert c)
       let c' := r.expr
       let hc ← r.getProof
+      let took (h : Expr) : MetaM Unit := do
+        if c.isEq then C.taken.modify (·.push (c, h))
       if c'.isConstOf ``True then
-        return ← itePos (← mkOfEqTrue hc) (← fineProof C fuel R mll out depth a)
+        let h ← mkOfEqTrue hc
+        took h
+        return ← itePos h (← fineProof C fuel R mll out depth a)
       if c'.isConstOf ``False then
         return ← iteNeg (← mkOfEqFalse hc) (← fineProof C fuel R mll out depth b)
       let gas := aboutGas c'
       unless gas do
         if let some (v, h) ← timed "decideCond" (decideCond c') then
-          if v then return ← itePos (← mkEqMPR hc h) (← fineProof C fuel R mll out depth a)
+          if v then
+            let h ← mkEqMPR hc h
+            took h
+            return ← itePos h (← fineProof C fuel R mll out depth a)
           let hn ← mkAppM ``Eq.mpr #[← mkCongrArg (mkConst ``Not) hc, h]
           return ← iteNeg (hn) (← fineProof C fuel R mll out depth b)
-      let side (p : Expr) (y : Expr) : MetaM Expr := withLocalDeclD `h p fun h => do
+      let side (p : Expr) (y : Expr) (pos : Bool) : MetaM Expr := withLocalDeclD `h p fun h => do
         let mark := (← out.get).size
+        let before ← C.taken.get
+        if pos && !gas then took (← mkEqMPR hc h)
         let pf ← fineProof C fuel R mll out depth y
+        C.taken.set before
         -- a condition about the gas is no hypothesis of the run
         if gas then
           let gs ← out.get
           out.set (gs.extract 0 mark)
           for g in gs.extract mark gs.size do out.modify (·.push g)
         mkLambdaFVars #[h] pf
-      let pa ← side c' a
-      let pb ← side (mkNot c') b
+      let pa ← side c' a true
+      let pb ← side (mkNot c') b false
       return ← applied ``Framed.Fine.ite #[C.pred, C.cs, fuel, R, mll, c, c', x.getArg! 2, a, b, hc, pa, pb]
     if x.isAppOfArity ``Prod.mk 4 then
       let res ← whnfR (x.getArg! 2)
@@ -502,6 +641,48 @@ def fineProof (C : StepCtx) (fuel R mll : Expr) (out : IO.Ref (Array MVarId)) :
             sayDead C.pred e
             return ← applied ``Framed.Fine.throwToHandler #[C.pred, C.cs, fuel, R, mll, e, s, C.predDead, com, refused,
               missed, h, c2]
+    -- a dictionary known well-formed written or read
+    if let some pf ← dictOutcome? C fuel R mll x out then return pf
+    -- a `match` on an optional value the run does not know: split
+    if let some (α, o, f) ← matchOn? ``Option x then
+      if o.isAppOfArity ``Slice.stdAddr 2 then
+        let sl := o.getArg! 0
+        let gv ← projTerm (o.getArg! 1)
+        let read := mkApp2 (mkConst ``Slice.stdAddr) sl gv
+        let branch (v : Expr) : MetaM Expr := do fineProof C fuel R mll out depth (← whnfCore (mkApp f v).headBeta)
+        let none' ← mkAppOptM ``Option.none #[α]
+        let hn ← withLocalDeclD `haddr (← mkEq read none') fun h => do mkLambdaFVars #[h] (← branch none')
+        let hs ← withLocalDeclsD #[(`wc, fun _ => pure (mkConst ``Int)), (`account, fun _ => pure (mkConst ``Nat))] fun xs => do
+          let v ← mkAppM ``Option.some #[← mkAppM ``Prod.mk #[xs[0]!, xs[1]!]]
+          withLocalDeclD `haddr (← mkEq read v) fun h => do
+            withLocalDeclD `haccount (← mkAppM ``LT.lt #[xs[1]!, mkNatLit (2 ^ 256)]) fun h' => do
+              mkLambdaFVars (xs ++ #[h, h']) (← branch v)
+        return ← applied ``Framed.Fine.stdAddr #[C.pred, C.cs, fuel, R, mll, sl, gv, f, hn, hs]
+      let r ← C.simp.runAbstract C.inert o
+      unless r.expr.isAppOf ``Option.none || r.expr.isAppOf ``Option.some do
+        let side (v : Expr) (xs : Array Expr) : MetaM Expr := do
+          withLocalDeclD `ho (← mkEq r.expr v) fun h => do
+            mkLambdaFVars (xs.push h) (← fineProof C fuel R mll out depth (← whnfCore (mkApp f v).headBeta))
+        let hn ← side (← mkAppOptM ``Option.none #[α]) #[]
+        let hs ← withLocalDeclD `key α fun a => do side (← mkAppM ``Option.some #[a]) #[a]
+        return ← applied ``Framed.Fine.option #[C.pred, C.cs, fuel, R, mll, α, o, r.expr, f, ← r.getProof, hn, hs]
+    -- a `match` on the rest of a slice after the address read (`LDMSGADDR`): computed, or split
+    if let some (α, o, f) ← matchOn? ``Except x then
+      if o.isAppOfArity ``Slice.skipMessageAddr 2 then
+        let o' := mkApp2 (mkConst ``Slice.skipMessageAddr) (o.getArg! 0) (← projTerm (o.getArg! 1))
+        let r ← C.simp.runAbstract C.inert o'
+        let branch (v : Expr) : MetaM Expr := do fineProof C fuel R mll out depth (← whnfCore (mkApp f v).headBeta)
+        if r.expr.isAppOf ``Except.ok || r.expr.isAppOf ``Except.error then
+          let pf ← branch r.expr
+          let motive ← withLocalDeclD `o (← inferType o) fun y => do mkLambdaFVars #[y] (← fineOf (mkApp f y).headBeta)
+          return ← mkExpectedTypeHint (mprOf (← fineOf (mkApp f o').headBeta) (← fineOf (mkApp f r.expr).headBeta)
+            (← mkCongrArg motive (← r.getProof)) pf) (← fineOf x)
+        let side (v : Expr) (xs : Array Expr) : MetaM Expr := do
+          withLocalDeclD `hskip (← mkEq r.expr v) fun h => do mkLambdaFVars (xs.push h) (← branch v)
+        let he ← withLocalDeclD `e (mkConst ``Excno) fun e => do
+          side (← mkAppOptM ``Except.error #[mkConst ``Excno, α, e]) #[e]
+        let hs ← withLocalDeclD `rest α fun a => do side (← mkAppOptM ``Except.ok #[mkConst ``Excno, α, a]) #[a]
+        return ← applied ``Framed.Fine.except #[C.pred, C.cs, fuel, R, mll, α, o, r.expr, f, ← r.getProof, he, hs]
     -- anything else: computed by the lemmas of the steps (a call, a jump, a `match`)
     let r ← timed "simp of an outcome" (C.simp.runAbstract C.inert x)
     if r.expr == x then throwError "check_fast_step: the outcome {x}"
@@ -695,6 +876,39 @@ def deadOf? (t cs : Expr) (args : Array Syntax) : MetaM (Option Expr) := do
   if t.isAppOfArity ``KeepsActs 3 then mkAppOptM ``keepsActs_of_cstate #[P, actsOf t, cs, good]
   else mkAppOptM ``keeps_of_cstate #[P, cs, good]
 
+/-- For the continuation `cc` at the end of the condition or of the body of a loop: the theorem of the step
+(TvmLean/Proofs/Exec/FineStep.lean), the continuation it runs again, and whether a number on the stack decides. -/
+def loopRule? (cc : Expr) : Option (Name × Array Expr × Bool) :=
+  if cc.isAppOfArity ``Continuation.whileCond 3 then some (``Framed.runWith_whileCond, #[cc.getArg! 1], true)
+  else if cc.isAppOfArity ``Continuation.whileBody 3 then some (``Framed.runWith_whileBody, #[cc.getArg! 0], false)
+  else if cc.isAppOfArity ``Continuation.untilBody 2 then some (``Framed.runWith_untilBody, #[cc.getArg! 0], true)
+  else if cc.isAppOfArity ``Continuation.againBody 1 then some (``Framed.runWith_againBody, #[cc.getArg! 0], false)
+  else if cc.isAppOfArity ``Continuation.repeatBody 3 then some (``Framed.runWith_repeatBody, #[cc.getArg! 0], false)
+  else none
+
+/-- The names of the implicit hypotheses of the theorem `n`, in order. -/
+def getImplicits (n : Name) : MetaM (Array Name) := do
+  forallTelescope (← getConstInfo n).type fun xs _ => do
+    let mut out := #[]
+    for x in xs do
+      let d ← x.fvarId!.getDecl
+      if d.binderInfo.isImplicit then out := out.push d.userName
+    return out
+
+/-- The variables `xs` of the goal `g` that nothing reads, cleared: not in the goal nor in a hypothesis kept. A fact
+about them alone goes with them. -/
+def clearUnread (g : MVarId) (xs : Array FVarId) : MetaM MVarId := g.withContext do
+  let mut used := (collectFVars {} (← instantiateMVars (← g.getType))).fvarSet
+  let mut drop : Array FVarId := #[]
+  for x in xs.reverse do
+    let d ← x.getDecl
+    let ty ← instantiateMVars d.type
+    if used.contains x || (← isProp ty) then
+      used := (collectFVars { fvarSet := used } ty).fvarSet
+    else drop := drop.push x
+  if drop.isEmpty then return g
+  g.tryClearMany (drop.reverse)
+
 /-- The step of the run in the main goal by `Framed.runWith_fine` and the specification of its
 instruction, with the hints `args`: the goals of the runs that go on. At most `depth` values of
 unknown kind are taken apart in it. -/
@@ -702,7 +916,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
   | 0 => throwError "check_fast_step: too many values of an unknown kind"
   | depth + 1 => withMainContext do
   let g ← getMainGoal
-  let t ← instantiateMVars (← g.getType)
+  let t := (← instantiateMVars (← g.getType)).consumeMData.headBeta
   let some (_, r) ← keepsParts? t | throwError "check_fast_step: not a run"
   unless r.isAppOfArity ``VmState.runWith 3 do throwError "check_fast_step: not a run"
   let fuel := r.getArg! 1
@@ -761,6 +975,53 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
     g.assign (← mkAppOptM ``Framed.runWith_excQuit #[cs, S, s0, e, ← ccEq cc, hs, he, hchain, hcom, hr, hm, pred, predDead, fuel, goal])
     replaceMainGoal [goal.mvarId!]
     return
+  let simps ← timed "stepSimp" (stepSimp args)
+  let mut inert : Array Expr := #[]
+  let mut stk ← field `stack
+  for _ in [0:100000] do
+    unless stk.isAppOfArity ``Array.push 3 do break
+    inert := inert.push stk.appArg!
+    stk := stk.appFn!.appArg!
+  let out ← IO.mkRef #[]
+  let known := (← getLCtx).decls.size
+  let finish (pf : Expr) : TacticM Unit := do
+    g.assign pf
+    -- the gas, the loads and the count of the step before are gone from the state
+    let mut old : Array FVarId := #[]
+    for n in [`gas, `loadedCells, `loadedLibraries, `chksgnCounter] do
+      let e ← field n
+      if e.isFVar then old := old.push e.fvarId!
+    let mut gs : List MVarId := []
+    for g' in ← out.get do
+      let g' ← Exec.joinFuel (← g'.tryClearMany old)
+      -- and what the step made on its way (its own gas, the libraries it refused, what it only read)
+      let made ← g'.withContext do
+        return (← getLCtx).foldl (init := #[]) fun a d => if d.index < known || d.isImplementationDetail then a else a.push d.fvarId
+      gs := gs ++ [← clearUnread g' made]
+    replaceMainGoal gs
+  -- the end of the condition or of the body of a loop
+  if let some (rule, conts, byNumber) := loopRule? cc then
+    let ctx ← IO.mkRef #[]
+    let C : StepCtx := { simp := simps, cs, pred, predDead, state := S, inert, fields, tag := ← g.getTag, taken := ctx }
+    let again := conts[0]!
+    let hb ← Exec.decideProof (← mkEq (← mkAppM ``Continuation.hasC0 #[again]) (mkConst ``Bool.false))
+    let hcc ← ccEq cc
+    let head ← if byNumber then do
+        let top ← field `stack
+        unless top.isAppOfArity ``Array.push 3 && top.appArg!.isAppOfArity ``Value.int 1 &&
+          top.appArg!.appArg!.isAppOfArity ``IntVal.num 1 do throwError "check_fast_step: the number of a loop"
+        let hs ← rflProof (fieldOf ``VmState.stack S) top
+        pure #[some hcc, some hs, some hb]
+      else pure #[some hcc, some hb]
+    let implicit ← getImplicits rule
+    let rule ← mkAppOptM rule (implicit.map (fun n => if n == `cs then some cs else if n == `st then some S else
+      if n == `P then some pred else if n == `fuel then some fuel else none) ++
+      head ++ #[some hchain, some hcom, some hr, some hm, some predDead])
+    let .forallE _ hexTy _ _ ← whnfR (← inferType rule) | throwError "check_fast_step: the theorem"
+    let hex ← forallBoundedTelescope hexTy (some 1) fun xs body => do
+      mkLambdaFVars xs (← fineProof C fuel xs[0]! (body.getArg! 4) out 256 (body.getArg! 5))
+    finish (mkApp rule hex)
+    return
   unless cc.isAppOfArity ``Continuation.ordinary 4 do throwError "check_fast_step: not an ordinary continuation"
   let code := cc.getArg! 0
   unless Exec.isClosed code do throwError "check_fast_step: the code is not known"
@@ -794,24 +1055,6 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
   unless regs.isAppOfArity ``Regs.mk 7 && (regs.getArg! 2).isConstOf ``Continuation.excQuit do
     throwError "check_fast_step: the handler is not excQuit"
   let hcc ← ccEq (mkApp (mkConst ``Continuation.plain) code)
-  let simps ← timed "stepSimp" (stepSimp args)
-  let mut inert : Array Expr := #[]
-  let mut stk ← field `stack
-  for _ in [0:100000] do
-    unless stk.isAppOfArity ``Array.push 3 do break
-    inert := inert.push stk.appArg!
-    stk := stk.appFn!.appArg!
-  let out ← IO.mkRef #[]
-  let finish (pf : Expr) : TacticM Unit := do
-    g.assign pf
-    -- the gas, the loads and the count of the step before are gone from the state
-    let mut old : Array FVarId := #[]
-    for n in [`gas, `loadedCells, `loadedLibraries, `chksgnCounter] do
-      let e ← field n
-      if e.isFVar then old := old.push e.fvarId!
-    let mut gs : List MVarId := []
-    for g' in ← out.get do gs := gs ++ [← Exec.joinFuel (← g'.tryClearMany old)]
-    replaceMainGoal gs
   -- the state an instruction (or the end of a cell) runs from, written out, for `xs` = `g`, `R`
   let before (rest : Expr) (xs : Array Expr) : MetaM Expr := do
     let mut args := S.getAppArgs
@@ -824,7 +1067,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
     return mkAppN S.getAppFn args
   -- a proof of `hex` of a theorem of FineStep.lean, by the outcome `outcome e` of the run `e`
   let outcomes (rule rest : Expr) (tag : Name) (outcome : Expr → MetaM Simp.Result) : MetaM Expr := do
-    let C : StepCtx := { simp := simps, cs, pred, predDead, state := S, inert, fields, tag }
+    let C : StepCtx := { simp := simps, cs, pred, predDead, state := S, inert, fields, tag, taken := ← IO.mkRef #[] }
     let .forallE _ hexTy _ _ ← whnfR (← inferType rule) | throwError "check_fast_step: the theorem"
     let hex ← forallBoundedTelescope hexTy (some 2) fun xs body => do
       let x := body.appArg!
@@ -843,7 +1086,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
       let rule ← mkAppOptM ``Framed.runWith_implicitRet #[cs, S, code, hcc, f.bits, f.refs, hchain, hcom, hr, hm, pred, predDead, fuel]
       finish (← outcomes rule code f.tag fun e => return { expr := e })
     | some (c, hpos, hs) =>
-      let C : StepCtx := { simp := simps, cs, pred, predDead, state := S, inert, fields, tag := f.tag }
+      let C : StepCtx := { simp := simps, cs, pred, predDead, state := S, inert, fields, tag := f.tag, taken := ← IO.mkRef #[] }
       let hc ← mkEqRefl c
       let rule ← mkAppOptM ``Framed.runWith_implicitJmpRef #[cs, S, code, c, hcc, f.bits, f.refs, hpos, hc, hs, hchain, hcom,
         hr, hm, pred, predDead, fuel]
@@ -884,7 +1127,8 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
       let hc2 ← rflProof (fieldOf ``Regs.c2 (fieldOf ``VmState.regs S)) (mkConst ``Continuation.excQuit)
       let rule ← mkAppOptM ``Framed.runWith_commit #[cs, S, code, facts.rest, hat, hr, hm, hc2, pred, predDead, dead', fuel]
       let .forallE _ hokTy _ _ ← whnfR (← inferType rule) | throwError "check_fast_step: the theorem"
-      let C : StepCtx := { simp := simps, cs := cs', pred, predDead := dead', state := S, inert, fields, tag := facts.tag }
+      let taken ← IO.mkRef #[]
+      let C : StepCtx := { simp := simps, cs := cs', pred, predDead := dead', state := S, inert, fields, tag := facts.tag, taken }
       let h ← okLeafAt C fuel
         (fun gas => do return mkAppN S.getAppFn (setField (← before facts.rest #[gas, noLibs]).getAppArgs `cstate cs'))
         (fun gas => forallBoundedTelescope hokTy (some 5) fun xs body => do
@@ -897,10 +1141,50 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
     return
   let rule ← mkAppOptM ``Framed.runWith_fine #[facts.instr, cs, S, code, facts.rest, hat, hr, hm, pred, predDead, fuel]
   let methods := Simp.mkMethods simps.procs stepDischarge false
+  -- the specifications of this module's own (`REWRITESTDADDR`: by the address the slice has; `DICT*MIN`, `DICT*REMMIN`, ...
+  -- on a dictionary known well-formed)
+  let ownSpec? (e : Expr) : MetaM (Option Simp.Result) := do
+    if let some i := facts.instr.find? (·.isAppOfArity ``Instr.dictGetMinMax 1) then
+      let some args5 ← getNatValue? i.appArg! | return none
+      let stk ← field `stack
+      unless stk.isAppOfArity ``Array.push 3 && stk.appArg!.isAppOfArity ``Value.int 1 &&
+        stk.appArg!.appArg!.isAppOfArity ``IntVal.num 1 do return none
+      let under := stk.appFn!.appArg!
+      unless under.isAppOfArity ``Array.push 3 && under.appArg!.isAppOfArity ``Value.cell 1 do return none
+      let nE := stk.appArg!.appArg!.appArg!
+      let some n ← getIntValue? nE | return none
+      let root := under.appArg!.appArg!
+      if n < 0 || Exec.isClosed root then return none
+      let nN := mkNatLit n.toNat
+      let some _ ← wfProof? (← mkAppM ``Option.some #[root]) nN | return none
+      let s := e.appArg!
+      let a := under.appFn!.appArg!
+      let hs ← rflProof (fieldOf ``VmState.stack s) stk
+      let pf ← mkAppM ``Framed.run_minMax #[s, a, root, nE, i.appArg!, hs]
+      let .forallE _ hn _ _ ← whnfR (← inferType pf) | return none
+      let pf := mkApp pf (← mkDecideProof hn)
+      let some (_, _, rhs) := (← inferType pf).eq? | return none
+      -- the flags as they are
+      let walk := rhs.getArg! 3
+      let flag (k : Nat) : Expr := toExpr (args5 &&& k == k)
+      let walk := mkAppN walk.getAppFn #[walk.getArg! 0, nN, flag 8, toExpr (args5 &&& 2 != 2), flag 16, flag 1, flag 4]
+      let rhs := mkAppN rhs.getAppFn (rhs.getAppArgs.set! 3 walk)
+      return some { expr := rhs, proof? := some (← mkExpectedTypeHint pf (← mkEq e rhs)) }
+    let some q := facts.instr.find? (·.isAppOfArity ``TonEnvInstr.rewriteStdAddr 1) | return none
+    let stk ← field `stack
+    unless stk.isAppOfArity ``Array.push 3 && stk.appArg!.isAppOfArity ``Value.slice 1 do return none
+    let sl := stk.appArg!.appArg!
+    if Exec.isClosed sl then return none
+    let s := e.appArg!
+    let hs ← rflProof (fieldOf ``VmState.stack s) stk
+    let pf ← mkAppM ``run_rewriteStdAddr #[s, stk.appFn!.appArg!, sl, q.appArg!, hs]
+    let some (_, _, rhs) := (← inferType pf).eq? | return none
+    return some { expr := rhs, proof? := some pf }
   let noSpec ← IO.mkRef false
   let mark ← deadMark
   try
     finish (← outcomes rule facts.rest facts.tag fun e => do
+      if let some res ← ownSpec? e then return res
       let (r?, _) ← Simp.SimpM.run simps.ctx {} methods (Exec.applySpec e)
       let some res := r? | noSpec.set true; throwError "check_fast_step: no specification"
       return res)

@@ -168,6 +168,11 @@ def RunsRule (code : Cell) (P : Option Cell → Prop) (A : Env → Cell → Prop
       KeepsActs P (fun c4 c5 => A e c5 ∧ R e (data.getD Cell.empty) c4 c5) (VmState.runWith execInstr fuel
         (start code (data.getD Cell.empty) e.stack (.tuple params) gl gm gc e.gv libs mdd mll lc))
 
+/-- The runs of any global version, of some. -/
+theorem RunsRule.anyVersion {code : Cell} {P : Option Cell → Prop} {A : Env → Cell → Prop} {R : Env → Cell → Cell → Cell → Prop}
+    {K : MsgKind → Prop} {G : Nat → Prop} (h : RunsRule code P A R K (0 ≤ ·)) : RunsRule code P A R K G :=
+  fun e hk hwf _ => h e hk hwf (Nat.zero_le _)
+
 /-- Tick-tock (`RunsRule`). -/
 def TickTock (k : MsgKind) : Prop := k = .tick ∨ k = .tock
 

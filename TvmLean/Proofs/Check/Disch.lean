@@ -149,9 +149,23 @@ def dischargeReduced? (p : Expr) : MetaM (Option Expr) := do
     return some (mkConst (← mkAuxLemma [] p (← mkDecideProof p)))
   catch _ => return none
 
+/-- `Dict.WF root n`: a hypothesis on the root with a length that computes to `n` (`Int.toNat 256`), or the empty
+dictionary. -/
+def dischargeWF? (p : Expr) : MetaM (Option Expr) := do
+  let root := p.getArg! 0
+  if (← whnfR root).isAppOfArity ``Option.none 1 then return some (← mkExpectedTypeHint (← mkAppM ``Dict.WF.empty #[p.appArg!]) p)
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let ty ← instantiateMVars d.type
+    unless ty.isAppOfArity ``Dict.WF 2 do continue
+    unless ← withReducible (isDefEq (ty.getArg! 0) root) do continue
+    if ← withTransparency .default (isDefEq ty.appArg! p.appArg!) then return some (← mkExpectedTypeHint d.toExpr p)
+  return none
+
 /-- A proof of the condition `p` of a lemma of a step, if it is found (see the module docstring). -/
 def dischargeProp? (p : Expr) : MetaM (Option Expr) := do
   let p := (← instantiateMVars p).consumeMData
+  if p.isAppOfArity ``Dict.WF 2 && !p.hasMVar then return ← dischargeWF? p
   let some p' ← reduceProjs? p | dischargeReduced? p
   let some pf ← dischargeReduced? p' | return none
   return some (← mkExpectedTypeHint pf p)

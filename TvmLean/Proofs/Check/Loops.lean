@@ -157,7 +157,14 @@ def closeUserFact (g : MVarId) (args : Array Syntax) : TacticM Bool := do
             let t0 ← IO.monoMsNow
             let s ← saveState
             let left ← closeData (← g'.replaceTargetDefEq ty'.headBeta) sepArgs
-            if left.isEmpty then closed := true else s.restore
+            if left.isEmpty then closed := true
+            else
+              if check.progress.get (← getOptions) then
+                for l in left do
+                  if ← l.isAssigned then continue
+                  let f ← l.withContext do ppExpr (← instantiateMVars (← l.getType))
+                  progressLine s!"  not shown of the data: {(toString f).take 600}"
+              s.restore
             debugLine t0 s!"closeUserFact: {n} unfolded, closeData: {closed}"
     for c in lastClosers do
       if closed then break

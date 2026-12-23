@@ -3,7 +3,6 @@
 -- ../highload-wallet-v2.lean in the vocabulary of layouts (TvmLean/Proofs/Layout/Field.lean): no definition of the
 -- data, no hint, no lemma. The loop over the messages of the query and the cleanup loop, which changes the time
 -- cleaned and the old queries, have their invariants found by the run (TvmLean/Proofs/Check/AutoLoop.lean).
--- Not proved in this form yet.
 -- contract-check: invariant Inv key sub
 -- contract-check: params (key sub : Nat)
 
