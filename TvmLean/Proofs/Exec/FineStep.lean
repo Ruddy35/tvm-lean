@@ -613,6 +613,153 @@ theorem runWith_excQuit {cs : CommittedState} {st : VmState} {s : Stack} {e : In
   rw [e2]
   exact h
 
+/-! ## The continuations of a loop
+
+A step at the end of a loop's condition or body (C++ `WhileCont::jump`, `UntilCont::jump`, ...): no instruction
+runs, the run goes on in the body, in the condition or after the loop. The next body or condition has no `c0` of
+its own (`hasC0`), as the code of a `PUSHCONT` has none. -/
+
+/-- A step that only jumps: to `x` what `VmState.jumped` gives. -/
+private theorem runWith_jumped {cs : CommittedState} {st : VmState} (hcom : st.cstate = cs)
+    (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[]) {P : StepResult → Prop}
+    (hP : ∀ r : StepResult, r.state.cstate = cs → P r) {fuel : Nat} (t : Array BitString → VmState)
+    (hstep : ∀ R, VmState.stepOnceWith execInstr { st with librariesRefused := R, librariesMissed := #[] } = (t R).jumped)
+    (hchain : ∀ R, (t R).chainJumps < freeNestedContJump)
+    (hex : ∀ R, Fine P cs fuel R st.maxLibraryLoads (.ok (), { t R with chainJumps := (t R).chainJumps + 1 })) :
+    P (VmState.runWith execInstr fuel st) := by
+  refine runWith_once hcom hr hm hP (fun R => ?_)
+  rw [hstep, VmState.jumped, VmState.jumpRanOut_of_lt _ (hchain R), if_neg (by decide), VmState.countJump_of_lt _ (hchain R)]
+  obtain ⟨h1, h2, h3, h4⟩ := hex R
+  exact once_continue h2 h3 h4
+
+/-- The state `st` with the stack `s`, the register `c0` and the continuation `cc`, the libraries `R` refused. -/
+def loopTo (st : VmState) (s : Stack) (c0 cc : Continuation) (R : Array BitString) : VmState :=
+  { st with stack := s, regs := { st.regs with c0 := c0 }, cc := cc, librariesRefused := R, librariesMissed := #[] }
+
+/-- The state after a jump of a loop from `st`. -/
+def looped (st : VmState) (s : Stack) (c0 cc : Continuation) (R : Array BitString) : VmState :=
+  { loopTo st s c0 cc R with chainJumps := st.chainJumps + 1 }
+
+private theorem popBool_num (st : VmState) (s : Stack) (n : Int) (hs : st.stack = s.push (.int (.num n))) :
+    VM.popBool.run st = (.ok (n != 0), { st with stack := s }) := by
+  unfold VM.popBool
+  vm_simp [hs, VM.popInt, IntVal.toBool?]
+  rfl
+
+private theorem step_whileCond {st : VmState} {cond body after : Continuation} {s : Stack} {n : Int}
+    (hcc : st.cc = .whileCond cond body after) (hs : st.stack = s.push (.int (.num n))) (hb : body.hasC0 = false) :
+    st.stepOnceWith execInstr = if n = 0 then VmState.jumped { st with stack := s, cc := after } else
+      VmState.jumped { st with stack := s, regs := { st.regs with c0 := .whileBody cond body after }, cc := body } := by
+  unfold VmState.stepOnceWith
+  rw [hcc]
+  dsimp only
+  rw [popBool_num st s n hs]
+  by_cases hn : n = 0
+  · simp only [hn, bne_self_eq_false, if_true]
+  · have h : (n != 0) = true := by simpa using hn
+    simp only [h, hn, hb, Bool.false_eq_true, if_false]
+
+private theorem step_untilBody {st : VmState} {body after : Continuation} {s : Stack} {n : Int}
+    (hcc : st.cc = .untilBody body after) (hs : st.stack = s.push (.int (.num n))) (hb : body.hasC0 = false) :
+    st.stepOnceWith execInstr = if n = 0 then
+      VmState.jumped { st with stack := s, regs := { st.regs with c0 := .untilBody body after }, cc := body }
+      else VmState.jumped { st with stack := s, cc := after } := by
+  unfold VmState.stepOnceWith
+  rw [hcc]
+  dsimp only
+  rw [popBool_num st s n hs]
+  by_cases hn : n = 0
+  · simp only [hn, bne_self_eq_false, if_true, hb, Bool.false_eq_true, if_false]
+  · have h : (n != 0) = true := by simpa using hn
+    simp only [h, hn, if_false]
+
+private theorem step_whileBody {st : VmState} {cond body after : Continuation}
+    (hcc : st.cc = .whileBody cond body after) (hb : cond.hasC0 = false) :
+    st.stepOnceWith execInstr = VmState.jumped { st with regs := { st.regs with c0 := .whileCond cond body after }, cc := cond } := by
+  unfold VmState.stepOnceWith
+  rw [hcc]
+  simp only [hb, Bool.false_eq_true, if_false]
+
+private theorem step_againBody {st : VmState} {body : Continuation} (hcc : st.cc = .againBody body) (hb : body.hasC0 = false) :
+    st.stepOnceWith execInstr = VmState.jumped { st with regs := { st.regs with c0 := .againBody body }, cc := body } := by
+  unfold VmState.stepOnceWith
+  rw [hcc]
+  simp only [hb, Bool.false_eq_true, if_false]
+
+private theorem step_repeatBody {st : VmState} {body after : Continuation} {count : Nat}
+    (hcc : st.cc = .repeatBody body after count) (hb : body.hasC0 = false) :
+    st.stepOnceWith execInstr = if count = 0 then VmState.jumped { st with cc := after } else
+      VmState.jumped { st with regs := { st.regs with c0 := .repeatBody body after (count - 1) }, cc := body } := by
+  unfold VmState.stepOnceWith
+  rw [hcc]
+  simp only [hb, Bool.false_eq_true, if_false]
+
+variable {cs : CommittedState} {st : VmState} {P : StepResult → Prop} {fuel : Nat}
+
+/-- **The end of the condition of a `WHILE`**, its number `n` on the stack. -/
+theorem runWith_whileCond {cond body after : Continuation} {s : Stack} {n : Int}
+    (hcc : st.cc = .whileCond cond body after) (hs : st.stack = s.push (.int (.num n))) (hb : body.hasC0 = false)
+    (hchain : st.chainJumps < freeNestedContJump) (hcom : st.cstate = cs) (hr : st.librariesRefused = #[])
+    (hm : st.librariesMissed = #[]) (hP : ∀ r : StepResult, r.state.cstate = cs → P r)
+    (hex : ∀ R, Fine P cs fuel R st.maxLibraryLoads
+      (if n = 0 then (.ok (), looped st s st.regs.c0 after R) else (.ok (), looped st s (.whileBody cond body after) body R))) :
+    P (VmState.runWith execInstr fuel st) := by
+  have hstep := fun R => step_whileCond (st := { st with librariesRefused := R, librariesMissed := #[] }) hcc hs hb
+  by_cases hn : n = 0
+  · simp only [if_pos hn] at hex hstep
+    exact runWith_jumped hcom hr hm hP (fun R => loopTo st s st.regs.c0 after R) hstep (fun _ => hchain) hex
+  · simp only [if_neg hn] at hex hstep
+    exact runWith_jumped hcom hr hm hP (fun R => loopTo st s (.whileBody cond body after) body R) hstep (fun _ => hchain) hex
+
+/-- **The end of the body of a `WHILE`**: the condition again. -/
+theorem runWith_whileBody {cond body after : Continuation} (hcc : st.cc = .whileBody cond body after) (hb : cond.hasC0 = false)
+    (hchain : st.chainJumps < freeNestedContJump) (hcom : st.cstate = cs) (hr : st.librariesRefused = #[])
+    (hm : st.librariesMissed = #[]) (hP : ∀ r : StepResult, r.state.cstate = cs → P r)
+    (hex : ∀ R, Fine P cs fuel R st.maxLibraryLoads (.ok (), looped st st.stack (.whileCond cond body after) cond R)) :
+    P (VmState.runWith execInstr fuel st) :=
+  runWith_jumped hcom hr hm hP (fun R => loopTo st st.stack (.whileCond cond body after) cond R)
+    (fun R => step_whileBody (st := { st with librariesRefused := R, librariesMissed := #[] }) hcc hb) (fun _ => hchain) hex
+
+/-- **The end of the body of an `UNTIL`**, its number `n` on the stack. -/
+theorem runWith_untilBody {body after : Continuation} {s : Stack} {n : Int}
+    (hcc : st.cc = .untilBody body after) (hs : st.stack = s.push (.int (.num n))) (hb : body.hasC0 = false)
+    (hchain : st.chainJumps < freeNestedContJump) (hcom : st.cstate = cs) (hr : st.librariesRefused = #[])
+    (hm : st.librariesMissed = #[]) (hP : ∀ r : StepResult, r.state.cstate = cs → P r)
+    (hex : ∀ R, Fine P cs fuel R st.maxLibraryLoads
+      (if n = 0 then (.ok (), looped st s (.untilBody body after) body R) else (.ok (), looped st s st.regs.c0 after R))) :
+    P (VmState.runWith execInstr fuel st) := by
+  have hstep := fun R => step_untilBody (st := { st with librariesRefused := R, librariesMissed := #[] }) hcc hs hb
+  by_cases hn : n = 0
+  · simp only [if_pos hn] at hex hstep
+    exact runWith_jumped hcom hr hm hP (fun R => loopTo st s (.untilBody body after) body R) hstep (fun _ => hchain) hex
+  · simp only [if_neg hn] at hex hstep
+    exact runWith_jumped hcom hr hm hP (fun R => loopTo st s st.regs.c0 after R) hstep (fun _ => hchain) hex
+
+/-- **The end of the body of an `AGAIN`**: the body again. -/
+theorem runWith_againBody {body : Continuation} (hcc : st.cc = .againBody body) (hb : body.hasC0 = false)
+    (hchain : st.chainJumps < freeNestedContJump) (hcom : st.cstate = cs) (hr : st.librariesRefused = #[])
+    (hm : st.librariesMissed = #[]) (hP : ∀ r : StepResult, r.state.cstate = cs → P r)
+    (hex : ∀ R, Fine P cs fuel R st.maxLibraryLoads (.ok (), looped st st.stack (.againBody body) body R)) :
+    P (VmState.runWith execInstr fuel st) :=
+  runWith_jumped hcom hr hm hP (fun R => loopTo st st.stack (.againBody body) body R)
+    (fun R => step_againBody (st := { st with librariesRefused := R, librariesMissed := #[] }) hcc hb) (fun _ => hchain) hex
+
+/-- **The end of the body of a `REPEAT`**, `count` more to run. -/
+theorem runWith_repeatBody {body after : Continuation} {count : Nat} (hcc : st.cc = .repeatBody body after count)
+    (hb : body.hasC0 = false) (hchain : st.chainJumps < freeNestedContJump) (hcom : st.cstate = cs)
+    (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[]) (hP : ∀ r : StepResult, r.state.cstate = cs → P r)
+    (hex : ∀ R, Fine P cs fuel R st.maxLibraryLoads
+      (if count = 0 then (.ok (), looped st st.stack st.regs.c0 after R)
+        else (.ok (), looped st st.stack (.repeatBody body after (count - 1)) body R))) :
+    P (VmState.runWith execInstr fuel st) := by
+  have hstep := fun R => step_repeatBody (st := { st with librariesRefused := R, librariesMissed := #[] }) hcc hb
+  by_cases hn : count = 0
+  · simp only [if_pos hn] at hex hstep
+    exact runWith_jumped hcom hr hm hP (fun R => loopTo st st.stack st.regs.c0 after R) hstep (fun _ => hchain) hex
+  · simp only [if_neg hn] at hex hstep
+    exact runWith_jumped hcom hr hm hP (fun R => loopTo st st.stack (.repeatBody body after (count - 1)) body R) hstep
+      (fun _ => hchain) hex
+
 /-- The facts of a place of the code as one equation, which the kernel checks at once: the bits left, the
 opcode, the instruction decoded. -/
 theorem code_facts {code : Slice} {b opcode : Nat} {d : Except Excno (Instr × Nat × Slice)}
