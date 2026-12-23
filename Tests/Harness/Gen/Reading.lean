@@ -18,6 +18,9 @@ Oracle cases for the differences found by reading the model next to C++ (`docs/a
   (vm.cpp:389, 399).
 * `flat-gas-prices`: `gas_prices#dd` inside `gas_flat_pfx#d1` does not parse (`do_get_gas_limits_prices`,
   mc-config.cpp:795-806): cell_und.
+* `lost-libraries`: a child VM that runs out of gas paying its free gas in `RUNVM` with isolated gas ends
+  without its libraries, and so does its parent (vm.cpp:733-749, 776-777): a library cell is not found
+  after it, before version 10.
 -/
 
 namespace Tests.Gen.Reading
@@ -92,6 +95,25 @@ private def gasPriceCases (suite : String) (op : Instr) : Array OracleCase := Id
               initStack := #[iv 300, iv (if mc then -1 else 0)] }
   return out
 
+/-- `CHKSIGNU` (4000 of free gas), a child of 1000 gas whose own `RUNVM` with isolated gas pays it and runs
+out, then a library cell loaded. -/
+private def lostLibraries (suite : String) : Array OracleCase := Id.run do
+  let lib := Cell.mkOrdinary (natToBits 0xabcd 16) #[]
+  let sig := Cell.mkOrdinary (Array.replicate 512 false) #[]
+  let sl (c : Cell) : Instr := .pushSliceConst (Slice.ofCell c)
+  let mut out : Array OracleCase := #[]
+  for inner in [128, 0, 128 + 4 + 32] do
+    for limit in ([1000, 5000] : List Int) do
+      let data : Array Instr := if inner &&& 4 = 4 then #[.newc, .endc] else #[]
+      let child := codeOf (#[pi 0, sl Cell.empty] ++ data ++ #[.contExt (.runvm inner)])
+      out := out.push
+        { name := s!"oracle/reading/lost-libraries/inner{inner}/limit{limit}", instr := { name := suite },
+          codeCell? := some (codeOf #[.cryptoOp .chkSignU, .pop 0, pi 0, sl child, pi limit,
+            .contExt (.runvm 8), .xchg0 3, .ctos]),
+          initStack := #[.cell (Tests.Gen.VmCore.libCell lib), iv 0, .slice (Slice.ofCell sig), iv 5],
+          initLibraries := #[Tests.Gen.VmCore.libCollection #[lib]] }
+  return out
+
 /-- The cases of the suite named `suite`. -/
 def casesFor (suite : String) : Array OracleCase :=
   match suite with
@@ -116,6 +138,7 @@ def casesFor (suite : String) : Array OracleCase :=
       sweep suite "handler-nargs" (closure (k #[pi 0]) 3 ++ #[.popCtr 2, .throw 77]) 60 170
   | "THROWARG" =>
       sweep suite "handler-nargs" (closure (k #[pi 0]) 3 ++ #[.popCtr 2, pi 5, .throwArg 77]) 80 170
+  | "RUNVM" => lostLibraries suite
   | "GETGASFEE" => gasPriceCases suite (.tonEnvOp .getGasFee)
   | "GETGASFEESIMPLE" => gasPriceCases suite (.tonEnvOp .getGasFeeSimple)
   | _ => #[]
