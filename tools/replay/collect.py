@@ -14,20 +14,26 @@ transactions, `k` of its accounts (different operations first) and all their tra
 every `j`-th, the masterchain block itself (tick-tock); `e` more blocks with messages to the elector. `r` more points look at `b`
 consecutive shard blocks each and take the accounts whose transactions end in a way seen less than three times
 in the era (`outcome`: statuses, exit and action codes, bounce), so that the rare ones come in.
+{"era": name, "at": [[wc, shard, seqno, lt, key], ...]}: the accounts of these blocks with a transaction of that lt and
+outcome (`outcomes.py`, which finds them in an index of the whole history).
 
-DIR/records/<era>.jsonl: one record per account and block,
+`--part i/n`: the i-th of n processes that share the plan and DIR (the reading of blocks is most of the work).
+
+DIR/records/<era>.<i>.jsonl: one record per account and block,
   {"era", "block": [wc, shard, seqno, root, file], "mc": seqno of the masterchain block referred to, "gv",
    "utime", "block_lt", "seed", "config", "libs", "prev_blocks", "wc", "addr",
    "account": ShardAccount before the first transaction (base64), "txs": [transaction cells (base64)]}
 where config, libs and prev_blocks are hashes of cells in DIR/cells/<hash>.boc (libs and prev_blocks may be
-null)."""
+null: prev_blocks if nothing in the code can read them)."""
 import argparse
 import base64
 import collections
+import fcntl
 import json
 import os
 import random
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -38,8 +44,9 @@ from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from blocks import (MC, MC_SHARD, Block, Transaction, config_param, describe, global_version, message_op,  # noqa: E402
                     shard_account, shards_of, vm_stack_entry_prev_blocks)
-from cells import LIBRARY, Builder, dict_build, parse, serialize  # noqa: E402
+from cells import LIBRARY, Builder, Cell, dict_build, parse, serialize  # noqa: E402
 from lite import Lite, LsError  # noqa: E402
+from outcomes import matches  # noqa: E402
 
 ACCOUNT_NONE = Builder().uint(0, 1).cell()
 
@@ -57,6 +64,46 @@ def library_refs(root, out):
         stack += c.refs
 
 
+# PREVMCBLOCKS, PREVKEYBLOCK, PREVMCBLOCKS_100; GETPARAM 13; GETPARAMLONG 13
+PREV_BLOCKS = ["111110000011010000", "1111100000101101", "111110001000000100001101"]
+
+
+def may_read_prev_blocks(roots, limit=4000):
+    """Whether there is an instruction that takes c7[13] at any bit of the cells under `roots`. The previous blocks are 32
+    queries, and few contracts look at them; one that does and is missed here shows as a difference between C++ and the
+    chain."""
+    seen, stack = set(), list(roots)
+    while stack and len(seen) < limit:
+        c = stack.pop()
+        if id(c) in seen:
+            continue
+        seen.add(id(c))
+        if c.nbits >= 16:
+            bits = bin(1 << 8 * len(c.data) | int.from_bytes(c.data, "big"))[3:]
+            if any(p in bits for p in PREV_BLOCKS):
+                return True
+        stack += c.refs
+    return False
+
+
+def library_path(proof, have):
+    """The dictionary of the public libraries as far as a proof of the masterchain state shows it, for the versions before 4,
+    where a look-up is charged for every cell on its way (`VmState::load_library`, crypto/vm/vm.cpp): the libraries of `have`
+    at their places, an empty cell for everything else."""
+    s = parse(proof)[0].refs[0].refs[2].slice()
+    s.uint(128)
+    for _ in range(2):
+        s.grams()
+        s.maybe_ref()
+
+    def copy(c):
+        if c.special:
+            return have.get(c.data[2:34]) or Builder().cell()
+        return have.get(c.hash()) or Cell(c.data, c.nbits, [copy(r) for r in c.refs])
+    root = s.maybe_ref()
+    return copy(root) if root is not None else None
+
+
 def outcome(tx):
     """What a transaction did, as far as it is told without its state: the key of the search for rare ones."""
     d = describe(tx.cell)
@@ -68,19 +115,25 @@ def outcome(tx):
 
 
 class Tonapi:
-    """The liteserver queries of tonapi.io, without a key: one request in 1.2 s. For blocks and states the public
-    archive liteservers do not hold (from the end of October 2026 to the day before today)."""
+    """The liteserver queries of tonapi.io, without a key: one request in 1.2 s, of all the processes on this machine
+    together. For blocks and states the public archive liteservers do not hold (from the end of October 2026 to the day
+    before today)."""
 
     def __init__(self):
-        self.lock, self.last = threading.Lock(), 0.0
+        self.lock = open(os.path.join(tempfile.gettempdir(), "replay-tonapi.lock"), "a+")
+        self.threads = threading.Lock()
 
-    def get(self, path):
-        with self.lock:
+    def get(self, path, api="liteserver/"):
+        with self.threads:
             for attempt in range(4):
-                time.sleep(max(0.0, self.last + 1.2 - time.time()))
-                self.last = time.time()
+                fcntl.flock(self.lock, fcntl.LOCK_EX)
                 try:
-                    req = urllib.request.Request("https://tonapi.io/v2/liteserver/" + path,
+                    time.sleep(max(0.0, min(1.2, os.fstat(self.lock.fileno()).st_mtime + 1.2 - time.time())))
+                    os.utime(self.lock.fileno())
+                finally:
+                    fcntl.flock(self.lock, fcntl.LOCK_UN)
+                try:
+                    req = urllib.request.Request("https://tonapi.io/v2/" + api + path,
                                                  headers={"User-Agent": "python", "Accept": "application/json"})
                     with urllib.request.urlopen(req, timeout=30) as r:
                         return json.loads(r.read())
@@ -95,6 +148,10 @@ class Tonapi:
 
     def block(self, b):
         return bytes.fromhex(self.get("get_block/" + self.name(b))["data"])
+
+    def lookup(self, wc, shard, seqno):
+        r = self.get("(%d,%016x,%d)" % (wc, shard % (1 << 64), seqno), "blockchain/blocks/")
+        return wc, shard, seqno, bytes.fromhex(r["root_hash"]), bytes.fromhex(r["file_hash"])
 
     def account(self, b, wc, addr):
         r = self.get("get_account_state/%d:%s?target_block=%s" % (wc, addr.hex(), self.name(b)))
@@ -147,7 +204,7 @@ class Collector:
         return Block(self.ask("block", id_), id_)
 
     def config(self, mc):
-        """(hash, root, key block seqno) of the configuration in the state after the masterchain block `mc`."""
+        """(hash, global version, key block seqno) of the configuration in the state after the masterchain block `mc`."""
         if mc not in self.keyinfo:
             b = self.load(self.mc_id(mc))
             self.keyinfo[mc] = mc if b.key_block else b.prev_key_seqno
@@ -157,7 +214,7 @@ class Collector:
                 root = self.zerostate_config(mc)
             else:
                 root = self.load(self.mc_id(key)).config()
-            self.cfg[key] = (self.save(root), root)
+            self.cfg[key] = (self.save(root), global_version(root)[0])
         return self.cfg[key] + (key,)
 
     def zerostate_config(self, mc):
@@ -183,13 +240,13 @@ class Collector:
             self.prev[mc, gv >= 9] = self.save(vm_stack_entry_prev_blocks(last, self.mc_id(key), hundreds))
         return self.prev[mc, gv >= 9]
 
-    def libs(self, mc, roots):
-        want, have, missing = set(), {}, set()
+    def libs(self, mc, roots, gv):
+        want, have, missing, proofs = set(), {}, set(), []
         for r in roots:
             library_refs(r, want)
         while want:
             try:
-                got = self.ls().libraries(self.mc_id(mc), sorted(want))
+                got = self.ls().libraries(self.mc_id(mc), sorted(want), proofs)
             except LsError as e:
                 if "gc'd" not in e.msg:
                     raise
@@ -205,6 +262,8 @@ class Collector:
                 have[h] = c
                 library_refs(c, new)
             want = new - set(have) - missing
+        if have and gv < 4 and len(proofs) == 1:
+            return self.save(library_path(proofs[0], have))
         d = dict_build({int.from_bytes(h, "big"): (lambda b, c=c: b.add_ref(c)) for h, c in have.items()}, 256)
         return self.save(d) if d else None
 
@@ -221,13 +280,16 @@ class Collector:
         mc = blk.master_ref[1] if blk.not_master else blk.prev[0][1]
         if blk.not_master:
             self.ids[mc] = (MC, MC_SHARD, mc, blk.master_ref[2], blk.master_ref[3])
-        cfg_hash, cfg, key = self.config(mc)
-        gv = global_version(cfg)[0]
-        prev = self.prev_blocks(mc, key, gv)
+        cfg_hash, gv, key = self.config(mc)
         out = []
         for addr, txs in picked:
             acc = self.account(blk, addr, txs[0])
-            libs = self.libs(mc, [acc] + [t.in_msg for t in txs if t.in_msg])
+            code = acc.refs[0].refs + [t.in_msg for t in txs if t.in_msg]
+            libs = self.libs(mc, [acc] + [t.in_msg for t in txs if t.in_msg], gv)
+            if libs:
+                with open("%s/cells/%s.boc" % (self.out, libs), "rb") as f:
+                    code += parse(f.read())
+            prev = self.prev_blocks(mc, key, gv) if may_read_prev_blocks(code) else None
             out.append({"era": era, "block": [blk.wc, blk.shard, blk.seqno, blk.id[3].hex(), blk.id[4].hex()], "mc": mc,
                         "gv": gv, "utime": blk.utime, "block_lt": blk.start_lt, "seed": blk.rand_seed.hex(),
                         "config": cfg_hash, "libs": libs, "prev_blocks": prev, "wc": blk.wc, "addr": addr.hex(),
@@ -285,6 +347,28 @@ class Collector:
             id_ = rng.choice(blk.prev_ids())
         return out
 
+    def at_point(self, era, rng, block, wants):
+        """The accounts of `block` (wc, shard, seqno) with a transaction [lt, key] of `wants`; if key is null (a random
+        transaction), four others of a workchain block too."""
+        wc, shard, seqno = block
+        try:
+            id_ = self.ls().lookup(wc, shard, seqno=seqno)
+        except LsError as e:
+            if "not in db" not in e.msg and "not found" not in e.msg:
+                raise
+            id_ = self.tonapi.lookup(wc, shard, seqno)
+        blk = self.load(id_)
+        picked, accs = [], self.transactions(blk)
+        for lt, key in wants:
+            found = [a for a in accs if len(a[1]) <= 400 and any(
+                t.lt == lt and (key is None or matches(t.cell, wc, key)) for t in a[1])]
+            if not found:
+                print("NOT FOUND", era, block, lt, key, flush=True)
+            picked += [a for a in found[:1] if a[0] not in [b[0] for b in picked]]
+        if wc == 0 and any(key is None for _, key in wants):
+            picked += [a for a in self.pick(rng, accs, 5) if a[0] not in [b[0] for b in picked]][:4]
+        return self.records(era, blk, picked)
+
     def mc_point(self, era, mc):
         blk = self.load(self.mc_id(mc))
         return self.records(era, blk, [a for a in self.transactions(blk) if len(a[1]) <= 12])
@@ -292,7 +376,8 @@ class Collector:
     def election_point(self, era, rng, mc):
         """A masterchain block with a message to the elector, in the time of the elections before the end of the
         current validator set."""
-        _, cfg, _ = self.config(mc)
+        with open("%s/cells/%s.boc" % (self.out, self.config(mc)[0]), "rb") as f:
+            cfg = parse(f.read())[0]
         p15, p34 = config_param(cfg, 15).slice(), config_param(cfg, 34).slice()
         _, start, end = p15.uint(32), p15.uint(32), p15.uint(32)
         p34.uint(8 + 32)
@@ -318,13 +403,20 @@ def main():
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--interval", type=float, default=0.05, help="least time between two queries of a connection, s")
     ap.add_argument("--seed", default="1")
+    ap.add_argument("--part", default="0/1")
+    ap.add_argument("--start", type=int, default=0, help="leave out the first points (of a run that was stopped)")
     a = ap.parse_args()
+    part, parts = (int(x) for x in a.part.split("/"))
     servers = json.load(open(a.servers))["liteservers"]
     col = Collector([servers[int(i)] for i in a.index.split(",")], a.out, a.interval)
     jobs = []
     for e in json.load(open(a.plan)):
         rng = random.Random("%s %s" % (a.seed, e["era"]))
-        for i in range(e["points"]):
+        at = collections.defaultdict(list)
+        for wc, shard, seqno, lt, key in e.get("at", []):
+            at[wc, shard, seqno].append((lt, key))
+        jobs += [(e["era"], "at", b, w) for b, w in at.items()]
+        for i in range(e.get("points", 0)):
             mc = rng.randrange(e["from"], e["to"])
             jobs.append((e["era"], "shard", mc, e.get("accounts", 4)))
             if e.get("mc_every") and i % e["mc_every"] == 0:
@@ -340,14 +432,14 @@ def main():
         rng = random.Random("%s %s" % (a.seed, job))
         try:
             recs = (col.shard_point(era, rng, mc, k) if what == "shard" else col.mc_point(era, mc) if what == "mc"
-                    else col.rare_point(era, rng, mc, k) if what == "rare" else col.election_point(era, rng, mc))
+                    else col.at_point(era, rng, mc, k) if what == "at" else col.rare_point(era, rng, mc, k) if what == "rare" else col.election_point(era, rng, mc))
         except (LsError, ConnectionError, ValueError, IndexError, AttributeError) as e:
             with wlock:
                 count[2] += 1
                 print("FAILED", job, repr(e), traceback.extract_tb(e.__traceback__)[-1][1:3], flush=True)
             return
         with wlock:
-            with open("%s/records/%s.jsonl" % (a.out, era), "a") as f:
+            with open("%s/records/%s.%d.jsonl" % (a.out, era, part), "a") as f:
                 for r in recs:
                     f.write(json.dumps(r) + "\n")
             count[0] += 1
@@ -356,6 +448,7 @@ def main():
                 print("%d of %d points, %d transactions, %d failed, %d queries" % (
                     count[0], len(jobs), count[1], count[2], sum(c.calls for c in col.clients)), flush=True)
     random.Random(a.seed).shuffle(jobs)
+    jobs = jobs[part::parts][a.start:]
     with ThreadPoolExecutor(a.threads) as ex:
         list(ex.map(run, jobs))
     print("done: %d points, %d transactions, %d failed" % tuple(count))

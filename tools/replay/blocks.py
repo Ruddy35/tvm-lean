@@ -1,5 +1,7 @@
 """The parts of a TON block that a transaction depends on (crypto/block/block.tlb): the header, the random
 seed, the transactions of every account, the shards of a masterchain block, the configuration."""
+import hashlib
+
 from cells import Builder, Slice, dict_get, dict_items, parse
 
 MC, MC_SHARD = -1, -(1 << 63)
@@ -21,11 +23,11 @@ def signed64(x):
 
 
 class Block:
-    """`id` is (workchain, shard, seqno, root hash, file hash); the root hash is checked."""
+    """`id` is (workchain, shard, seqno, root hash, file hash); the hash of the file is checked, or of the root."""
 
     def __init__(self, boc, id_=None):
         self.root = parse(boc)[0]
-        if id_ and self.root.hash() != id_[3]:
+        if id_ and hashlib.sha256(boc).digest() != id_[4] and self.root.hash() != id_[3]:
             raise ValueError("the block does not have the hash asked for")
         self.id = id_
         s = self.root.slice()

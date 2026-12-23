@@ -12,6 +12,7 @@ import argparse
 import base64
 import collections
 import ctypes
+import fileinput
 import glob
 import json
 import multiprocessing
@@ -20,10 +21,12 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "txoracle"))
-from blocks import Transaction, differences, message_op, shard_account  # noqa: E402
-from cells import parse, serialize  # noqa: E402
+from blocks import Transaction, config_param, differences, message_op, shard_account  # noqa: E402
+from cells import dict_items, parse, serialize  # noqa: E402
+from features import features  # noqa: E402
 
-_lib, _data, _b64 = None, None, {}
+_lib, _data, _b64, _pre = None, None, {}, {}
+VERB = 0  # what the VM log has: 0 only its end, 5 every step with the gas and the stack
 
 
 def init(data):
@@ -45,9 +48,19 @@ def cell_b64(h):
     return _b64[h]
 
 
+def precompiled(config):
+    """The code hashes of configuration parameter 45."""
+    if config not in _pre:
+        with open("%s/cells/%s.boc" % (_data, config), "rb") as f:
+            p = config_param(parse(f.read())[0], 45)
+        s = p.slice() if p is not None else None
+        _pre[config] = {k.to_bytes(32, "big").hex() for k, _ in dict_items(s.maybe_ref(), 256)} if s and s.uint(8) == 0xc0 else set()
+    return _pre[config]
+
+
 def emulate(case):
     lib = _lib
-    em = lib.transaction_emulator_create(cell_b64(case["config"]), 0)
+    em = lib.transaction_emulator_create(cell_b64(case["config"]), VERB)
     if not em:
         return {"success": False, "error": "cannot create the emulator (config)"}
     try:
@@ -87,7 +100,7 @@ def run(line):
                     msg=base64.b64encode(serialize(t.in_msg)).decode() if t.in_msg else "", tx=b,
                     tx_hash=cell.hash().hex(), new_hash=t.new_hash.hex())
         case["code"] = code_hash(acc)
-        acc = None
+        before, acc = acc, None
         if t.kind not in ("ord", "tick", "tock"):
             case["cpp"] = "not run: " + t.kind
             out.append(case)
@@ -108,6 +121,9 @@ def run(line):
             case["cpp"] = "error"
             case["cpp_error"] = ("not accepted, exit code %s" % res.get("vm_exit_code") if res.get("external_not_accepted")
                                  else res.get("error"))
+        case["feat"] = features(cell, before, t.in_msg, parse(base64.b64decode(res["actions"]))[0] if res.get("actions") else None)
+        if case["code"] in precompiled(case["config"]):
+            case["feat"].append("precompiled")
         if case["cpp"] != "same" and res.get("vm_log"):
             case["vm_log_end"] = res["vm_log"][-600:]
         case["lt_block"] = t.lt - t.lt % 1000000 == r["block_lt"]
@@ -141,15 +157,16 @@ def main():
     a = ap.parse_args()
     out = a.out or a.data + "/cases"
     os.makedirs(out, exist_ok=True)
-    files = sorted(glob.glob(a.data + "/records/*.jsonl"))
+    files = collections.defaultdict(list)
+    for p in sorted(glob.glob(a.data + "/records/*.jsonl")):
+        files[os.path.basename(p).split(".")[0]].append(p)
     total = collections.Counter()
     with multiprocessing.Pool(a.jobs, init, (a.data,)) as pool:
-        for path in files:
-            era = os.path.basename(path)[:-6]
+        for era, paths in sorted(files.items()):
             if a.eras and era not in a.eras:
                 continue
             n, diffs, seen = collections.Counter(), collections.Counter(), set()
-            with open(path) as f, open("%s/%s.jsonl" % (out, era), "w") as g:
+            with fileinput.input(paths) as f, open("%s/%s.jsonl" % (out, era), "w") as g:
                 for cases in pool.imap(run, f, 4):
                     for c in cases:
                         if c.get("id") in seen:
