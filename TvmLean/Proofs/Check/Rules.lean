@@ -465,6 +465,9 @@ def closeRuleFact (g : MVarId) (args : Array Syntax) : TacticM Bool := do
     -- slices moved forward (`advanceBits` of a rule, `bitPos := p + 32 + 32` of the run) in one form
     ← `(tactic| (simp only [check_close, Slice.advanceBits, Nat.add_assoc, Nat.reduceAdd, Nat.le_refl,
         readBits_extract_all, $sargs,*] at *; first | done | with_reducible assumption | omega)),
+    -- a read of a slice the run has a layout of (`check_slice_view`): the field there
+    ← `(tactic| (simp only [check_close, Slice.advanceBits, $sargs,*]; try layout_simp []; first
+        | done | with_reducible assumption | check_omega_rel | omega)),
     ← `(tactic| (exfalso; check_omega_rel)), ← `(tactic| (exfalso; omega)),
     ← `(tactic| (simp_all only [check_close, not_true_eq_false, not_false_eq_true, ne_eq, false_implies,
         true_implies, reduceCtorEq, $sargs,*]; done)),
@@ -475,6 +478,13 @@ def closeRuleFact (g : MVarId) (args : Array Syntax) : TacticM Bool := do
     ruleLine t0 s!"closer {i} {if ok then "applies" else "fails"}" g
     if ok then return true
   return false
+
+/-- `a ≤ b`, `a < b` where `whnfR` left the field of their instance (`instLENat.1 a b`), which no closer reads. -/
+def foldOrder (e : Expr) : MetaM Expr := do
+  match e with
+  | .app (.app (.proj ``LE 0 _) a) b => mkAppM ``LE.le #[a, b]
+  | .app (.app (.proj ``LT 0 _) a) b => mkAppM ``LT.lt #[a, b]
+  | _ => return e
 
 /-- The hypothesis a rule introduced taken apart (`destructStep`: `∃`, `∧`, equations of variables, the
 definitions of `names`), a disjunction in its cases: the hypotheses `old` of the path are left as they are (over
@@ -505,7 +515,7 @@ of an `∃` by unification (`closeData`), a definition unfolded when its closers
 def proveRule (args : Array Syntax) (names : Array Name) : (fuel : Nat) → MVarId → TacticM (List MVarId)
   | 0, g => return [g]
   | fuel + 1, g => g.withContext do
-    let ty ← whnfR (← instantiateMVars (← g.getType))
+    let ty ← foldOrder (← whnfR (← instantiateMVars (← g.getType)))
     let tag ← g.getTag
     if ty.isConstOf ``True then
       g.assign (mkConst ``True.intro)
@@ -566,7 +576,7 @@ def proveRule (args : Array Syntax) (names : Array Name) : (fuel : Nat) → MVar
     ruleLine t0 s!"closeData leaves {parts.length} parts" g0
     let mut left := []
     for p in parts do
-      let pty ← p.withContext do whnfR (← instantiateMVars (← p.getType))
+      let pty ← p.withContext do foldOrder (← whnfR (← instantiateMVars (← p.getType)))
       p.setTag tag
       if pty != ty && (pty.isForall || pty.isAppOfArity ``And 2 || pty.isAppOfArity ``Or 2 || pty.isAppOfArity ``Not 1 ||
           pty.isAppOfArity ``Ne 3 || pty.isAppOfArity ``Iff 2) then
