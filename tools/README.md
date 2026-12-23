@@ -81,6 +81,8 @@ A step is taken by the specification of its instruction and one theorem for its 
 last key of a dictionary known well-formed (TvmLean/Proofs/Exec/FineDict.lean, FineMinMax.lean) and the address
 `REWRITESTDADDR` reads (`Slice.stdAddr`, TvmLean/Proofs/Exec/FineAddr.lean) are such steps too: each by its few
 outcomes, what it made a variable of which the run keeps what it is.
+What the bits of the code say at a place comes from the theorem of
+their first byte (TvmLean/Proofs/Fast/Decode.lean): some 10 ms of the kernel, where the whole decoder takes 150.
 
 `lake build checkNative` compiles the tactics of the runs into a shared library (lakefile.lean; two minutes on 4
 cores once the modules are built, seconds after a change), which `contract-check` loads if it is built of the sources
