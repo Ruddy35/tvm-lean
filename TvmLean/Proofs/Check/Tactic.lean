@@ -947,7 +947,8 @@ macro_rules
 
 /-- The parts of `Keeps P r` (or `KeepsActs P A r`, `MapsTo κ Q r`): `P` (or `Q`) and `r`. -/
 def keepsParts? (t : Expr) : MetaM (Option (Expr × Expr)) := do
-  let t ← instantiateMVars t
+  -- (after the cases of a value the goal may be a function applied to the case's equations)
+  let t := (← instantiateMVars t).consumeMData.headBeta
   if t.isAppOfArity ``KeepsActs 3 then return some (t.getArg! 0, t.getArg! 2)
   if t.isAppOfArity ``MapsTo 3 then return some (t.getArg! 1, t.getArg! 2)
   unless t.isAppOfArity ``Keeps 2 do return none
@@ -1242,6 +1243,9 @@ def closeChecked (g : MVarId) (tac : TSyntax `tactic) (hb : Nat) : TacticM Bool 
     s.restore
     return false
 
+/-- A dictionary emptied (a delete of its last key). -/
+@[check_close] theorem wf_none (n : Nat) : Dict.WF none n = True := eq_true (Dict.WF.empty n)
+
 /-- A property `gP` of data the run built (`P (some c4)`, its head definition unfolded): normalized
 by `simp only` with the hints and the lemmas of builders and bits, its witnesses found by
 unification (`checkExists`), the rest by `rfl`, `assumption`, `omega` (first with the hypotheses that
@@ -1467,7 +1471,7 @@ def notShown : String := "the invariant is not shown at the end of this path: "
 stopped the path before its end, if one did. -/
 def closeLeaf (g : MVarId) (args : Array Syntax) (stop : Option String := none) :
     TacticM (Option MessageData) := g.withContext do
-  let t ← instantiateMVars (← g.getType)
+  let t := (← instantiateMVars (← g.getType)).consumeMData.headBeta
   if (t.find? fun x => x.isAppOfArity ``VmState.runWith 3 || x.isAppOfArity ``VmState.runCont 3).isSome then
     -- a path a budget stopped: where, and its condition (its goal, a run in the middle, says no more)
     if let some b := stop then return some (← report g (stoppedByBudget ++ b) none [])
@@ -1770,17 +1774,17 @@ paths keep: a dictionary well-formed), and the loop is run again, until every pa
 rule, the way back and the guess are in TvmLean/Proofs/Check/AutoLoop.lean (`check_loop_auto`,
 `check_loop_back`), which generated modules import. -/
 
-/-- The shapes of stack entries a loop invariant tells apart. -/
+/-- The shapes of stack entries a loop invariant tells apart; `start`: the slice of a whole cell (`Slice.ofCell`). -/
 inductive ValueShape where
-  | null | int | nan | cell | slice | builder | any
+  | null | int | nan | cell | slice | start | builder | any
   deriving BEq, Inhabited, Repr
 
 /-- What a loop invariant says of a stack entry. -/
 inductive EntryGuess where
   /-- The entry of the loop head. -/
   | same
-  /-- A value of one of the shapes, a cell with the facts (predicates on the cell); `fresh`: with the facts
-  known of the cell at the loop head too, not looked up yet. -/
+  /-- A value of one of the shapes, a cell (or the cell a slice is of) with the facts (predicates on the cell);
+  `fresh`: with the facts known of the cell at the loop head too, not looked up yet. -/
   | any (shapes : Array ValueShape) (facts : Array Expr) (fresh : Bool)
   deriving Inhabited
 
@@ -1882,8 +1886,57 @@ def cutKey (ty : Expr) : MetaM (Expr × UInt64) := do
   let body := ty.abstract (fvs.map mkFVar)
   return (body, body.hash)
 
+/-- The hypotheses `props` of a theorem found in the context: one without unknowns is a hypothesis here, or follows
+from them (`dischargeProp?`); one with unknowns (variables the theorem's statement does not mention) is a hypothesis
+here that unifies with it (at reducible transparency), the one with the fewest such first, another tried if the
+rest is not found with it, `tries` in all. Whether all are found; they are assigned then. -/
+def reuseHyps (tries : IO.Ref Nat) (props : List MVarId) : (fuel : Nat) → MetaM Bool
+  | 0 => return props.isEmpty
+  | fuel + 1 => do
+    if props.isEmpty then return true
+    let hyps := (← getLCtx).foldl (init := #[]) fun acc d => if d.isImplementationDetail then acc else acc.push d
+    let mut open_ : List MVarId := []
+    for m in props do
+      let ty ← instantiateMVars (← m.getType)
+      if ty.hasExprMVar then
+        open_ := open_ ++ [m]
+        continue
+      let known ← hyps.findM? fun d => withReducible (isDefEq ty d.type)
+      let pf? ← match known with
+        | some d => pure (some d.toExpr)
+        | none =>
+          if let some (_, a, b) := ty.eq? then
+            if ← withReducible (isDefEq a b) then pure (some (← mkEqRefl a)) else dischargeProp? ty
+          else dischargeProp? ty
+      let some pf := pf? | return false
+      m.assign pf
+    if open_.isEmpty then return true
+    -- the hypotheses each may be
+    let mut best : Option (MVarId × Array LocalDecl) := none
+    for m in open_ do
+      let ty ← instantiateMVars (← m.getType)
+      let cands ← hyps.filterM fun d => do
+        let s ← saveState
+        let ok ← withReducible (isDefEq ty d.type)
+        s.restore
+        return ok
+      if best.all (cands.size < ·.2.size) then best := some (m, cands)
+      if cands.size ≤ 1 then break
+    let some (m, cands) := best | return false
+    let rest := open_.filter (· != m)
+    for d in cands do
+      let n ← tries.get
+      if n == 0 then return false
+      tries.set (n - 1)
+      let s ← saveState
+      if ← withReducible (isDefEq (← instantiateMVars (← m.getType)) d.type) then
+        m.assign d.toExpr
+        if ← reuseHyps tries rest fuel then return true
+      s.restore
+    return false
+
 /-- Closes `g` by the theorem `c` of an earlier cut: its conclusion unified with the goal (at reducible
-transparency), the hypotheses it was proved over found in the context. Whether it did (nothing kept
+transparency), the hypotheses it was proved over found in the context (`reuseHyps`). Whether it did (nothing kept
 if not). -/
 def reuseCut (g : MVarId) (c : Expr) : MetaM Bool := g.withContext do
   let s ← saveState
@@ -1909,20 +1962,12 @@ def reuseCut (g : MVarId) (c : Expr) : MetaM Bool := g.withContext do
       throwError "cut: statement"
     -- the hypotheses, which also fix the variables the statement does not mention (those of the
     -- hypotheses only)
+    let mut props : List MVarId := []
     for m in ms do
       if ← m.mvarId!.isAssigned then continue
-      let mty ← instantiateMVars (← inferType m)
-      unless ← isProp mty do continue
-      let mut found := false
-      for d in ← getLCtx do
-        if d.isImplementationDetail then continue
-        let s1 ← saveState
-        if ← withReducible (isDefEq mty d.type) then
-          m.mvarId!.assign d.toExpr
-          found := true
-          break
-        s1.restore
-      unless found do throwError "cut: a hypothesis {← ppExpr mty}"
+      if ← isProp (← instantiateMVars (← inferType m)) then props := props ++ [m.mvarId!]
+    let tries ← IO.mkRef 400
+    unless ← reuseHyps tries props (props.length + 1) do throwError "cut: a hypothesis"
     -- the variables left the theorem's proof only names (the statement and the hypotheses it is
     -- proved over do not): any of their type, a variable here or its default
     for m in ms do
@@ -2127,6 +2172,8 @@ def exploreLoop (memo : CutMemo) (sub : CutMemo → List MVarId → TacticM (Arr
   for i in [0:40] do
     let some gs ← tryTac g (← `(tactic| (check_loop_auto $idS <;> $enter:tactic))) | do
       s.restore
+      -- (at a head inside the loop itself, a path back that did not close: the guess it is being run with stays)
+      loopGuesses.set runs
       -- why, on the checker's output
       if check.progress.get (← getOptions) then
         let why ← tryCatchRuntimeEx
@@ -2160,7 +2207,9 @@ def exploreLoop (memo : CutMemo) (sub : CutMemo → List MVarId → TacticM (Arr
     s.restore
     back
     loopGuesses.modify ({ · with again := none })
-    seen := !again
+    -- (a guess that failed in the proof, from any entries that have it, is tried there again: a run from the entries
+    -- the loop was reached with would find nothing)
+    seen := seen || !again
     progressLine s!"the loop at {pos}: run {i + 1} ({(← IO.monoMsNow) - t0} ms): \
       {if again then "an iteration changes more than guessed" else "its invariant found"}"
   return none
@@ -2187,6 +2236,14 @@ where
       fs := fs ++ (← if clean && check.reuse.get (← getOptions) then cutGoal memo g' run else run [g'])
     return some fs
 
+/-- The code position of the last step at the goal `g`; where no step has noted one, where its run stands, as in a
+report. -/
+def whereAt (g : MVarId) : MetaM String := do
+  let pos ← describePos (← g.getTag)
+  if pos == "(unknown)" then
+    if let some s ← g.withContext (do stuckAt (← instantiateMVars (← g.getType))) then return s!"(unknown) {s}"
+  return pos
+
 /-- Every path from the goals `goals` (`check_one_step` as `step`), each end closed (`finishLeaf`);
 a path is cut (`cutGoal`) every `cut` steps and at join points (`memo`), at most `depth` cuts deep;
 at most `budget` steps in all. `root`: the code position of the cut whose goal `goals` is (no join
@@ -2212,10 +2269,7 @@ def explore (memo : CutMemo) (step : TSyntax `tactic) (args : Array Syntax) (cut
       if ← g.isAssigned then continue
       if progress then
         -- (a goal no step has noted the code position of: where its run stands, as in a report)
-        let mut pos ← describePos (← g.getTag)
-        if pos == "(unknown)" then
-          if let some s' ← g.withContext (do stuckAt (← instantiateMVars (← g.getType))) then
-            pos := s!"(unknown) {s'}"
+        let pos ← whereAt g
         progressLine s!"{(← IO.monoMsNow) - t0} ms, step {i}, depth {depth}, {work.size + 1} open: {pos}"
       -- (a loop run to see what its iterations change: a path out of it is not run)
       if let some id := memo.scout then
@@ -2281,7 +2335,7 @@ def explore (memo : CutMemo) (step : TSyntax `tactic) (args : Array Syntax) (cut
         if let some m ← finishLeaf g args stop then fails := fails.push m
         continue
       budget.set (b - 1)
-      let pos ← if status then describePos (← g.getTag) else pure ""
+      let pos ← if status then whereAt g else pure ""
       if status then statusLine s!"step\t{work.size + 1}\t{pos}"
       let t1 ← IO.monoMsNow
       let hb1 ← IO.getNumHeartbeats

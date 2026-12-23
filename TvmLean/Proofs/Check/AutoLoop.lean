@@ -1,4 +1,5 @@
 import TvmLean.Proofs.Check.Loops
+import TvmLean.Proofs.Check.Layout
 import TvmLean.Proofs.Layout.DictVals
 
 /-!
@@ -16,10 +17,10 @@ satisfies the invariant. Here:
 * `check_loop_left id`: whether a path is out of the loop.
 
 The facts about a cell are those of the context at the head, or where a path is back, of the forms
-`Dict.WF (some c) n`, `Dict.Vals P (some c) n` and `SafeActs c`; one that a path does not keep is dropped. So
-the invariants found are of the form "each entry on its own": a relation of two entries, or of an entry
-and the data (`SafeActs node → SafeActs c` of a walk over an action list) is not among them, nor a bound of
-an integer; those are given by the user (`-- contract-check: loop k Q`), tried first.
+`Dict.WF (some c) n`, `Dict.Vals P (some c) n` and `SafeActs c`; one that a path does not keep is dropped. Of a
+cell that changes (or the cell a slice is of) one relation to the cell of the loop head is tried too, that of a walk
+over an action list (`walkFact`). So the invariants found are of the form "each entry on its own": another relation of
+two entries, or of an entry and the data, is not among them, nor a bound of an integer; those are given by the user (`-- contract-check: loop k Q`), tried first.
 Soundness needs nothing of the guess: the rule and the way back are proved.
 -/
 
@@ -47,7 +48,10 @@ def valueShape (v : Expr) : MetaM (ValueShape × Option Expr) := do
   let v ← whnfR (← instantiateMVars v)
   if v.isConstOf ``Value.null then return (.null, none)
   if v.isAppOfArity ``Value.cell 1 then return (.cell, some v.appArg!)
-  if v.isAppOfArity ``Value.slice 1 then return (.slice, some v.appArg!)
+  if v.isAppOfArity ``Value.slice 1 then
+    let sl := v.appArg!
+    if sl.isAppOfArity ``Slice.ofCell 1 then return (.start, some sl.appArg!)
+    return (.slice, some sl)
   if v.isAppOfArity ``Value.builder 1 then return (.builder, some v.appArg!)
   if v.isAppOfArity ``Value.int 1 then
     let i ← whnfR v.appArg!
@@ -73,9 +77,18 @@ def cellFacts (c : Expr) (vars : Option FVarIdSet := none) : MetaM (Array Expr) 
     unless out.contains f do out := out.push f
   return out
 
-/-- A fact about a cell (`cellFacts`) from the context. -/
+/-- What a walk over an action list keeps, tried of every cell that changes from one iteration to the next: the list
+that starts at the cell `c` of the loop head holds only actions a contract without `SETCODE` sends if the list that
+starts at the cell of this iteration does (`SafeActs.walk_sdbegins`). -/
+def walkFact (c : Expr) : Expr :=
+  .lam `node (mkConst ``Cell) (.forallE `h (mkApp (mkConst ``SafeActs) (.bvar 0)) (mkApp (mkConst ``SafeActs) c) .default) .default
+
+/-- A fact about a cell (`cellFacts`, `walkFact`) from the context. -/
 def proveFact (p : Expr) : TacticM (Option Expr) := do
   let m ← mkFreshExprSyntheticOpaqueMVar p
+  if p.isArrow then
+    let some [] ← tryTac m.mvarId! (← `(tactic| first | exact id | safe_walk_close)) 60000 | return none
+    return some (← instantiateMVars m)
   let some [] ← tryTac m.mvarId! (← `(tactic| first | with_reducible assumption | acts_close)) 20000 | return none
   return some (← instantiateMVars m)
 
@@ -97,6 +110,7 @@ def entryProp (e : EntryGuess) (v t : Expr) : MetaM Expr := do
       | .int => ex (mkConst ``Int) fun x => do mkAppM ``Value.int #[← mkAppM ``IntVal.num #[x]]
       | .cell => ex (mkConst ``Cell) (fun x => mkAppM ``Value.cell #[x]) facts
       | .slice => ex (mkConst ``Slice) fun x => mkAppM ``Value.slice #[x]
+      | .start => ex (mkConst ``Cell) (fun x => do mkAppM ``Value.slice #[← mkAppM ``Slice.ofCell #[x]]) facts
       | .builder => ex (mkConst ``Builder) fun x => mkAppM ``Value.builder #[x]
       | .any => return mkConst ``True
     let ps ← shapes.mapM ofShape
@@ -233,6 +247,7 @@ def solveInvAuto (g : MVarId) (widen : Bool) : TacticM Unit := do
     weaker := true
   else unless differs.isEmpty do
     progressLine s!"  the loop's iterations change more than its stack and the data: {differs}"
+    if check.debug.get (← getOptions) then progressLine s!"  the state back at the head: {← ppExpr a}\n  at the head: {← ppExpr b}"
     throwError "check_loop_auto: an iteration changes {differs}"
   let hc ← mkFreshExprSyntheticOpaqueMVar (← instantiateMVars ((ty.getArg! 0).getArg! 1))
   let r ← Tactic.run hc.mvarId! do
@@ -260,22 +275,32 @@ def solveInvAuto (g : MVarId) (widen : Bool) : TacticM Unit := do
       let (s, payload?) ← valueShape v
       let vars := (runs.headVars.get? id).getD {}
       let factsHere : MetaM (Array Expr) := do
-        if s == .cell then cellFacts payload?.get! (some vars) else return #[]
+        if s == .cell || s == .start then cellFacts payload?.get! (some vars) else return #[]
       match entries[i]!, miss with
       | .same, _ =>
         let t? := p.eq?.map (·.2.2)
-        let st ← match t? with
-          | some t => pure (← valueShape t).1
-          | none => pure .any
-        let facts ← if st == .cell then pure #[] else factsHere
-        entries := entries.set! i (.any (if st == s then #[s] else #[st, s]) facts (st == .cell))
+        let (st, head?) ← match t? with
+          | some t => valueShape t
+          | none => pure (.any, none)
+        let known := st == .cell || st == .start
+        let facts ← if known then pure #[walkFact head?.get!] else factsHere
+        entries := entries.set! i (.any (if st == s then #[s] else #[st, s]) facts known)
       | .any shapes facts fresh, .shape =>
-        let facts ← if s == .cell then factsHere else pure facts
+        let facts ← if s == .cell || s == .start then factsHere else pure facts
         entries := entries.set! i (.any (shapes.push s) facts fresh)
       | .any shapes facts fresh, .facts idx =>
         let facts := (facts.zipIdx.filter fun (_, j) => !idx.contains j).map (·.1)
         entries := entries.set! i (.any shapes facts fresh)
   if weaker then
+    if check.progress.get (← getOptions) then
+      let show' : EntryGuess → MetaM String
+        | .same => pure "same"
+        | .any shapes facts _ => do
+          return s!"{shapes.map fun s => ((repr s).pretty.splitOn ".").getLast!}{← facts.mapM fun f => do return ((← ppExpr f).pretty.take 60)}"
+      for i in [0:entries.size] do
+        let (a, b) := (← show' guess.entries[i]!, ← show' entries[i]!)
+        if a != b then progressLine s!"  entry {i} from the top: {a} -> {b}"
+      if differs == #[`c4] then progressLine "  the data"
     loopGuesses.modify fun r => { r with guesses := r.guesses.insert id { guess with entries }, again := some id }
     throwError "check_loop_auto: an iteration changes more than guessed"
   -- the data
@@ -321,6 +346,9 @@ def headOf? (ih : Expr) : Option Expr :=
 
 @[tactic checkLoopAuto] def evalCheckLoopAuto : Tactic := fun stx => withMainContext do
   let id := stx[1].isNatLit?.getD 0
+  -- the state in the form the steps of an iteration leave it in (`cleanGoal`), or the hypothesis would not fit it
+  cleanGoal #[]
+  withMainContext do
   let g ← getMainGoal
   let t ← instantiateMVars (← g.getType)
   let some S := Exec.runState? t | throwError "check_loop_auto: no run in the goal"
@@ -344,7 +372,7 @@ def headOf? (ih : Expr) : Option Expr :=
       let (s, payload?) ← valueShape v
       let shapes := if shapes.contains s then shapes else shapes.push s
       let mut facts := facts
-      if let (.cell, some c) := (s, payload?) then
+      if let some c := if s == .cell || s == .start then payload? else none then
         if fresh then
           for f in ← cellFacts c do
             unless facts.contains f do facts := facts.push f
