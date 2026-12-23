@@ -1261,9 +1261,10 @@ unification (`checkExists`), the rest by `rfl`, `assumption`, `omega` (first wit
 share a term with the goal only, `check_omega_rel`), `decide`, `simp only` with the hints, an
 implication by `intros` and `rfl`, `assumption` or `omega`, each within a budget of heartbeats and
 its proof checked by the kernel at once (`closeChecked`). The parts left (none: shown). A part that is a
-predicate of the invariant's file is unfolded and shown by `again` (`closeData`). -/
-def closeDataWith (again : Option (MVarId → TacticM (List MVarId))) (gP : MVarId) (args : Array Syntax) :
-    TacticM (List MVarId) := do
+predicate of the invariant's file is unfolded and shown by `again` (`closeData`). Without `deep` nothing is
+tried at the default transparency: on a part that is not shown it takes most of the time. -/
+def closeDataWith (again : Option (MVarId → TacticM (List MVarId))) (gP : MVarId) (args : Array Syntax)
+    (deep : Bool := true) : TacticM (List MVarId) := do
   let sargs : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Parser.Tactic.simpErase,
     `Lean.Parser.Tactic.simpLemma] "," := ⟨args⟩
   let simpTac ← `(tactic| simp only [Builder.finalize, Builder.storeBits, Builder.empty,
@@ -1296,8 +1297,9 @@ def closeDataWith (again : Option (MVarId → TacticM (List MVarId))) (gP : MVar
         -- an implication (`d0.active = true → d.active = true` of a field set or kept)
         ← `(tactic| (intros; first | with_reducible rfl | with_reducible assumption | omega)),
         -- one whose condition is false of the data set (`some root = none → flag = -1`)
-        ← `(tactic| (intro h; cases h; done)),
-        ← `(tactic| assumption), ← `(tactic| (intros; assumption))]
+        ← `(tactic| (intro h; cases h; done))]
+      let last : Array (TSyntax `tactic) := #[← `(tactic| assumption), ← `(tactic| (intros; assumption))]
+      let closers := if deep then closers ++ last else closers
       let mut closed := false
       for c in closers do
         if closed then break
@@ -1322,9 +1324,10 @@ def closeDataWith (again : Option (MVarId → TacticM (List MVarId))) (gP : MVar
 
 /-- A property `gP` of data the run built (`closeDataWith`), the predicates of the invariant's file in it unfolded
 up to `depth` times. -/
-def closeData (gP : MVarId) (args : Array Syntax) : (depth : Nat := 4) → TacticM (List MVarId)
-  | 0 => closeDataWith none gP args
-  | depth + 1 => closeDataWith (some fun g => closeData g args depth) gP args
+def closeData (gP : MVarId) (args : Array Syntax) (depth : Nat := 4) (deep : Bool := true) : TacticM (List MVarId) :=
+  match depth with
+  | 0 => closeDataWith none gP args deep
+  | depth + 1 => closeDataWith (some fun g => closeData g args depth deep) gP args deep
 
 /-- Shows `gP`, made of `∃` and `∧`, by the hypotheses as they stand: the data of a path that did not
 touch it satisfies the invariant because it did before. The witnesses are what unifies (at reducible

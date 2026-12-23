@@ -547,7 +547,7 @@ def proveRule (args : Array Syntax) (names : Array Name) : (fuel : Nat) → MVar
       let hty ← g1.withContext do instantiateMVars (← h.getType)
       let gs ←
         -- a message the contract sends: by the action that sends it
-        if hty.isAppOfArity ``Tx.Sent 3 then sentCases g1 h args
+        if hty.isAppOfArity ``Tx.Sent 3 then sentCases (← addrFacts g1) h args
         else if ← g1.withContext do isProp hty then destructNew g1 names old
         else pure [g1]
       ruleLine t0 s!"taken apart, {gs.length} cases" g1
@@ -573,11 +573,18 @@ def proveRule (args : Array Syntax) (names : Array Name) : (fuel : Nat) → MVar
     for c in #[← `(tactic| with_reducible rfl), ← `(tactic| with_reducible assumption),
         ← `(tactic| (symm; with_reducible assumption))] do
       if ← closeChecked g c 20000 then return []
+    -- a fact of the path but for the form of the slices: the data's closers take long to give it up
+    let sargs : Syntax.TSepArray [`Lean.Parser.Tactic.simpErase, `Lean.Parser.Tactic.simpLemma] "," := ⟨args⟩
+    let t1 ← IO.monoMsNow
+    let q ← closeChecked g (← `(tactic| (simp only [check_close, Slice.advanceBits, Nat.add_assoc, Nat.reduceAdd,
+      Nat.le_refl, readBits_extract_all, $sargs,*] at *; first | done | with_reducible assumption))) 10000
+    ruleLine t1 s!"the path's facts {if q then "give" else "do not give"} it" g
+    if q then return []
     -- the data's closers, on the whole and on what they leave of it
     let s ← saveState
     let g0 ← g.replaceTargetDefEq ty
     let t0 ← IO.monoMsNow
-    let parts ← closeData g0 args
+    let parts ← closeData g0 args (deep := false)
     ruleLine t0 s!"closeData leaves {parts.length} parts" g0
     let mut left := []
     for p in parts do
