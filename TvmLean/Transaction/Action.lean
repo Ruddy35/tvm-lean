@@ -265,13 +265,16 @@ def Tx.actionChangeLibrary (t : Tx) (ap : ActionPhase) (sl : SizeLimits) (mode0 
   | .error _ => return (42, t, ap)
   | .ok none => pure ()
   | .ok (some v) =>
-      if v.haveBits 1 && v.haveRefs 1 then
-        let isPublic := (v.readBits 1)[0]!
+      -- the account's library is `Maybe ^Cell`, its values not validated: `bool is_public =
+      -- val->prefetch_ulong(1)` (transaction.cpp:2385) is true for a value without bits (all ones)
+      if v.haveRefs 1 then
+        let isPublic := !v.haveBits 1 || (v.readBits 1)[0]!
         let r := v.cell.refs[v.refPos]!
         if bytesToBits r.hashBytes == hash then
           lib := some r
           if isPublic == (mode >>> 1 == 1) then
             return (0, t, { ap with specActions := ap.specActions + 1 })
+      -- no reference: `ref->get_hash()` of a null reference (2387), C++ aborts; not modelled
       else return (42, t, ap)
   let some libCell := lib | return (41, t, ap)
   let (cells, _, depth) := sliceStorage (Slice.ofCell (Cell.mkOrdinary #[] #[libCell]))

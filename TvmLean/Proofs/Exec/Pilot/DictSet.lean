@@ -131,10 +131,11 @@ def startDel (st : VmState) (idx : Int) (D : Cell) : VmState :=
             regs := { st.regs with c0 := .quit 0, c2 := .excQuit }, gas := ⟨1000000, 1000000, 0, 1000000, 1000000⟩ }
 
 /-- The ways the run ends: normally with the key not found (`[0]`), or by the failure of the
-delete, or the gas. -/
+delete, a cell too deep, or the gas. -/
 def OutcomeDel (D : Cell) (r : StepResult) : Prop :=
   (∃ stF, r = VmState.haltResult (~~~ 0) stF ∧ stF.stack = #[].push (.int (.num 0))) ∨
     (∃ e l stF, Dict.delRes (some D) key5 = .error (e, l) ∧ r = VmState.haltResult (~~~ e.toInt) stF) ∨
+    (∃ stF, r = VmState.haltResult (~~~ Excno.cellOv.toInt) stF) ∨
     (∃ stF, r = VmState.haltResult Excno.outOfGas.toInt stF)
 
 /-- After the delete the key is absent. -/
@@ -155,7 +156,8 @@ theorem run_del_get (fuel : Nat) (st : VmState) (D : Cell) (hwf : Dict.WF (some 
   vm_run
   all_goals unfold OutcomeDel
   all_goals first
-    | (right; right; exact ⟨_, rfl⟩)
+    | (right; right; right; exact ⟨_, rfl⟩)
+    | (right; right; left; exact ⟨_, rfl⟩)
     | (right; left; exact ⟨_, _, _, by assumption, by rfl⟩)
     | (exfalso; exact gone hwf (by assumption) (by assumption))
     | (left; exact ⟨_, rfl, rfl⟩)

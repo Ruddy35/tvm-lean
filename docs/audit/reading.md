@@ -21,12 +21,21 @@
 | 6 | `AND`, `OR`, `XOR`: если у операнда под вершиной меньше 52-битных цифр, чем у вершины, а результату нужна ещё одна, C++ теряет его — NaN (`int_ov` без `Q`), во всех версиях | bigint.hpp:938-941 | `-2 -(2^103+1) QXOR`: C++ — NaN, модель — число | исправлено |
 | 7 | Кортеж длиннее 255 (только в начальном стеке или `c7`): `INDEX` его отвергает, `QTLEN` — нет | tupleops.cpp:101, 273-279 | `QTLEN` на 256 элементах: C++ — 256, модель — 7 | исправлено |
 | 8 | Удаление из словаря строит путь заново: библиотечная ячейка на нём заменяется содержимым библиотеки, и новый корень может быть глубже 1024 — `cell_ov`; модель отдавала такой словарь | dict.cpp:1117-1187, 913-998 (`finish_create_fork`, `CellBuilder::finalize`) | `DICTUDEL` (и `DELGET`, `REMMIN`, `REMMAX`, `SETGETOPTREF` с null, `PFXDICTDEL`) на словаре, у которого под тремя развилками — библиотека глубины 1023: C++ — 8, модель — 0 | исправлено |
+| 9 | `SETLIBCODE`, `CHANGELIB`: библиотеку счёта эмулятор не проверяет (`Maybe ^Cell`); у значения со ссылкой, но без бита `public`, C++ читает этот бит единицей, и действие удаётся; модель давала код 42 | transaction.cpp:2383-2394 | `library-value/no-bit/*` (`Tests/Tx/Gen.lean`), версии до 15 | исправлено |
 
 Почему их не было в сверке. 1 — ни один генератор не клал `c0` цикла в `c2`. 2 и 3 — версии ниже 4 с лимитом,
 который кончается внутри прыгающей инструкции. 4 — запись `dd` внутри `d1` не встречалась ни целиком, ни в
 случайных `c7`. 5 — нужны вместе бесплатный газ, вложенный `RUNVM` и библиотека. 6 — fuzz отбрасывал начальные
 стеки с числами больше 10^18 (исправлено, см. ниже), а обрезанные края степеней двойки не давали пар нужной длины. 8 — глубина
-проверялась у вставок, у удалений её не ждали: без библиотек путь только укорачивается.
+проверялась у вставок, у удалений её не ждали: без библиотек путь только укорачивается. 9 — словарь библиотек
+всегда строился правильным.
+
+Открыто (входы, которых нет в сети; модель отвечает не так, как C++ — по чтению, запуском не проверено):
+
+- `account_none` с лишними битами: `emulator-extern.cpp:120-160` читает `ShardAccount` и счёт без проверки
+  конца и создаёт новый счёт; модель отказывает («shard account», «account»);
+- значение библиотеки счёта без ссылки (`transaction.cpp:2387`) и испорченный словарь библиотек счёта
+  мастерчейна в `check_state_limits` (3263-3271): C++ аварийно завершается, модель даёт код 42 и отказ фазы.
 
 ## Генераторы
 
@@ -139,8 +148,23 @@
 | `bls.cpp` | да | О (векторы) | совпадает |
 | `Hasher.cpp`, `Ed25519.cpp`, `secp256k1.cpp` | нет | О (векторы) | — |
 
+## `crypto/block/transaction.cpp`, `emulator/transaction-emulator.cpp`
+
+Транзакции: О — наборы `tvm-lean-tx-test` (`Tests/Tx`) и случайные транзакции против `libemulator`.
+
+| Функции | Чтением | Вердикт |
+|---|---|---|
+| `Account::{unpack, unpack_address, unpack_storage_info, unpack_state, compute_my_addr, recompute_tmp_addr, init_new, forget_addr_rewrite_length}` | да | совпадает; открыто — `account_none` с лишними битами (`emulator-extern.cpp`) |
+| `StoragePrices::compute_storage_fees`, `prepare_storage_phase`, `prepare_credit_phase` | да | совпадает |
+| `unpack_input_msg` | да | совпадает |
+| `compute_gas_limits`, `gas_bought_for`, `compute_gas_price`, `prepare_vm_stack`, `prepare_rand_seed`, `prepare_vm_c7`, `prepare_in_msg_params_tuple` | да | совпадает |
+| `unpack_msg_state`, `check_in_msg_state_hash`, `compute_vm_libraries`, `prepare_compute_phase` | да | совпадает (готовых реализаций контрактов, `run_precompiled_contract`, у эмулятора нет) |
+| `prepare_action_phase`, `try_action_{set_code, change_library, send_msg, reserve_currency}`, `check_replace_src_addr`, `check_rewrite_dest_addr`, `check_state_limits` | да | 9 |
+| `prepare_bounce_phase` | да | совпадает |
+| `compute_state`, `serialize`, `serialize_*_phase`, `commit` | да | совпадает |
+| `AccountStorageStat::{replace_roots, add_cell, remove_cell, finalize_entry}` (`account-storage-stat.cpp`) | да, кроме словаря (`get_dict_root`) | совпадает: у одной транзакции эмулятора статистика счёта начинается пустой |
+| `TransactionEmulator::{emulate_transaction, create_transaction}` | да | совпадает |
+
 ## Ещё не читано
 
-`crypto/block/transaction.cpp`, `mc-config.cpp` (кроме цен газа, пересылки, хранения и пределов размера),
-`block-parse.cpp`, `emulator/transaction-emulator.cpp` — следующий шаг; их ветви исполняют наборы
-транзакций (`docs/coverage`).
+`mc-config.cpp` (кроме цен газа, пересылки, хранения и пределов размера), `block-parse.cpp`; их ветви исполняют наборы транзакций (`docs/coverage`).
