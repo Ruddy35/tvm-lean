@@ -72,11 +72,15 @@ instruction), the exit code, the path condition and the goal left. The paths a b
 that end with the invariant not shown are counted apart: only the last say anything of the
 invariant. Every step and every check has a bound, and a line every 5 minutes says where the runs
 stand. `--only runs_ext,...` checks some kinds of transaction only, `--cut N` sets how often a path is
-cut into auxiliary theorems.
+cut into auxiliary theorems. The runs of a kind of transaction are proved for every global version at once
+(`--by-version`: from version 4 on and below it by themselves, twice the time).
 
 A step is taken by the specification of its instruction and one theorem for its exceptions and gas
 (TvmLean/Proofs/Check/FastStep.lean); where that does not apply, or everywhere with `--no-fast`, by
-`simp` over the goal, several times slower.
+`simp` over the goal, several times slower. The end of a loop's condition or body, a write, a lookup, the first or
+last key of a dictionary known well-formed (TvmLean/Proofs/Exec/FineDict.lean, FineMinMax.lean) and the address
+`REWRITESTDADDR` reads (`Slice.stdAddr`, TvmLean/Proofs/Exec/FineAddr.lean) are such steps too: each by its few
+outcomes, what it made a variable of which the run keeps what it is.
 
 `lake build checkNative` compiles the tactics of the runs into a shared library (lakefile.lean; two minutes on 4
 cores once the modules are built, seconds after a change), which `contract-check` loads if it is built of the sources
@@ -134,12 +138,15 @@ that one path), `registry` (a field of each kind), `ledger` and `tariffs` (below
   layout). Both are facts the run keeps as the code sets and deletes, if the value set satisfies `P`
   (TvmLean/Proofs/Check/DictVals.lean); a value a lookup finds is what the map has under the key, `P` holds of it,
   and it is read by its layout. `tariffs`: "no tariff of the dictionary has a fee above 1000". Without them a
-  dictionary is any, and every outcome of an instruction on it is a case.
+  dictionary is any, and every outcome of an instruction on it is a case. A set or a delete on a well-formed
+  dictionary fails with a cell overflow only (`Dict.setRes_codes`, `Dict.delRes_codes`, TvmLean/Proofs/Exec/DictCodes.lean).
 * **Bits the invariant names only as bits** (`.raw b`: the owner of an NFT collection, an address of any length)
   and the code reads as a field: read anew from there, what the invariant says of them kept for the end.
 * **Any other slice** (a message, a cell the run loaded without knowing it) gets a layout at its first read too
   (`check_slice_view`, TvmLean/Proofs/Check/SliceView.lean): a field of a message is a variable within its width, not
-  a term over the reads before it (the option `check.sliceView` turns it off).
+  a term over the reads before it (the option `check.sliceView` turns it off). A cut counted from its end (the
+  signature of wallet v5, the last 512 bits: `SDCUTLAST`, `SDSKIPLAST`) splits its unknown rest too
+  (`check_layout_tail`, TvmLean/Proofs/Check/TailView.lean).
 
 A contract whose code may change (`SETCODE`) adds the line `-- contract-check: code K`: `K` is the
 condition on a code a committed run installs, a predicate on the body of the message (`none` for
@@ -199,15 +206,16 @@ TvmLean/Proofs/Check/Loops.lean):
   entry a path brings back changed becomes any value of the shapes seen (`null`, an integer, a cell, a slice, ...),
   with the facts about a cell that every path keeps (`Dict.WF`, `Dict.Vals`, `SafeActs`), the data, if the loop
   sets it, any that satisfies the invariant, and the loop is run again, until every path back fits. The gas, the
-  loaded cells and libraries, the counters and the action list (`SafeActs`) may always change. What is not found:
-  a relation of two entries, or of an entry and the data, and the bounds of an integer. For those a line
+  loaded cells and libraries, the counters and the action list (`SafeActs`) may always change. Of a cell the loop
+  walks down one relation to the cell it started at is tried, that of a walk over an action list (below). What is not
+  found: another relation of two entries, or of an entry and the data, and the bounds of an integer. For those a line
   `-- contract-check: loop k Q`, tried first: the top `k` entries may change in any way that keeps `Q` (a predicate
   of `k` values in which the parameters may appear; with a last argument of type `Cell`, of the data too, which the
   loop may then set). The option `check.autoLoop` turns the search off (a loop then changes its top entry only);
 * an action list the code takes from a message after checking each node's tag (wallet v5) is a
-  `SafeActs` list too (`SafeActs.sendTag`, `SafeActs.terminal`): a loop invariant
-  `SafeActs node → SafeActs c` of the walk, the hints `SafeActs.walk_start` and
-  `SafeActs.walk_sdbegins`, and its end closed by `SafeActs.of_walk_end`.
+  `SafeActs` list too (`SafeActs.sendTag`, `SafeActs.terminal`): the loop's invariant is
+  `SafeActs node → SafeActs c`, "the list is good if what is left of it is", found by the run (`walkFact`,
+  TvmLean/Proofs/Check/AutoLoop.lean), and its end is closed by `SafeActs.of_walk_end`.
 
 `--progress` writes each step to the checker's log (`<out>.log`) as it goes.
 
@@ -227,8 +235,9 @@ change, the balance stays a `Coins` amount; `jetton-minter.lean`: the code of th
 and the royalty) state the layout of the data and nothing else: no definition of the data, hint, lemma or
 loop invariant. Wallet v4r2, wallet v5r1 and the highload wallet v2 (`wallet4.lean`, `wallet5.lean`,
 `highload-wallet-v2.lean`: the code, the key and the subwallet or wallet id never change, the seqno never
-decreases) have a definition of the data and lemmas about its reads; the same invariants as layouts are in
-`layout/`, not proved in that form yet. The script's docstring has the details.
+decreases) have a definition of the data and lemmas about its reads; the same invariants as layouts, without them,
+are in `layout/`: proved for wallet v4r2 and the highload wallet v2, not yet for wallet v5r1. The script's
+docstring has the details.
 
 `examples/storage.lean` is TON Storage (`list:tools/txoracle/contracts.txt#storage.code`, the code
 of `storage-contract-code.boc`): the data is `Contracts.Storage.Data.encode d` within its widths (the
