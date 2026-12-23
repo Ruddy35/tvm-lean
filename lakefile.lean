@@ -25,6 +25,9 @@ lean_lib TvmLeanTransaction where
 -- twins of the model's definitions (Proofs/Fast), induction over the transactions of an account
 -- (Proofs/Tx).
 lean_lib TvmLeanProofs where
+  -- compiled for `checkNative` alone, where what `lean` interprets otherwise is the tactics' own code: at `-O3`
+  -- some of these files take ten minutes each, at `-O0` seconds
+  moreLeancArgs := #["-O0"]
   roots := #[`TvmLean.Proofs.ModelEquiv, `TvmLean.Proofs.DecEq, `TvmLean.Proofs.CellWF,
     `TvmLean.Semantics.Contract, `TvmLean.Proofs.Contracts.CellLiteral,
     `TvmLean.Proofs.Contracts.Wallet3Code, `TvmLean.Proofs.Contracts.Bits, `TvmLean.Proofs.Contracts.Spec,
@@ -115,6 +118,8 @@ lean_lib TvmLeanProofs where
     `TvmLean.Proofs.Check.FastStep, `TvmLean.Proofs.Check.CodeBits,
     `TvmLean.Proofs.Check.AppendMatch, `TvmLean.Proofs.Check.Layout,
     `TvmLean.Proofs.Layout.Field, `TvmLean.Proofs.Layout.MsgAddr, `TvmLean.Proofs.Layout.Pilot,
+    `TvmLean.Proofs.Layout.DictVals, `TvmLean.Proofs.Exec.DictGetValue, `TvmLean.Proofs.Check.DictVals,
+    `TvmLean.Proofs.Check.AutoLoop, `TvmLean.Proofs.Check.SliceView, `TvmLean.Proofs.Check.CodeValue,
     `TvmLean.Proofs.Check.MapsTo, `TvmLean.Proofs.Check.KnownErrors, `TvmLean.Proofs.Check.Map,
     `TvmLean.Proofs.Check.MapTx, `TvmLean.Proofs.Check.MapReport, `TvmLean.Proofs.Check.MapCheck,
     `TvmLean.Proofs.Exec.FramedDictMinMax, `TvmLean.Proofs.Exec.FramedDictNear,
@@ -252,3 +257,21 @@ lean_exe "tvm-lean-oracle" where
 
 lean_exe "tvm-lean-oracle-validate" where
   root := `Apps.Oracle
+
+/-- The modules of the symbolic execution (`tools/contract-check`), with all they import, compiled into one
+shared library. `lean --load-dynlib` runs the tactics of a generated module from it; without it `lean` interprets
+them, and the interpreter takes most of a step. The kernel checks the proofs either way. -/
+target checkNative pkg : Dynlib := do
+  let mut mods : Array Module := #[]
+  for root in #[`TvmLean.Proofs.Check.Rules, `TvmLean.Proofs.Check.FastStep, `TvmLean.Proofs.Check.DataHolds,
+      `TvmLean.Proofs.Check.CodeBits, `TvmLean.Proofs.Check.DictVals, `TvmLean.Proofs.Check.SliceView,
+      `TvmLean.Proofs.Check.AutoLoop, `TvmLean.Proofs.Check.InMsg, `TvmLean.Proofs.Check.StackNorm,
+      `TvmLean.Proofs.Check.Upgrade, `TvmLean.Proofs.Check.Sent] do
+    let some mod ← findModule? root | error s!"checkNative: no module {root}"
+    let .ok imports _ ← (← mod.transImports.fetch).wait | error s!"checkNative: the imports of {root}"
+    for m in imports.push mod do
+      unless mods.any (·.name == m.name) do mods := mods.push m
+  let mut objs := #[]
+  for m in mods do
+    for facet in m.nativeFacets true do objs := objs.push (← facet.fetch m)
+  buildLeanSharedLib "tvmCheckNative" (pkg.sharedLibDir / nameToSharedLib "tvmCheckNative") objs #[]
