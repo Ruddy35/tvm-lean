@@ -1,5 +1,6 @@
 import TvmLean.Proofs.Check.Framed
 import TvmLean.Proofs.Exec.Spec.MsgAddr
+import TvmLean.Proofs.Exec.FramedStdAddr
 
 /-!
 # Standard addresses and cells the context knows
@@ -68,6 +69,19 @@ elab "check_known_error" : tactic => withMainContext do
     if d.isImplementationDetail then continue
     let some (_, a, b) := (← instantiateMVars d.type).eq? | continue
     unless b.isAppOfArity ``Except.error 3 && b.appArg!.isFVar do continue
+    -- the parse of an address by `REWRITESTDADDR`, `REWRITEVARADDR`, written out
+    if (a.isAppOf ``bind || a.isAppOf ``Except.bind) && (a.find? (·.isConstOf ``Slice.parseMessageAddr)).isSome then
+      let m ← mkFreshExprSyntheticOpaqueMVar (← mkAppM ``ErrCellUnd #[a])
+      let gs ← Tactic.run m.mvarId! <| evalTactic (← `(tactic| repeat' (first
+        | exact ErrCellUnd.ok _ | exact ErrCellUnd.pure _ | exact ErrCellUnd.throw
+        | exact Slice.parseMessageAddr_errCellUnd _ _ | exact rewriteMessageAddr256_errCellUnd _ _
+        | exact rewriteMessageAddr_errCellUnd _ _
+        | (refine ErrCellUnd.bind ?_ (fun _ => ?_)) | (refine ErrCellUnd.ite ?_ ?_) | split)))
+      if gs.isEmpty then
+        let pf := mkAppN (← instantiateMVars m) #[b.appArg!, d.toExpr]
+        let (h, g) ← (← (← getMainGoal).assert `he (← mkEq b.appArg! (mkConst ``Excno.cellUnd)) pf).intro1P
+        replaceMainGoal [← subst g h]
+        return
     let lem? := if a.isAppOfArity ``Slice.skipStdMessageAddr 1 then some ``Slice.skipStdMessageAddr_error
       else if a.isAppOfArity ``Slice.skipMessageAddr 2 then some ``Slice.skipMessageAddr_error else none
     let some lem := lem? | continue
