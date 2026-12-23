@@ -115,6 +115,20 @@ one that `K` admits for the body of some message (`Installable K`; what an insta
 not known). `code self` (every `SETCODE` installs the code itself) keeps the statement of a code
 that never changes (`TvmLean.Tx.Reachable.code_self`, by `Reachable.spec`).
 
+A rule on the transactions, not only on the data ("only the owner withdraws", "the seqno grows by one, and only with a
+signature"), is a line `-- contract-check: rule R`: `R env old new actions` relates what the contract sees of the
+transaction (`Tx.Env`, TvmLean/Proofs/Tx/Env.lean: the kind, the sender, the body, the value, the time, ...), the data
+cell before (the empty cell if the account has none), and the data and the action list a run commits. The data is spoken
+of by its fields, as in an invariant: `Layout.At old [.stdAddr owner]`, and `Layout.Changes old new [.uint 32 n]
+[.uint 32 (n + 1)]`, "these fields change so and nothing after them does" (TvmLean/Proofs/Layout/Change.lean). The module
+then also has `obeys` and `obeys_tickTock` (TvmLean/Proofs/Tx/Rules.lean): every transaction from a reachable shard
+account either applies no committed run (code and data as they were, nothing sent but the bounce) or applies one in the
+environment `msgEnv configRoot sa inMsg now lt prevBlocks`, a function of the very inputs of the transaction
+(TvmLean/Proofs/Tx/Inputs.lean: the body and the sender are those of `inMsg`, the balance that of the account after the
+fees and the credit, ...), of which `R` holds. A path where a rule is not shown is reported with the rule's name.
+Examples, without a lemma or a hint: `layout/wallet3-rules.lean`, `layout/vault/vault-rules.lean` (a Tolk contract), and
+`layout/vault/vaultbug-rules.lean`, where anyone may set the owner: `NOT PROVED`, on the path of that message.
+
 `--precheck` prints, before a proof, which instructions and control-flow patterns of the code
 symbolic execution does not cover (`tools/spec-coverage`, below).
 
