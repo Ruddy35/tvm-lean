@@ -191,18 +191,6 @@ def ctosAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| (intro sl g lc ll fuel hfuel; simp only [Framed.after]; vm_forget_unused)))
 
-/-- `DICTGET`/`DICTIGET`/`DICTUGET` (`i`, not `REF`) from the state `S` on a dictionary the run does not know:
-by `vm_dict_get_any`, the runs with a value found (any slice) and with none. -/
-def dictGetAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
-  unless i matches .dictGet _ _ false do throwError "check_dict_get_any: not DICTGET/DICTIGET/DICTUGET"
-  let some root ← stackEntry? S 1 | throwError "check_dict_get_any: the stack"
-  unless root.isAppOfArity ``Value.cell 1 do throwError "check_dict_get_any: no cell"
-  if Exec.isClosed root.appArg! then throwError "check_dict_get_any: a dictionary the run knows"
-  if i matches .dictGet false _ _ then evalTactic (← `(tactic| vm_dict_get_slice_any))
-  else evalTactic (← `(tactic| vm_dict_get_any))
-  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
-  evalTactic (← `(tactic| all_goals (intros; simp only [Framed.after]; vm_forget_unused)))
-
 /-- `CONFIGPARAM`/`CONFIGOPTPARAM` (`i`) on a configuration the run does not know (`c7` any): by
 `vm_config_param_any`, the runs with the parameter found (any cell) and with none. -/
 def configParamAny (i : Instr) : TacticM Unit := withMainContext do
@@ -281,13 +269,8 @@ def rewriteVarAddrAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext d
   evalTactic (← `(tactic| first | obtain ⟨wc, a, $rflI:ident⟩ := h | rcases h with ⟨wc, a, $rflI:ident⟩ | $rflI:ident))
   evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
-/-- Whether the slice `s` is of a cell whose bits are a variable: no read of it is decided. -/
-def anyBits (s : Expr) : Bool :=
-  s.isAppOfArity ``Slice.ofCell 1 && (s.appArg!.isFVar ||
-    (s.appArg!.isAppOf ``Cell.mkOrdinary && ((s.appArg!.getAppArgs[0]?.map (·.isFVar)).getD false)))
-
 /-- `REWRITESTDADDR`/`REWRITESTDADDRQ` (`i`) from the state `S` on a slice the run does not know
-(the sender's address): its step itself where that runs it through (`exactStep?`), else by
+(the sender's address): the fast step, which keeps what address was read as a hypothesis, else by
 `vm_rewrite_std_addr_any`, the runs with any workchain and address (and, for `REWRITESTDADDRQ`,
 with none). -/
 def rewriteStdAddrAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
@@ -295,9 +278,13 @@ def rewriteStdAddrAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext d
   let some top ← stackEntry? S 0 | throwError "check_framed: the stack"
   unless top.isAppOfArity ``Value.slice 1 do throwError "check_framed: no slice"
   if Exec.isClosed top.appArg! then throwError "check_framed: a slice the run knows"
-  -- (an address of which no bit is known, a field of a layout: every kind of address is a case of the step itself)
-  unless anyBits top.appArg! do
-    if ← exactStep? then return
+  -- the fast step: by the address the slice has (`Slice.stdAddr`)
+  let s ← saveState
+  try
+    evalTactic (← `(tactic| check_mark_pos))
+    evalTactic (← `(tactic| check_fast_step []))
+    return
+  catch _ => s.restore
   evalTactic (← `(tactic| vm_rewrite_std_addr_any))
   evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
@@ -317,10 +304,26 @@ def wfKnown (rc : Expr) : TacticM Bool := withMainContext do
       return true
   return false
 
+/-- `DICTGET`/`DICTIGET`/`DICTUGET` (`i`, not `REF`) from the state `S` on a dictionary the run does not know:
+by `vm_dict_get_any`, the runs with a value found (any slice) and with none. A lookup by a slice in a dictionary known well-formed is
+left to the fast step (`Framed.Fine.getRun`: what its map says of the key, too). -/
+def dictGetAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
+  unless i matches .dictGet _ _ false do throwError "check_dict_get_any: not DICTGET/DICTIGET/DICTUGET"
+  let some root ← stackEntry? S 1 | throwError "check_dict_get_any: the stack"
+  unless root.isAppOfArity ``Value.cell 1 do throwError "check_dict_get_any: no cell"
+  if Exec.isClosed root.appArg! then throwError "check_dict_get_any: a dictionary the run knows"
+  if i matches .dictGet false _ _ then
+    if ← wfKnown root.appArg! then throwError "check_dict_get_any: left to the fast step"
+  if i matches .dictGet false _ _ then evalTactic (← `(tactic| vm_dict_get_slice_any))
+  else evalTactic (← `(tactic| vm_dict_get_any))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
+  evalTactic (← `(tactic| all_goals (intros; simp only [Framed.after]; vm_forget_unused)))
+
 /-- `DICT*MIN`/`MAX` (`i`, any form) from the state `S` on a dictionary the run does not know: by
 `vm_dict_minmax_any`, the runs with the minimum or maximum found (any value and key, and for `REM`
-any new root, null or a cell) and with none. A `REM` form on a dictionary known well formed
-(`wfKnown`) runs by its own step where that step runs it through (`exactStep?`): the new root is
+any new root, null or a cell) and with none. On a dictionary known well formed (`wfKnown`) by the fast step
+(`Framed.Fine.minMax`, `Framed.Fine.remMinMax`: the value found is that of the key in the map); a `REM` form
+there else by its own step where that step runs it through (`exactStep?`). The new root of a `REM` form is
 then the root the deletion computes (`dictDeleteWithLoads`), of which an invariant of the dictionary
 can be shown (`Dict.WF.delete`, `Dict.value_deleteAny`), not any root. Of a dictionary with no such
 fact nothing could be shown, and its step splits on every way the walk and the deletion may go. -/
@@ -329,8 +332,13 @@ def dictMinMaxAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   let some root ← stackEntry? S 1 | throwError "check_framed: the stack"
   unless root.isAppOfArity ``Value.cell 1 do throwError "check_framed: no cell"
   if Exec.isClosed root.appArg! then throwError "check_framed: a dictionary the run knows"
-  if args5 &&& 16 == 16 then
-    if ← wfKnown root.appArg! then
+  if ← wfKnown root.appArg! then
+    let s ← saveState
+    try
+      evalTactic (← `(tactic| (check_mark_pos; check_fast_step [])))
+      return
+    catch _ => s.restore
+    if args5 &&& 16 == 16 then
       if ← exactStep? (left := true) then return
   evalTactic (← `(tactic| vm_dict_minmax_any))
   evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))

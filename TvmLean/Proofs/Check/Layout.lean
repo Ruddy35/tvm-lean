@@ -1013,6 +1013,56 @@ def splitField : TacticM Bool := withMainContext do
     return true
   return false
 
+/-- Other fields at `lp` than those known (an invariant that names the bits only, `.raw b`, where the code reads an
+address of whatever length): the bits `bs` (`hb : c.bits = bs`) from there on read anew, as a rest. The hypothesis of
+the invariant stays, for the end of a path that leaves the cell as it was. Whether it was so. -/
+def viewAnew (g : MVarId) (bs hb : Expr) (lp : Lin) : TacticM Bool := do
+  let some (A, B, ht) ← splitAt? bs lp | return false
+  if B.isFVar then return false
+  let hc ← mkEqTrans hb ht
+  let ty ← inferType hc
+  let some (α, l, _) := ty.eq? | throwError "check_layout_split: view"
+  let q ← withLocalDeclD `rest α fun x => do mkLambdaFVars #[x] (← mkEq l (← mkAppM ``HAppend.hAppend #[A, x]))
+  let pf := mkApp4 (mkConst ``Exists.intro [1]) α q B hc
+  let (h, g1) ← (← g.assert `hview (mkApp2 (mkConst ``Exists [1]) α q) pf).intro1P
+  let #[s] ← g1.cases h #[{ varNames := [`rest, `hview] }] | throwError "check_layout_split: view"
+  replaceMainGoal [s.mvarId]
+  evalTactic (← `(tactic| simp only [Array.append_assoc, Array.empty_append] at $(mkIdent `hview):ident))
+  return true
+
+/-- `check_layout_addr`: the rest `t` after an address read, known by a hypothesis `Slice.skipMessageAddr s gv = .ok t`
+(the fast step of `LDMSGADDR`), as a position in the cell of `s`, the unknown rest of its bits split after the
+address. Fails if there is no such hypothesis, or nothing is known of the cell. -/
+elab "check_layout_addr" : tactic => withMainContext do
+  let g ← getMainGoal
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let some (_, lhs, rhs) := (← instantiateMVars d.type).eq? | continue
+    unless lhs.isAppOfArity ``Slice.skipMessageAddr 2 && rhs.isAppOfArity ``Except.ok 3 && rhs.appArg!.isFVar do continue
+    let t := rhs.appArg!
+    let some (c, p, r) ← slicePartsR? (lhs.getArg! 0) | continue
+    let some (bs, hb) ← partsOf? c false | continue
+    if let some (A, b, ht) ← tailAt? bs (← linOf p) then
+      if (← hypOf? ``Array.size b).isSome then continue
+      let (a, ha) ← sizeOf A
+      let pf ← mkAppOptM ``skipMsg_ok_cases #[c, b, A, p, a, r, lhs.appArg!, t, ← mkEqTrans hb ht, ha, ← linEq p a, d.toExpr]
+      let (g', vs, facts) ← splitBy g pf [`addr, `rest]
+      let g' ← g'.tryClear d.fvarId
+      let g' ← subst g' facts[2]!
+      let g' ← subst g' facts[0]!
+      replaceMainGoal [← cleanHyps g' vs]
+      cleanGoal #[]
+      return
+    -- past bits the code did not read
+    if let some (b, n) ← insideTail? bs (← linOf p) then
+      if (← hypOf? ``Array.size b).isSome then continue
+      if let some hle ← leSize? n b then
+        splitRaw g b n hle
+        return
+      continue
+    if ← viewAnew g bs hb (← linOf p) then return
+  throwError "check_layout_addr: no address read"
+
 /-- `check_layout_split`: a read of an unknown rest in the goal, of a cell the run knows by
 hypotheses, splits the rest (the module's docstring). Fails if there is none. -/
 elab "check_layout_split" : tactic => withMainContext do
@@ -1057,21 +1107,7 @@ elab "check_layout_split" : tactic => withMainContext do
             if let some hle ← leSize? n b then
               splitRaw g b n hle
               return
-        -- other fields there than those known (an invariant that names the bits only, `.raw b`, where the
-        -- code reads an address of whatever length): the bits from there on read anew, as a rest. The
-        -- hypothesis of the invariant stays, for the end of a path that leaves the cell as it was
-        if let some (A, B, ht) ← splitAt? bs (← linOf p) then
-          unless B.isFVar do
-            let hc ← mkEqTrans hb ht
-            let ty ← inferType hc
-            let some (α, l, _) := ty.eq? | throwError "check_layout_split: view"
-            let q ← withLocalDeclD `rest α fun x => do mkLambdaFVars #[x] (← mkEq l (← mkAppM ``HAppend.hAppend #[A, x]))
-            let pf := mkApp4 (mkConst ``Exists.intro [1]) α q B hc
-            let (h, g1) ← (← g.assert `hview (mkApp2 (mkConst ``Exists [1]) α q) pf).intro1P
-            let #[s] ← g1.cases h #[{ varNames := [`rest, `hview] }] | throwError "check_layout_split: view"
-            replaceMainGoal [s.mvarId]
-            evalTactic (← `(tactic| simp only [Array.append_assoc, Array.empty_append] at $(mkIdent `hview):ident))
-            return
+        if ← viewAnew g bs hb (← linOf p) then return
     -- a standard address read from any other slice (of a message): the address a variable
     if std then
       let pf ← mkAppM ``skipStd_any #[e.appArg!]
@@ -1436,6 +1472,11 @@ syntax (name := checkLayoutCtos) "check_layout_ctos" " [" Lean.Parser.Tactic.sim
     let some (sp, _) ← hypOf? ``Cell.special c | throwError "check_layout_ctos: not known to be ordinary"
     unless sp.isConstOf ``Bool.false do throwError "check_layout_ctos: not ordinary"
     unless (← hypOf? ``Cell.bits c).isSome do throwError "check_layout_ctos: a cell the run does not know"
+    let s ← saveState
+    try
+      evalTactic (← `(tactic| (check_mark_pos; check_fast_step [$args,*])))
+      return
+    catch _ => s.restore
     -- a fuel that is a variable is split first, as `check_one_step` does
     if (Exec.runFuelVar? (← instantiateMVars (← (← getMainGoal).getType))).isSome then
       evalTactic (← `(tactic| (vm_fuel <;> try simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt])))
@@ -1516,6 +1557,7 @@ namespace TvmLean
 
 macro_rules
   | `(tactic| check_extra_step [$args,*]) => `(tactic| first
+      | check_layout_addr
       | check_layout_cases
       | check_layout_empty
       | check_layout_split
