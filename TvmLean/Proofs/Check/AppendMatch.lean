@@ -52,6 +52,53 @@ def reduceField (e : Expr) : MetaM Expr := do
   -- a `match` on an unknown case: as it was
   return if r.isAppOf ``List.toArray || r.isAppOf ``Layout.Addr.bits || r.isFVar then r else e
 
+/-- The bits, the references or the kind of a cell that became known while the witnesses of an invariant
+were found (`c.bits` of a reference `c` of the data, which the references of the data gave), as the run
+knows them: those of a cell written out, or by the first hypothesis `c.bits = ...`. With the proof. -/
+def cellPart? (e : Expr) : MetaM (Option (Expr × Expr)) := do
+  let e ← instantiateMVars e
+  unless e.isAppOfArity ``Cell.bits 1 || e.isAppOfArity ``Cell.refs 1 || e.isAppOfArity ``Cell.special 1 do
+    return none
+  let c := e.appArg!
+  if c.isAppOfArity ``Cell.mkOrdinary 2 then
+    let r := if e.isAppOf ``Cell.bits then c.appFn!.appArg! else if e.isAppOf ``Cell.refs then c.appArg!
+      else mkConst ``Bool.false
+    return some (r, ← mkExpectedTypeHint (← mkEqRefl r) (← mkEq e r))
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let some (_, lhs, rhs) := (← instantiateMVars d.type).eq? | continue
+    if lhs == e then return some (rhs, d.toExpr)
+  return none
+
+/-- A number stored as `n` bits (`b1`: `natToBits x n`, `twosBits x n`) against bits written out: if `x` is an
+unknown, the number they are. -/
+def assignLitNum (xs : List Expr) (b1 : Expr) : MetaM Unit := do
+  let signed := b1.isAppOfArity ``twosBits 2
+  unless signed || b1.isAppOfArity ``natToBits 2 do return
+  let some n := (← instantiateMVars (b1.getArg! 1)).nat? | return
+  let x ← instantiateMVars (b1.getArg! 0)
+  unless x.isMVar && n ≤ xs.length do return
+  let bits := xs.take n
+  unless bits.all fun b => b.isConstOf ``Bool.true || b.isConstOf ``Bool.false do return
+  let v : Nat := bits.foldl (fun v b => 2 * v + if b.isConstOf ``Bool.true then 1 else 0) 0
+  let e := if signed then
+      toExpr (if (bits.head?.map (·.isConstOf ``Bool.true)).getD false then (v : Int) - 2 ^ n else (v : Int))
+    else mkNatLit v
+  discard <| isDefEq x e
+
+/-- The bits of a number written out, `l = natToBits x n` or `twosBits x n` with `x` a numeral, by evaluation;
+`l` the first bits of `xs`. -/
+def litNum? (α : Expr) (xs : List Expr) (b1 : Expr) : MetaM (Option (Nat × Expr)) := do
+  let b1 ← instantiateMVars b1
+  unless b1.isAppOfArity ``twosBits 2 || b1.isAppOfArity ``natToBits 2 do return none
+  if b1.hasFVar || b1.hasExprMVar then return none
+  let some n := (b1.getArg! 1).nat? <|> (b1.getArg! 1).rawNatLit? | return none
+  unless n ≤ xs.length do return none
+  let l ← mkAppM ``List.toArray #[← mkListLit α (xs.take n)]
+  if l.hasFVar || l.hasExprMVar then return none
+  let some h ← observing? (mkDecideProof (← mkEq l b1)) | return none
+  return some (n, h)
+
 /-- A proof of `a = b` found by unifying the parts of the two concatenations (nested to the right) in
 order, each at reducible transparency; an unknown at the end of `b` is what is left of `a`. -/
 def appendMatch (a b : Expr) : (fuel : Nat := 256) → MetaM (Option Expr)
@@ -62,14 +109,24 @@ def appendMatch (a b : Expr) : (fuel : Nat := 256) → MetaM (Option Expr)
     if b.isMVar then
       if ← isDefEq b a then return some (← mkEqRefl a)
       return none
+    -- the bits of `a`, if written out
+    let lits (e : Expr) : List Expr := (do guard (e.isAppOfArity ``List.toArray 2); return (← e.appArg!.listLit?).2).getD []
     unless b.isAppOfArity ``HAppend.hAppend 6 do
       assignOptField a b
+      assignLitNum (lits a) b
+      if let some (n, h) ← litNum? (mkConst ``Bool) (lits a) b then
+        return if n == (lits a).length then some h else none
       if ← withReducible (isDefEq a (← reduceField b)) then return some (← mkEqRefl a)
       return none
     let B2 := b.getArg! 5
     assignOptField (if a.isAppOfArity ``HAppend.hAppend 6 then a.getArg! 4 else a) (b.getArg! 4)
     let B1 ← reduceField (b.getArg! 4)
+    assignLitNum (lits (if a.isAppOfArity ``HAppend.hAppend 6 then a.getArg! 4 else a)) B1
     if a.isAppOfArity ``HAppend.hAppend 6 then
+      if let some (n, h1) ← litNum? (mkConst ``Bool) (lits (a.getArg! 4)) B1 then
+        unless n == (lits (a.getArg! 4)).length do return none
+        let some h2 ← appendMatch (a.getArg! 5) B2 fuel | return none
+        return some (← mkAppM ``append_congr_right #[h1, h2])
       unless ← withReducible (isDefEq (a.getArg! 4) B1) do return none
       let some h2 ← appendMatch (a.getArg! 5) B2 fuel | return none
       return some (← mkAppM ``append_congr_right #[← mkEqRefl (a.getArg! 4), h2])
@@ -89,6 +146,15 @@ def appendMatch (a b : Expr) : (fuel : Nat := 256) → MetaM (Option Expr)
         let l := a.appArg!
         let h ← mkExpectedTypeHint (← mkEqRefl l) (← mkEq l (← mkAppM ``HAppend.hAppend #[l1, l2]))
         return some (← mkAppM ``lit_append #[h, ← mkEqRefl A1, h2])
+    -- a literal array: a number stored in its first bits
+    if let some (n, h1) ← litNum? (mkConst ``Bool) (lits a) B1 then
+      let some (α, xs) := lit? a | return none
+      let l1 ← mkListLit α (xs.take n)
+      let l2 ← mkListLit α (xs.drop n)
+      let some h2 ← appendMatch (← mkAppM ``List.toArray #[l2]) B2 fuel | return none
+      let l := a.appArg!
+      let h ← mkExpectedTypeHint (← mkEqRefl l) (← mkEq l (← mkAppM ``HAppend.hAppend #[l1, l2]))
+      return some (← mkAppM ``lit_append #[h, h1, h2])
     -- the last part of `a`: nothing is left
     unless ← withReducible (isDefEq a B1) do return none
     let α := (← whnf (← inferType a)).appArg!

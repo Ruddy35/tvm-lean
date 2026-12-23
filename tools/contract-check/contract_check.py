@@ -376,6 +376,12 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
         header_imports.append("import TvmLean.Proofs.Check.CodeBits")
         # the layout of the data, found by the run
         header_imports.append("import TvmLean.Proofs.Check.Layout")
+        # what every value of a dictionary of the data satisfies
+        header_imports.append("import TvmLean.Proofs.Check.DictVals")
+        # any slice (a message) read by a layout too
+        header_imports.append("import TvmLean.Proofs.Check.SliceView")
+        # the invariants of loops, found by running them
+        header_imports.append("import TvmLean.Proofs.Check.AutoLoop")
     # rules on the transactions (`rule R`): the runs in the environment of the transaction
     rules = d.get("rules", [])
     if rules:
@@ -847,6 +853,18 @@ def die_with_children() -> None:
         signal.signal(sig, stop)
 
 
+def native_library(lake: str) -> str | None:
+    """The tactics of the runs compiled into a shared library (`lake build checkNative`, lakefile.lean), if it is
+    built of the sources as they are: `lean` runs them from it, else interprets them, several times slower."""
+    r = subprocess.run([lake, "query", "checkNative", "--no-build"], cwd=REPO, capture_output=True, text=True)
+    path = r.stdout.strip().splitlines()[-1] if r.returncode == 0 and r.stdout.strip() else ""
+    if path and Path(path).exists():
+        return path
+    print("contract-check: the tactics are interpreted; `lake build checkNative` compiles them, the runs are faster then",
+          flush=True)
+    return None
+
+
 class Checker:
     """Lean on the generated modules: the environment of the processes, the time they have."""
 
@@ -865,6 +883,7 @@ class Checker:
         if self.deadline is not None:
             env["CONTRACT_CHECK_DEADLINE"] = str(int(self.deadline * 1000))
         self.env = env
+        self.native = None if args.no_native else native_library(lake)
 
     def seconds(self) -> float:
         return time.monotonic() - self.t0
@@ -873,7 +892,8 @@ class Checker:
         """The command that checks one file and writes its `.olean`. `--tstack`: the thread stack of the
         library's builds (lakefile.lean, `moreLeanArgs`): the kernel checks the runs' proofs on deeply
         nested terms."""
-        return [self.lake, "env", "lean", "--tstack=65536", f"--root={root}", "-o", str(olean), str(src)]
+        native = [f"--load-dynlib={self.native}"] if self.native else []
+        return [self.lake, "env", "lean", "--tstack=65536", *native, f"--root={root}", "-o", str(olean), str(src)]
 
     def run(self, jobs: list[tuple[list[str], Path]], bounded: bool = True) -> tuple[list[int], bool]:
         """Runs the commands at once, each with its log, under `--wrap`: their exit codes, and whether
@@ -1096,6 +1116,8 @@ def main() -> None:
                     "the paths not ended then are reported where they stand")
     ap.add_argument("--no-fast", action="store_true", help="every step by `simp` over the goal "
                     "(`check.fastStep false`: slower by an order; to compare the two)")
+    ap.add_argument("--no-native", action="store_true", help="interpret the tactics though they are compiled "
+                    "(`lake build checkNative`)")
     ap.add_argument("--recheck", action="store_true", help="send every declaration of the module to the kernel "
                     "again (an Inv file can turn the kernel's check off)")
     ap.add_argument("--no-check", action="store_true", help="only generate the module")

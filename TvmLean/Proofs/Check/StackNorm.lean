@@ -9,6 +9,9 @@ which needs the stack written out as `Array.push`es, does not apply, and the run
 `XCHG3` after `REVERSE` in the NFT item of the corpus). `check_stack_unfold`, one more step of
 `check_extra_step` (TvmLean/Proofs/Check/Framed.lean), writes such a stack out: the range unfolded,
 the fold unrolled, each `set!` and `[i]!` of a stack of known size pushed through its `push`es.
+
+`UNTUPLE n` of a tuple the run does not know (`BALANCE`, a value of `c7`, then `UNTUPLE 2`) leaves the stack as
+`s ++ t` with `t.size = n`: `check_tuple_entries` writes the entries out as `n` pushes of new values.
 -/
 
 namespace TvmLean.Check
@@ -81,11 +84,53 @@ elab "check_stack_unfold" : tactic => withMainContext do
     List.size_toArray, List.length_nil, Nat.zero_add, Nat.add_zero, Nat.reduceDiv, Nat.reduceAdd,
     Nat.reduceSub, Nat.reduceEqDiff, reduceIte]))
 
+theorem push_of_size {α : Type} {n : Nat} {t : Array α} (h : t.size = n + 1) :
+    ∃ (s : Array α) (a : α), t = s.push a ∧ s.size = n := by
+  obtain ⟨s, a, rfl⟩ := Array.eq_push_of_size_ne_zero (xs := t) (by omega)
+  exact ⟨s, a, rfl, by simpa using h⟩
+
+open Lean Meta Elab Tactic in
+/-- `check_tuple_entries`: a run whose stack ends with the entries of an array the run knows the length of alone
+(`s ++ t`, `t.size = 2`): the array written as pushes of new values, on the stack too. Fails if the stack has no such
+end. -/
+elab "check_tuple_entries" : tactic => withMainContext do
+  let g ← getMainGoal
+  let ty ← instantiateMVars (← g.getType)
+  unless ty.isAppOfArity ``Keeps 2 || ty.isAppOfArity ``KeepsActs 3 || ty.isAppOfArity ``MapsTo 3 do
+    throwError "check_tuple_entries: not a run"
+  let r := ty.appArg!
+  unless r.isAppOfArity ``VmState.runWith 3 do throwError "check_tuple_entries: not a run"
+  let S := r.getArg! 2
+  unless S.isAppOfArity ``VmState.mk 20 do throwError "check_tuple_entries: the state"
+  let stack := S.getArg! 0
+  let some e := stack.find? (fun x => x.isAppOfArity ``HAppend.hAppend 6 && (x.getArg! 5).isFVar)
+    | throwError "check_tuple_entries: no entries of an array"
+  let t := e.getArg! 5
+  let mut found : Option (FVarId × Nat) := none
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let some (_, a, b) := (← instantiateMVars d.type).eq? | continue
+    if a.isAppOfArity ``Array.size 2 && a.appArg! == t then
+      if let some n := b.nat? <|> b.rawNatLit? then found := some (d.fvarId, n)
+  let some (h, n) := found | throwError "check_tuple_entries: the length is not known"
+  if n > 32 then throwError "check_tuple_entries: too long"
+  replaceMainGoal [← g.rename h `hsize]
+  let hI := mkIdent `hsize
+  let hP := mkIdent `hpush
+  let rflI := mkIdent `rfl
+  for i in [0:n] do
+    let k := Syntax.mkNumLit (toString (n - 1 - i))
+    evalTactic (← `(tactic| have $hP:ident := push_of_size (n := $k) $hI))
+    evalTactic (← `(tactic| clear $hI:ident))
+    evalTactic (← `(tactic| obtain ⟨t, v, $rflI:ident, $hI:ident⟩ := $hP:ident))
+  evalTactic (← `(tactic| (obtain $rflI:ident := Array.eq_empty_of_size_eq_zero $hI; clear $hI:ident)))
+  evalTactic (← `(tactic| simp only [Array.append_push, Array.append_empty, Array.pop_push]))
+
 end TvmLean.Check
 
 namespace TvmLean
 
 macro_rules
-  | `(tactic| check_extra_step [$_args,*]) => `(tactic| check_stack_unfold)
+  | `(tactic| check_extra_step [$_args,*]) => `(tactic| first | check_stack_unfold | check_tuple_entries)
 
 end TvmLean

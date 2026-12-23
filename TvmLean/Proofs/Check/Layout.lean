@@ -2,6 +2,7 @@ import TvmLean.Proofs.Check.MsgAddr
 import TvmLean.Proofs.Check.BuilderNorm
 import TvmLean.Proofs.Check.Loops
 import TvmLean.Proofs.Layout.MsgAddr
+import TvmLean.Proofs.Exec.JoinFuel
 
 /-!
 # Checking an invariant over all transactions: the layout of the data found by the run
@@ -104,7 +105,10 @@ def Lin.toExpr (l : Lin) : MetaM Expr := do
 /-- A proof of `p`, a linear fact over `Nat` that holds whatever its atoms (`omega`; closed: by
 evaluation), with the hypotheses `facts` if given. -/
 def linProof (p : Expr) (facts : List Expr := []) : MetaM Expr := do
-  if facts.isEmpty && !p.hasFVar && !p.hasMVar then return ← mkDecideProof p
+  if facts.isEmpty && !p.hasFVar && !p.hasMVar then
+    -- (`mkDecideProof` does not look whether `p` holds)
+    unless (← withDefault <| whnf (← mkDecide p)).isConstOf ``Bool.true do throwError "linProof: not {p}"
+    return ← mkDecideProof p
   let m ← mkFreshExprSyntheticOpaqueMVar p
   let some g ← m.mvarId!.falseOrByContra | instantiateMVars m
   g.withContext do
@@ -114,7 +118,10 @@ def linProof (p : Expr) (facts : List Expr := []) : MetaM Expr := do
 
 /-- `a = b` for two linear terms that are the same (`rfl` when they are syntactically, or closed). -/
 def linEq (a b : Expr) : MetaM Expr := do
-  if a == b || (!a.hasFVar && !b.hasFVar) then return ← mkExpectedTypeHint (← mkEqRefl b) (← mkEq a b)
+  if a == b then return ← mkExpectedTypeHint (← mkEqRefl b) (← mkEq a b)
+  if !a.hasFVar && !b.hasFVar then
+    unless ← withDefault (isDefEq a b) do throwError "linEq: {a} is not {b}"
+    return ← mkExpectedTypeHint (← mkEqRefl b) (← mkEq a b)
   linProof (← mkEq a b)
 
 def linLe (a b : Expr) : MetaM Expr := do linProof (← mkAppM ``LE.le #[a, b])
@@ -122,9 +129,11 @@ def linLe (a b : Expr) : MetaM Expr := do linProof (← mkAppM ``LE.le #[a, b])
 /-! ## The bits and references of a cell the run knows by hypotheses -/
 
 /-- The hypothesis `f x = rhs` of the context (`f` a constant of one explicit argument, the last), the
-right side and its proof. -/
-def hypOf? (f : Name) (x : Expr) : MetaM (Option (Expr × Expr)) := do
-  for d in (← getLCtx).decls.toArray.reverse do
+right side and its proof: the last one (how the run reads the cell now, `check_layout_split`), or with
+`first` the first one (what the invariant said of it). -/
+def hypOf? (f : Name) (x : Expr) (first : Bool := false) : MetaM (Option (Expr × Expr)) := do
+  let ds := (← getLCtx).decls.toArray
+  for d in if first then ds else ds.reverse do
     let some d := d | continue
     if d.isImplementationDetail then continue
     let some (_, lhs, rhs) := d.type.eq? | continue
@@ -133,13 +142,13 @@ def hypOf? (f : Name) (x : Expr) : MetaM (Option (Expr × Expr)) := do
   return none
 
 /-- The bits (`refs` false) or the references of the cell `c` as the run knows them: those a cell
-written out has, or a hypothesis `c.bits = ...` gives. With the proof. -/
-def partsOf? (c : Expr) (refs : Bool) : MetaM (Option (Expr × Expr)) := do
+written out has, or a hypothesis `c.bits = ...` gives (`first`: `hypOf?`). With the proof. -/
+def partsOf? (c : Expr) (refs : Bool) (first : Bool := false) : MetaM (Option (Expr × Expr)) := do
   let proj := if refs then ``Cell.refs else ``Cell.bits
   if c.isAppOfArity ``Cell.mkOrdinary 2 then
     let r := if refs then c.appArg! else c.appFn!.appArg!
     return some (r, ← mkExpectedTypeHint (← mkEqRefl r) (← mkEq (mkApp (mkConst proj) c) r))
-  hypOf? proj c
+  hypOf? proj c first
 
 /-- The cell and the positions of a slice written out. -/
 def slicePartsR? (s : Expr) : (fuel : Nat := 16) → MetaM (Option (Expr × Expr × Expr))
@@ -189,6 +198,18 @@ def sizeOf (e : Expr) : (fuel : Nat := 256) → MetaM (Expr × Expr)
       let n := mkNatLit l.length
       let s ← mkAppM ``Array.size #[e]
       return (n, ← mkExpectedTypeHint (← mkEqRefl n) (← mkEq s n))
+    -- a cut of bits: inside them by the terms, or the least of the two ends
+    if e.isAppOfArity ``Array.extract 4 then
+      let i := e.getArg! 2
+      let j := e.getArg! 3
+      let (n, hn) ← sizeOf (e.getArg! 1) fuel
+      let lj ← linOf j
+      if ((← linOf n).sub? lj).isSome then
+        if let some m := lj.sub? (← linOf i) then
+          let m ← m.toExpr
+          return (m, ← mkAppM ``size_extract_eq #[hn, ← linLe j n, ← linEq (← mkAppM ``HAdd.hAdd #[m, i]) j])
+      let h ← mkAppOptM ``size_extract_min #[none, none, i, j, none, hn]
+      return ((← inferType h).appArg!, h)
     if e.isFVar then
       if let some (n, h) ← hypOf? ``Array.size e then return (n, h)
     whole
@@ -328,7 +349,11 @@ simproc ↓ [check_run_simp, check_close] layoutExtract (Array.extract _ _ _) :=
   let a ← instantiateMVars a
   if a.isAppOfArity ``Cell.bits 1 then return ← stepOf e (← cutCell a.appArg! i j false)
   if a.isAppOfArity ``Cell.refs 1 then return ← stepOf e (← cutCell a.appArg! i j true)
-  unless a.isAppOfArity ``HAppend.hAppend 6 || a.isAppOfArity ``Addr.bits 1 || a.isAppOfArity ``natToBits 2 do
+  -- (all the bits of a field whose length a hypothesis says)
+  let whole ← if a.isFVar then
+      pure ((← linOf i).isZero && ((← linOf j).sub? (← linOf (← sizeOf a).1)).isSome)
+    else pure false
+  unless whole || a.isAppOfArity ``HAppend.hAppend 6 || a.isAppOfArity ``Addr.bits 1 || a.isAppOfArity ``natToBits 2 do
     return .continue
   stepOf e (← cut a i j)
 
@@ -346,7 +371,8 @@ simproc ↓ [check_run_simp, check_close] layoutSize (Array.size _) := fun e => 
     return .continue
   if a.isAppOfArity ``Cell.bits 1 then return ← stepOf e (← sizeCell a.appArg! false)
   if a.isAppOfArity ``Cell.refs 1 then return ← stepOf e (← sizeCell a.appArg! true)
-  unless a.isAppOfArity ``HAppend.hAppend 6 || a.isAppOfArity ``Addr.bits 1 || a.isFVar do return .continue
+  unless a.isAppOfArity ``HAppend.hAppend 6 || a.isAppOfArity ``Addr.bits 1 || a.isAppOfArity ``Array.extract 4 ||
+    a.isFVar do return .continue
   stepOf e (some (← sizeOf a))
 
 theorem bitsRemaining_eq {c : Cell} {p r n m : Nat} (h : c.bits.size = n) (hm : n - p = m) :
@@ -439,10 +465,36 @@ simproc ↓ [check_run_simp, check_close] layoutGet (@GetElem?.getElem! (Array _
   unless a.isAppOfArity ``HAppend.hAppend 6 do return .continue
   stepOf e (← getAt a k)
 
+/-- `n % k` with `n < k` known: a number read back from the bits it was stored in (`Spec.bitsToNat_natToBits`). -/
+simproc [check_close] layoutMod (@HMod.hMod Nat Nat Nat _ _ _) := fun e => orLeave do
+  if Exec.isClosed e then return .continue
+  let p ← mkAppM ``LT.lt #[e.getArg! 4, e.getArg! 5]
+  let h? ← match ← decideByHyps p with
+    | some (b, h) => pure (if b then some h else none)
+    | none => omegaLinked? p
+  let some h := h? | return .continue
+  return .visit { expr := e.getArg! 4, proof? := some (← mkAppM ``Nat.mod_eq_of_lt #[h]) }
+
 /-- `bitsToNat` of literal bits. -/
 simproc [check_run_simp, check_close] layoutBitsToNat (bitsToNat _) := fun e => orLeave do
   unless (litArray? e.appArg!).isSome && Exec.isClosed e do return .continue
   Exec.groundNat e
+
+theorem loadIntValue_unsigned (b : BitString) : Spec.loadIntValue true b = (bitsToNat b : Int) := rfl
+theorem loadIntValue_signed (b : BitString) : Spec.loadIntValue false b = bitsToIntSignedTwos b := rfl
+
+/-- The number `LDUX`, `PLDU`, `LDI` read (`Spec.loadIntValue`), in the forms the splits know: unsigned, always;
+signed, of a read of an unknown part. -/
+simproc [check_run_simp, check_close] layoutLoadInt (Spec.loadIntValue _ _) := fun e => orLeave do
+  let b := (← instantiateMVars e.appArg!).consumeMData
+  if (e.getArg! 0).isConstOf ``Bool.true then
+    return .visit { expr := (← inferType (← mkAppM ``loadIntValue_unsigned #[b])).appArg!,
+                    proof? := some (← mkAppM ``loadIntValue_unsigned #[b]) }
+  if (e.getArg! 0).isConstOf ``Bool.false && (b.isAppOfArity ``twosBits 2 ||
+      (b.isAppOfArity ``Array.extract 4 && (b.getArg! 1).isFVar)) then
+    return .visit { expr := mkApp (mkConst ``bitsToIntSignedTwos) b,
+                    proof? := some (← mkAppM ``loadIntValue_signed #[b]) }
+  return .continue
 
 /-- Whether bits `p`, `p + 1`, `p + 2` of the cell are `100` (with the proof), and 267 bits from `p` on
 are there (with the proof). -/
@@ -482,6 +534,9 @@ def fieldAt? (e : Expr) (lp : Lin) : (fuel : Nat := 64) → MetaM (Option Expr)
 invariant states (`MsgAddr.Valid`), a standard address. -/
 def msgAddrOk? (gv a : Expr) : MetaM (Option Expr) := do
   if a.isAppOfArity ``Addr.bits 1 then return some (← mkAppM ``Addr.msgAddrOk #[a.appArg!, gv])
+  -- `addr_none$00`
+  if let some [x, y] := litArray? a then
+    if x.isConstOf ``Bool.false && y.isConstOf ``Bool.false then return some (← mkAppM ``MsgAddrOk.none #[gv])
   for d in ← getLCtx do
     if d.isImplementationDetail then continue
     let ty ← instantiateMVars d.type
@@ -540,7 +595,12 @@ simproc ↓ [check_run_simp] layoutValidStd (isValidStdMsgAddr _) := fun e => or
 /-- `Cell.mkOrdinary` of cut bits and references. -/
 def mkOrdinaryCut (c p q r s : Expr) : MetaM (Option (Expr × Expr)) := do
   let some (b, hb) ← cutCell c p q false | return none
-  let some (rs, hr) ← cutCell c r s true | return none
+  -- (no reference between two equal positions, whether the run knows the references or not)
+  let some (rs, hr) ← if r == s then do
+      let refs := mkApp (mkConst ``Cell.refs) c
+      let z ← mkAppOptM ``List.toArray #[mkConst ``Cell, ← mkAppOptM ``List.nil #[mkConst ``Cell]]
+      pure (some (z, ← mkAppM ``cut_none #[refs, ← mkAppM ``Nat.le_refl #[r]]))
+    else cutCell c r s true | return none
   let pf ← mkAppM ``congr #[← mkCongrArg (mkConst ``Cell.mkOrdinary) hb, hr]
   return some (mkApp2 (mkConst ``Cell.mkOrdinary) b rs, pf)
 
@@ -582,15 +642,16 @@ simproc ↓ [check_run_simp, check_close] layoutRest (Slice.toCellRemaining _) :
 @[check_run_simp, check_close] theorem mkOrdinary_refs (b : BitString) (r : Array Cell) :
     (Cell.mkOrdinary b r).refs = r := id rfl
 
-/-- The bits of a cell the run knows by a hypothesis, at the end of a path (the data left as it was). -/
+/-- The bits of a cell the run knows by a hypothesis, at the end of a path (the data left as it was): as
+the invariant said them, not as the run read them. -/
 simproc [check_close] layoutBits (Cell.bits _) := fun e => orLeave do
   unless e.appArg!.isFVar do return .continue
-  stepOf e (← partsOf? e.appArg! false)
+  stepOf e (← partsOf? e.appArg! false (first := true))
 
 /-- Its references. -/
 simproc [check_close] layoutRefs (Cell.refs _) := fun e => orLeave do
   unless e.appArg!.isFVar do return .continue
-  stepOf e (← partsOf? e.appArg! true)
+  stepOf e (← partsOf? e.appArg! true (first := true))
 
 theorem mkOrdinary_special (b : BitString) (r : Array Cell) : (Cell.mkOrdinary b r).special = false := id rfl
 
@@ -604,6 +665,31 @@ attribute [check_close] Layout.Starts Layout.Is Layout.At Layout.Exactly Layout.
   Layout.ok_msgAddr Layout.ok_coins Layout.ok_raw Layout.ok_ref Layout.ok_dict
 
 /-! ## A read of the rest that succeeds splits it -/
+
+/-- The last goal `goalReads` looked at, and its answer. -/
+initialize goalReadsLast : IO.Ref (Expr × Bool) ← IO.mkRef (default, false)
+
+/-- Whether a step of the layouts may have something to do at the goal `t`: it holds a read of a cell or of bits
+the run has as variables, or a field that may be there or not. One look for all these steps: most goals, a
+run between two reads, hold none. -/
+def goalReads (t : Expr) : MetaM Bool := do
+  let (t0, r) ← goalReadsLast.get
+  if ptrEq t0 t then return r
+  let r := (t.find? fun x =>
+    if !x.isApp then false else
+    match x.getAppFn with
+    | .const n _ =>
+      if n == ``Slice.readBits then x.getAppNumArgs == 2
+      else if n == ``Array.extract then x.getAppNumArgs == 4 && !(x.getArg! 1).isAppOf ``Array.push
+      else if n == ``Slice.skipMessageAddr || n == ``Slice.skipStdMessageAddr then true
+      else if n == ``GetElem?.getElem! then x.getAppNumArgs == 8 && ((x.getArg! 6).isFVar ||
+        ((x.getArg! 6).isAppOfArity ``Cell.refs 1 && (x.getArg! 6).appArg!.isFVar))
+      else (n == ``Field.enc || n == ``Field.refs) && x.getAppNumArgs == 1
+    | _ => false).isSome
+  goalReadsLast.set (t, r)
+  return r
+where
+  ptrEq (a b : Expr) : Bool := unsafe (ptrAddrUnsafe a == ptrAddrUnsafe b)
 
 /-- The tail `b` of the known bits `e = A ++ b` when it starts at `p`: `A`, `b` and the proof. -/
 def tailAt? (e : Expr) (lp : Lin) : (fuel : Nat := 64) → MetaM (Option (Expr × Expr × Expr))
@@ -619,6 +705,22 @@ def tailAt? (e : Expr) (lp : Lin) : (fuel : Nat := 64) → MetaM (Option (Expr �
       let (a, _) ← sizeOf S
       let some lp' := lp.sub? (← linOf a) | return none
       let some (A, b, h) ← tailAt? (e.getArg! 5) lp' fuel | return none
+      return some (← mkAppM ``HAppend.hAppend #[S, A], b, ← mkAppOptM ``tail_cons #[none, S, none, none, none, h])
+    return none
+
+/-- The known bits `e = A ++ B` cut at `lp`, the start of a part (not the end of all): `A`, `B` and the proof. -/
+def splitAt? (e : Expr) (lp : Lin) : (fuel : Nat := 64) → MetaM (Option (Expr × Expr × Expr))
+  | 0 => return none
+  | fuel + 1 => do
+    if lp.isZero then
+      let α ← elemType e
+      let z ← mkAppOptM ``List.toArray #[α, ← mkAppOptM ``List.nil #[α]]
+      return some (z, e, ← mkAppM ``tail_self #[e])
+    if e.isAppOfArity ``HAppend.hAppend 6 then
+      let S := e.getArg! 4
+      let (a, _) ← sizeOf S
+      let some lp' := lp.sub? (← linOf a) | return none
+      let some (A, b, h) ← splitAt? (e.getArg! 5) lp' fuel | return none
       return some (← mkAppM ``HAppend.hAppend #[S, A], b, ← mkAppOptM ``tail_cons #[none, S, none, none, none, h])
     return none
 
@@ -661,7 +763,7 @@ syntax "layout_simp" " [" Lean.Parser.Tactic.simpArg,* "]" (Lean.Parser.Tactic.l
 macro_rules
   | `(tactic| layout_simp [$args,*] $[$loc]?) => `(tactic| simp only [layoutReadBits, layoutExtract, layoutSize,
       layoutGet, layoutBitsLeft, layoutRefsLeft, layoutSub, layoutLe, layoutEq, arrayLitGetElem,
-      layoutBitsToNat, layoutSkipStd, layoutSkipMsg, layoutPrefix, layoutRest, Spec.bitsToNat_natToBits,
+      layoutBitsToNat, layoutMod, layoutLoadInt, layoutSkipStd, layoutSkipMsg, layoutPrefix, layoutRest, Spec.bitsToNat_natToBits,
       Nat.reducePow, Nat.reduceSub, Nat.reduceAdd, Nat.reduceMul, Nat.reduceLeDiff, Nat.zero_add, Nat.add_zero,
       Array.empty_append, Array.append_empty, Array.append_assoc, if_true, if_false, reduceIte, true_and,
       and_true, Bool.false_eq_true, $args,*] $[$loc]?)
@@ -680,14 +782,17 @@ def cleanHyps (g : MVarId) (vars : Array FVarId) (reads : Array Expr := #[]) : T
       unless (ty.find? fun x => x.isAppOf ``Array.size || x.isAppOf ``Array.extract).isSome do continue
       if let some (_, lhs, _) := ty.eq? then
         if lhs.isAppOf ``Cell.bits || lhs.isAppOf ``Cell.refs then continue
+        -- (the length of a part, which the reads use: simplified by itself it would say nothing)
+        if lhs.isAppOfArity ``Array.size 2 && lhs.appArg!.isFVar then continue
       r := r.push d.fvarId
     pure r
   for h in names do
     let gs ← g.withContext do
       let some d := (← getLCtx).find? h | return [g]
-      let id := mkIdent d.userName
-      -- the last of its name only: a shadowed one is left as it is
-      if ((← getLCtx).findFromUserName? d.userName).map (·.fvarId) != some h then return [g]
+      -- (under a name of its own while it is simplified: another may have the same)
+      let name := d.userName
+      let id := mkIdent `hcleaned
+      let g ← g.rename h `hcleaned
       Tactic.run g do
         let args ← reads.mapM fun r => do
           `(Lean.Parser.Tactic.simpLemma| $(← Term.exprToSyntax r):term)
@@ -696,6 +801,7 @@ def cleanHyps (g : MVarId) (vars : Array FVarId) (reads : Array Expr := #[]) : T
         withMainContext do
           if let some d := (← getLCtx).findFromUserName? id.getId then
             if (← instantiateMVars d.type).isConstOf ``True then replaceMainGoal [← (← getMainGoal).tryClear d.fvarId]
+            else replaceMainGoal [← (← getMainGoal).rename d.fvarId name]
     match gs with
     | [g'] => g := g'
     | _ => return g
@@ -850,11 +956,69 @@ where
     let #[s] ← g1.cases h #[{ varNames := [n, `h] }] | throwError "splitBy1"
     return (s.mvarId, s.fields[0]!.fvarId!, s.fields[1]!.fvarId!)
 
+/-- A read inside a part of known length the code passed without reading (`splitRaw`), or read as bits: the part
+split where the read starts, or after it; as a number if the read is of one. `true` if the goal was changed. -/
+def splitField : TacticM Bool := withMainContext do
+  let g ← getMainGoal
+  let t ← instantiateMVars (← g.getType)
+  let parts ← IO.mkRef (#[] : Array Expr)
+  let isRead (x : Expr) := x.isAppOfArity ``Array.extract 4 && (x.getArg! 1).isFVar && (x.getArg! 0).isConstOf ``Bool
+  t.forEach fun x => do
+    if isRead x && !x.hasLooseBVars then parts.modify fun a => if a.contains x then a else a.push x
+  for e in ← parts.get do
+    let b := e.getArg! 1
+    let some (n, hn) ← hypOf? ``Array.size b | continue
+    -- (its bounds free of other reads)
+    if ((e.getArg! 2).find? isRead).isSome || ((e.getArg! 3).find? isRead).isSome then continue
+    -- where the part is cut: before the read, or at its end
+    let start := (← linOf (e.getArg! 2))
+    let k := if start.isZero then e.getArg! 3 else e.getArg! 2
+    let some m := (← linOf n).sub? (← linOf k) | continue
+    if m.isZero then continue
+    let hle ← mkEqMPR (← mkCongrArg (← mkAppM ``LE.le #[k]) hn) (← linLe k n)
+    let isNat := start.isZero && (t.find? fun x => x.isAppOfArity ``bitsToNat 1 && x.appArg! == e).isSome
+    let pf ← mkAppM (if isNat then ``split_uint else ``split_raw) #[b, k, hle]
+    let (g1, vs, facts) ← splitBy g pf [if isNat then `x else `field, `field]
+    -- the length of what is left
+    let sizeOfB ← g1.withContext do
+      let some (_, _, rhs) := (← instantiateMVars (← facts[0]!.getType)).eq? | throwError "splitField"
+      let (s, hs) ← sizeOf rhs
+      -- `b.size = n` with `b` the two parts
+      let e1 ← mkAppM ``congrArg #[← withLocalDeclD `x (← inferType b) fun x => do
+        mkLambdaFVars #[x] (← mkAppM ``Array.size #[x]), mkFVar facts[0]!]
+      let h ← mkEqTrans (← mkEqSymm (← mkEqTrans e1 hs)) hn
+      let ty ← mkEq (← mkAppM ``Array.size #[mkFVar vs[1]!]) (← m.toExpr)
+      let _ := s
+      return (← linProof ty [h], ty)
+    let (_, g2) ← (← g1.assert `hsize sizeOfB.2 sizeOfB.1).intro1P
+    let g3 ← g2.withContext do
+      -- the equation of the length of the whole goes, then the whole is its parts
+      let g2 ← match hn with
+        | .fvar h => g2.tryClear h
+        | _ => pure g2
+      subst g2 facts[0]!
+    let hread? ← if isNat then g3.withContext do
+        some <$> mkAppM ``bitsToNat_natToBits_of_lt #[mkFVar facts[1]!]
+      else pure none
+    let g3 ← if isNat then g3.withContext do
+        let some u ← upperBound? (← linOf k) | return g3
+        if u > 1100 then return g3
+        let ty ← mkAppM ``LT.lt #[mkFVar vs[0]!, mkNatLit (2 ^ u)]
+        let pf ← mkAppM ``lt_pow_of_le #[mkFVar facts[1]!,
+          ← linProof (← mkAppM ``LE.le #[k, mkNatLit u]) (← atomFacts (← linOf k))]
+        return (← (← g3.assert `hx ty (← mkExpectedTypeHint pf ty)).intro1P).2
+      else pure g3
+    replaceMainGoal [← cleanHyps g3 vs hread?.toArray]
+    cleanGoal hread?.toArray
+    return true
+  return false
+
 /-- `check_layout_split`: a read of an unknown rest in the goal, of a cell the run knows by
 hypotheses, splits the rest (the module's docstring). Fails if there is none. -/
 elab "check_layout_split" : tactic => withMainContext do
   let g ← getMainGoal
   let t ← instantiateMVars (← g.getType)
+  unless ← goalReads t do throwError "check_layout_split: no read"
   -- an address read at the start of a rest
   let isStd (x : Expr) := (x.isAppOfArity ``Slice.skipStdMessageAddr 1 || x.isAppOfArity ``Slice.skipMessageAddr 2) &&
     !x.hasLooseBVars
@@ -893,6 +1057,21 @@ elab "check_layout_split" : tactic => withMainContext do
             if let some hle ← leSize? n b then
               splitRaw g b n hle
               return
+        -- other fields there than those known (an invariant that names the bits only, `.raw b`, where the
+        -- code reads an address of whatever length): the bits from there on read anew, as a rest. The
+        -- hypothesis of the invariant stays, for the end of a path that leaves the cell as it was
+        if let some (A, B, ht) ← splitAt? bs (← linOf p) then
+          unless B.isFVar do
+            let hc ← mkEqTrans hb ht
+            let ty ← inferType hc
+            let some (α, l, _) := ty.eq? | throwError "check_layout_split: view"
+            let q ← withLocalDeclD `rest α fun x => do mkLambdaFVars #[x] (← mkEq l (← mkAppM ``HAppend.hAppend #[A, x]))
+            let pf := mkApp4 (mkConst ``Exists.intro [1]) α q B hc
+            let (h, g1) ← (← g.assert `hview (mkApp2 (mkConst ``Exists [1]) α q) pf).intro1P
+            let #[s] ← g1.cases h #[{ varNames := [`rest, `hview] }] | throwError "check_layout_split: view"
+            replaceMainGoal [s.mvarId]
+            evalTactic (← `(tactic| simp only [Array.append_assoc, Array.empty_append] at $(mkIdent `hview):ident))
+            return
     -- a standard address read from any other slice (of a message): the address a variable
     if std then
       let pf ← mkAppM ``skipStd_any #[e.appArg!]
@@ -922,6 +1101,7 @@ elab "check_layout_split" : tactic => withMainContext do
       return
   -- bits whose first ones a condition of the path says
   if ← splitKnownTag then return
+  if ← splitField then return
   -- bits read at the start of a rest
   let isPart (x : Expr) := x.isAppOfArity ``Array.extract 4 && (x.getArg! 1).isFVar &&
     (x.getArg! 0).isConstOf ``Bool && !x.hasLooseBVars
@@ -1065,11 +1245,28 @@ def optField? (e : Expr) : Option FVarId := do
   guard f.appArg!.isFVar
   return f.appArg!.fvarId!
 
+/-- What the path said of the bits read (`litHyps`), asked again now that a field is known to be there or
+not: no goal if one of them is false (the tag of an optional address taken before its case), else `g`. -/
+def closeByReads (g : MVarId) : TacticM (List MVarId) := g.withContext do
+  for (a, b, h) in ← litHyps do
+    let s ← saveState
+    let (_, g') ← (← g.assert `hread (← mkEq a b) h).intro1P
+    let id := mkIdent `hread
+    let gs ← try
+        Tactic.run g' do
+          evalTactic (← `(tactic| layout_simp [] at $id:ident))
+          unless (← getGoals).isEmpty do evalTactic (← `(tactic| exact absurd $id (by decide)))
+      catch _ => pure [g']
+    if gs.isEmpty then return []
+    s.restore
+  return [g]
+
 /-- `check_layout_cases`: the goal depends on a field of the data that may be there or not (`LDDICT` of
 `Field.dict r`, a read past an optional address): its two cases. Fails if there is none. -/
 elab "check_layout_cases" : tactic => withMainContext do
   let g ← getMainGoal
   let t ← instantiateMVars (← g.getType)
+  unless ← goalReads t do throwError "check_layout_cases: no read"
   let mut found : Option FVarId := (t.find? fun x => (optField? x).isSome).bind optField?
   if found.isNone then
     -- a read of a cell the run knows that the simp procedures left: past such a field
@@ -1093,6 +1290,7 @@ elab "check_layout_cases" : tactic => withMainContext do
   let cs ← g.cases r
   replaceMainGoal (cs.map (·.mvarId)).toList
   evalTactic (← `(tactic| all_goals simp only [layout_fields, Array.append_assoc, Array.append_empty, Array.empty_append] at *))
+  setGoals (← (← getGoals).mapM closeByReads).flatten
   evalTactic (← `(tactic| all_goals try layout_simp []))
 
 /-- `check_layout_subcell`: `CTOS` of a cell read from the references of a cell the run knows, of which it
@@ -1129,7 +1327,7 @@ theorem eq_nil_of_size {α : Type} {b : Array α} (h : b.size = 0) : b = #[] := 
 
 /-- `check_layout_empty`: a condition of the path (`ENDS`, `SEMPTY`: `… = 0`) says that an unknown rest
 is empty: the rest replaced by `#[]`. Fails if there is none. -/
-elab "check_layout_empty" : tactic => withMainContext do
+elab "check_layout_empty" : tactic => onceFor `check_layout_empty <| withMainContext do
   let g ← getMainGoal
   let mut cand : Array Expr := #[]
   for d in ← getLCtx do
@@ -1194,7 +1392,9 @@ def usedVars (t : Expr) : MetaM FVarIdSet := do
 as mentioned: what the run knows of the data stays (`usedVars`). -/
 elab_rules : tactic
   | `(tactic| vm_clear_unused) => withMainContext do
-    let g ← getMainGoal
+    let g ← Exec.joinFuel (← getMainGoal)
+    replaceMainGoal [g]
+    g.withContext do
     let used ← usedVars (← instantiateMVars (← g.getType))
     let mut toClear : Array FVarId := #[]
     for d in ← getLCtx do
@@ -1274,10 +1474,16 @@ layout an invariant states of it (`Layout.Starts`, `Layout.Is`, `Layout.At`, `La
 be ordinary only, as bits and references that are variables. -/
 elab "check_layout_init" : tactic => withMainContext do
   let isLayout (x : Expr) := [``Layout.Starts, ``Layout.Is, ``Layout.At, ``Layout.Exactly].any (x.isAppOf ·)
+  -- (each under a name of its own: an invariant that speaks of several cells gives several)
   let mut hs : Array Ident := #[]
+  let mut g ← getMainGoal
   for d in ← getLCtx do
     if d.isImplementationDetail then continue
-    if ((← instantiateMVars d.type).find? isLayout).isSome then hs := hs.push (mkIdent d.userName)
+    if ((← instantiateMVars d.type).find? isLayout).isSome then
+      let n := Name.mkSimple s!"hlayout{hs.size}"
+      g ← g.rename d.fvarId n
+      hs := hs.push (mkIdent n)
+  replaceMainGoal [g]
   for h in hs do
     evalTactic (← `(tactic| simp only [Layout.Starts, Layout.Is, Layout.At, Layout.Exactly, Layout.bitsOf,
       Layout.refsOf, Layout.OkAll, layout_fields, Option.getD_some,
@@ -1294,7 +1500,13 @@ elab "check_layout_init" : tactic => withMainContext do
     let c := mkIdent `c
     evalTactic (← `(tactic| generalize $eS = $c at *))
   unless hs.isEmpty do
-    replaceMainGoal (← destructUser (← getMainGoal) #[] #[])
+    -- (with the predicates of the invariant's file about the fields: `Queries queries`)
+    let mut names : Array Name := #[]
+    for d in ← getLCtx do
+      if d.isImplementationDetail then continue
+      let .const c _ := (← instantiateMVars d.type).getAppFn | continue
+      if isUserDef (← getEnv) c && !names.contains c && (← isProp d.type) then names := names.push c
+    replaceMainGoal (← destructUser (← getMainGoal) names #[])
   -- a data cell known to be ordinary only
   evalTactic (← `(tactic| all_goals check_layout_trivial))
 
