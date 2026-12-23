@@ -140,6 +140,8 @@ import TvmLean.Proofs.Layout.DictVals
 import TvmLean.Proofs.Check.DictVals
 import TvmLean.Proofs.Check.AutoLoop
 import TvmLean.Proofs.Check.SliceView
+import TvmLean.Proofs.Check.TailView
+import TvmLean.Proofs.Check.Flags
 import TvmLean.Proofs.Exec.DictGetValue
 import TvmLean.Proofs.Exec.FineDict
 import TvmLean.Proofs.Exec.FineMinMax
