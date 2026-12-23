@@ -78,6 +78,11 @@ A step is taken by the specification of its instruction and one theorem for its 
 (TvmLean/Proofs/Check/FastStep.lean); where that does not apply, or everywhere with `--no-fast`, by
 `simp` over the goal, several times slower.
 
+`lake build checkNative` compiles the tactics of the runs into a shared library (lakefile.lean; two minutes on 4
+cores once the modules are built, seconds after a change), which `contract-check` loads if it is built of the sources
+as they are (`--no-native`: not). Without it `lean` interprets them; the steps then take about 15% longer. The kernel
+checks the proofs either way.
+
 `--data BOC` gives the account's data: that it satisfies the invariant is proved first and the values
 of the parameters are printed. Without it the tool warns: of an account whose data does not satisfy
 the invariant the theorem says nothing. What was proved is read from the compiled module by
@@ -118,10 +123,23 @@ new rest (theorems about every bit string), or fails, as the instruction does on
 report of a path so shows the data it read as `c.bits = owner.bits ++ (natToBits x 64 ++ rest)`, and a
 field stored back is the same term. A definition of the data as a term (`Data.encode` among the hints, the
 older examples) still works; `examples/layout/` has the invariants of wallet v3 and the simple wallet in this
-vocabulary, and the test contracts `vault` (with `vaultbug`, where anyone may set the owner: `NOT PROVED`,
-that one path) and `registry` (a field of each kind; its internal messages proved so far). Those of the
-jettons and the NFT item are written there too, their proofs not finished yet: the examples with lemmas
-stay until they are.
+vocabulary, and test contracts in Tolk: `vault` (with `vaultbug`, where anyone may set the owner: `NOT PROVED`,
+that one path), `registry` (a field of each kind), `ledger` and `tariffs` (below).
+
+* **Cells inside the data** (a field `Cell<T>`, a storage split over references): `Layout.At c [...]`, `Layout.Exactly
+  c [...]` say the same of a cell `c` that a field `.ref c` names, and the run reads and splits its bits as those of
+  the data. `ledger`: "the fee, in the cell `config`, is never above 1000".
+* **Dictionaries**: `.dict r` with `Dict.WF r 64` (a well-formed dictionary of 64-bit keys, what the instructions
+  need to be read as a map) and `Dict.Vals P r 64` (every value satisfies `P`, a predicate on its cell, such as a
+  layout). Both are facts the run keeps as the code sets and deletes, if the value set satisfies `P`
+  (TvmLean/Proofs/Check/DictVals.lean); a value a lookup finds is what the map has under the key, `P` holds of it,
+  and it is read by its layout. `tariffs`: "no tariff of the dictionary has a fee above 1000". Without them a
+  dictionary is any, and every outcome of an instruction on it is a case.
+* **Bits the invariant names only as bits** (`.raw b`: the owner of an NFT collection, an address of any length)
+  and the code reads as a field: read anew from there, what the invariant says of them kept for the end.
+* **Any other slice** (a message, a cell the run loaded without knowing it) gets a layout at its first read too
+  (`check_slice_view`, TvmLean/Proofs/Check/SliceView.lean): a field of a message is a variable within its width, not
+  a term over the reads before it (the option `check.sliceView` turns it off).
 
 A contract whose code may change (`SETCODE`) adds the line `-- contract-check: code K`: `K` is the
 condition on a code a committed run installs, a predicate on the body of the message (`none` for
@@ -176,11 +194,16 @@ TvmLean/Proofs/Check/Loops.lean):
   an invariant can speak of a dictionary of the data through its map (`Dict.value`, `Dict.WF`);
 * calls with arguments and return values (`CALLXARGS`, `RETARGS`, `CALLDICT`), configuration
   parameters (`CONFIGPARAM` of an unknown configuration);
-* a loop is closed with the invariant "the state is the loop head but for the gas, the loaded cells
-  and libraries, the counters, the action list (`SafeActs`) and the top stack entry"; a loop whose
-  state is more of the stack takes a line `-- contract-check: loop k Q`: the top `k` entries may
-  change in any way that keeps `Q` (a predicate of `k` values in which the parameters may appear;
-  with a last argument of type `Cell`, of the data too, which the loop may then set);
+* the invariant of a loop is found by running it (`exploreLoop`, TvmLean/Proofs/Check/Tactic.lean, and
+  TvmLean/Proofs/Check/AutoLoop.lean): first every stack entry is taken to be the same at every iteration; an
+  entry a path brings back changed becomes any value of the shapes seen (`null`, an integer, a cell, a slice, ...),
+  with the facts about a cell that every path keeps (`Dict.WF`, `Dict.Vals`, `SafeActs`), the data, if the loop
+  sets it, any that satisfies the invariant, and the loop is run again, until every path back fits. The gas, the
+  loaded cells and libraries, the counters and the action list (`SafeActs`) may always change. What is not found:
+  a relation of two entries, or of an entry and the data, and the bounds of an integer. For those a line
+  `-- contract-check: loop k Q`, tried first: the top `k` entries may change in any way that keeps `Q` (a predicate
+  of `k` values in which the parameters may appear; with a last argument of type `Cell`, of the data too, which the
+  loop may then set). The option `check.autoLoop` turns the search off (a loop then changes its top entry only);
 * an action list the code takes from a message after checking each node's tag (wallet v5) is a
   `SafeActs` list too (`SafeActs.sendTag`, `SafeActs.terminal`): a loop invariant
   `SafeActs node → SafeActs c` of the walk, the hints `SafeActs.walk_start` and
@@ -193,16 +216,19 @@ TvmLean/Proofs/Check/Loops.lean):
 PROVED`, the path of an accepted external message); of the highload wallet v1 (`DICTIGETNEXT` over a
 dictionary of the message), the simple wallet with procedures (`CALLDICT`), the restricted wallet v1
 (calls with arguments, `CONFIGPARAM`), the highload wallet v2 (a dictionary in the data and a loop
-over it with a loop invariant) and an upgradable wallet (`upgradable-wallet.fif`, assembled into
+over it) and an upgradable wallet (`upgradable-wallet.fif`, assembled into
 `upgradable-wallet.boc` by the reference Fift: an external message signed with the key may install a
 new code; the condition `Signed key`). The modules TvmLean/Proofs/Check/Contracts/*.lean were
 generated from some of them (`--out` there). It also has the invariants of the corpus of mainnet
-contracts (`Tests/Tx/Corpus.lean`): wallet v4r2 and v5r1 (`wallet4.lean`, `wallet5.lean`: the code,
-the key and the subwallet or wallet id never change, the seqno never decreases), the jetton wallet
-of TEP-74 (`jetton-wallet.lean`: the owner, the master and the wallet code never change, the balance
-stays a `Coins` amount) and the NFT item of TEP-62 (`nft-item.lean`: the index and the collection
-never change), all `NOT PROVED` for now (docs/audit/README.md, section 4). The script's docstring
-has the details.
+contracts (`Tests/Tx/Corpus.lean`). The jetton wallet and the jetton minter of TEP-74, the NFT item and
+the NFT collection of TEP-62 (`jetton-wallet.lean`: the owner, the master and the wallet code never
+change, the balance stays a `Coins` amount; `jetton-minter.lean`: the code of the wallets never changes;
+`nft-item.lean`: the index and the collection; `nft-collection.lean`: the content, the code of the items
+and the royalty) state the layout of the data and nothing else: no definition of the data, hint, lemma or
+loop invariant. Wallet v4r2, wallet v5r1 and the highload wallet v2 (`wallet4.lean`, `wallet5.lean`,
+`highload-wallet-v2.lean`: the code, the key and the subwallet or wallet id never change, the seqno never
+decreases) have a definition of the data and lemmas about its reads; the same invariants as layouts are in
+`layout/`, not proved in that form yet. The script's docstring has the details.
 
 `examples/storage.lean` is TON Storage (`list:tools/txoracle/contracts.txt#storage.code`, the code
 of `storage-contract-code.boc`): the data is `Contracts.Storage.Data.encode d` within its widths (the
