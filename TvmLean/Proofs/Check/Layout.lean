@@ -310,14 +310,19 @@ def stepOf (e : Expr) (r : Option (Expr × Expr)) : SimpM Simp.Step := do
   if x == e then return .continue
   return .visit { expr := x, proof? := some (← mkExpectedTypeHint pf (← mkEq e x)) }
 
+/-- A simp procedure that fails (a proof it does not find) leaves the term as it is, instead of failing
+the whole step. -/
+def orLeave (x : SimpM Simp.Step) : SimpM Simp.Step := do
+  try x catch _ => return .continue
+
 /-- The bits a read takes from a slice of a cell the run knows (`Slice.readBits`). -/
-simproc ↓ [check_run_simp, check_close] layoutReadBits (Slice.readBits _ _) := fun e => do
+simproc ↓ [check_run_simp, check_close] layoutReadBits (Slice.readBits _ _) := fun e => orLeave do
   if Exec.isClosed e then return .continue
   let some (c, p, _) ← slicePartsR? (e.getArg! 0) | return .continue
   stepOf e (← cutCell c p (← mkAppM ``HAdd.hAdd #[p, e.getArg! 1]) false)
 
 /-- `Array.extract` of the bits or references of a cell the run knows, or of a concatenation. -/
-simproc ↓ [check_run_simp, check_close] layoutExtract (Array.extract _ _ _) := fun e => do
+simproc ↓ [check_run_simp, check_close] layoutExtract (Array.extract _ _ _) := fun e => orLeave do
   if Exec.isClosed e then return .continue
   let_expr Array.extract _ a i j := e | return .continue
   let a ← instantiateMVars a
@@ -330,7 +335,7 @@ simproc ↓ [check_run_simp, check_close] layoutExtract (Array.extract _ _ _) :=
 /-- The length of the bits or references of a cell the run knows, of a concatenation, of bits whose
 length a hypothesis gives, and of a closed array (`#[...]`, the prefix `SDBEGINS` compares), as a
 literal or a linear term: one form however the run wrote it. -/
-simproc ↓ [check_run_simp, check_close] layoutSize (Array.size _) := fun e => do
+simproc ↓ [check_run_simp, check_close] layoutSize (Array.size _) := fun e => orLeave do
   let_expr Array.size _ a := e | return .continue
   let a ← instantiateMVars a
   if Exec.isClosed a then
@@ -357,7 +362,7 @@ def linSub? (n p : Expr) : MetaM (Option (Expr × Expr)) := do
   return some (m, ← linEq (← mkAppM ``HSub.hSub #[n, p]) m)
 
 /-- The bits a slice of a cell the run knows has left (`ENDS`, `SEMPTY`, `SBITS`). -/
-simproc ↓ [check_run_simp, check_close] layoutBitsLeft (Slice.bitsRemaining _) := fun e => do
+simproc ↓ [check_run_simp, check_close] layoutBitsLeft (Slice.bitsRemaining _) := fun e => orLeave do
   if Exec.isClosed e then return .continue
   let some (c, p, r) ← slicePartsR? e.appArg! | return .continue
   let some (n, hn) ← sizeCell c false | return .continue
@@ -365,7 +370,7 @@ simproc ↓ [check_run_simp, check_close] layoutBitsLeft (Slice.bitsRemaining _)
   stepOf e (some (m, ← mkAppOptM ``bitsRemaining_eq #[c, p, r, n, m, hn, hm]))
 
 /-- The references a slice of a cell the run knows has left. -/
-simproc ↓ [check_run_simp, check_close] layoutRefsLeft (Slice.refsRemaining _) := fun e => do
+simproc ↓ [check_run_simp, check_close] layoutRefsLeft (Slice.refsRemaining _) := fun e => orLeave do
   if Exec.isClosed e then return .continue
   let some (c, p, r) ← slicePartsR? e.appArg! | return .continue
   let some (n, hn) ← sizeCell c true | return .continue
@@ -373,7 +378,7 @@ simproc ↓ [check_run_simp, check_close] layoutRefsLeft (Slice.refsRemaining _)
   stepOf e (some (m, ← mkAppOptM ``refsRemaining_eq #[c, p, r, n, m, hn, hm]))
 
 /-- `a - b` of linear terms (positions, lengths). -/
-simproc [check_run_simp, check_close] layoutSub (@HSub.hSub Nat Nat Nat _ _ _) := fun e => do
+simproc [check_run_simp, check_close] layoutSub (@HSub.hSub Nat Nat Nat _ _ _) := fun e => orLeave do
   if Exec.isClosed e then return .continue
   let r ← linSub? (e.getArg! 4) (e.getArg! 5)
   stepOf e r
@@ -414,14 +419,14 @@ def cancelNat (e a b : Expr) (cancel : Name) (mk : Expr → Expr → MetaM Expr)
   if r == e then return .continue
   return .visit { expr := r, proof? := some (← mkExpectedTypeHint (← mkAppM cancel #[ha, hb]) (← mkEq e r)) }
 
-simproc [check_run_simp, check_close] layoutLe (@LE.le Nat _ _ _) := fun e => do
+simproc [check_run_simp, check_close] layoutLe (@LE.le Nat _ _ _) := fun e => orLeave do
   cancelNat e (e.getArg! 2) (e.getArg! 3) ``le_cancel fun a b => mkAppM ``LE.le #[a, b]
 
-simproc [check_run_simp, check_close] layoutEq (@Eq Nat _ _) := fun e => do
+simproc [check_run_simp, check_close] layoutEq (@Eq Nat _ _) := fun e => orLeave do
   cancelNat e (e.getArg! 1) (e.getArg! 2) ``eq_cancel mkEq
 
 /-- `a[k]!` for the references of a cell the run knows or a concatenation. -/
-simproc ↓ [check_run_simp, check_close] layoutGet (@GetElem?.getElem! (Array _) Nat _ _ _ _ _ _) := fun e => do
+simproc ↓ [check_run_simp, check_close] layoutGet (@GetElem?.getElem! (Array _) Nat _ _ _ _ _ _) := fun e => orLeave do
   if Exec.isClosed e then return .continue
   unless e.isAppOfArity ``GetElem?.getElem! 8 do return .continue
   let a ← instantiateMVars (e.getArg! 6)
@@ -435,7 +440,7 @@ simproc ↓ [check_run_simp, check_close] layoutGet (@GetElem?.getElem! (Array _
   stepOf e (← getAt a k)
 
 /-- `bitsToNat` of literal bits. -/
-simproc [check_run_simp, check_close] layoutBitsToNat (bitsToNat _) := fun e => do
+simproc [check_run_simp, check_close] layoutBitsToNat (bitsToNat _) := fun e => orLeave do
   unless (litArray? e.appArg!).isSome && Exec.isClosed e do return .continue
   Exec.groundNat e
 
@@ -450,7 +455,7 @@ def stdTag? (c p : Expr) : MetaM (Option (Expr × Expr × Lin)) := do
   return some (h, hn, more)
 
 /-- `LDSTDADDR` where the bits of the slice are known to start with `100` and to be long enough. -/
-simproc ↓ [check_run_simp] layoutSkipStd (Slice.skipStdMessageAddr _) := fun e => do
+simproc ↓ [check_run_simp] layoutSkipStd (Slice.skipStdMessageAddr _) := fun e => orLeave do
   if Exec.isClosed e then return .continue
   let some (c, p, r) ← slicePartsR? e.appArg! | return .continue
   let some (h, hn, _) ← stdTag? c p | return .continue
@@ -491,7 +496,7 @@ def leSizeCell (q n hn : Expr) : MetaM Expr := do
 
 /-- `LDMSGADDR` where the bits of the slice are known to be an address: a field the run read as one or
 an invariant states as one, or bits that start with `100`. -/
-simproc ↓ [check_run_simp] layoutSkipMsg (Slice.skipMessageAddr _ _) := fun e => do
+simproc ↓ [check_run_simp] layoutSkipMsg (Slice.skipMessageAddr _ _) := fun e => orLeave do
   if Exec.isClosed e then return .continue
   let gv := e.appArg!
   let some (c, p, r) ← slicePartsR? (e.getArg! 0) | return .continue
@@ -505,7 +510,7 @@ simproc ↓ [check_run_simp] layoutSkipMsg (Slice.skipMessageAddr _ _) := fun e 
       let some (a', h) ← cutCell c p q false | return .continue
       if a' == a then
         let q0 ← mkAppM ``HAdd.hAdd #[p, s]
-        let f ← mkAppM ``HAdd.hAdd #[p]
+        let f ← withLocalDeclD `x (mkConst ``Nat) fun x => do mkLambdaFVars #[x] (← mkAppM ``HAdd.hAdd #[p, x])
         let hq ← mkEqTrans (← linEq q q0) (← mkEqSymm (← mkCongrArg f hs))
         let pf ← mkAppOptM ``skipMsg_ok #[c, a, gv, p, q, r, ha, h, hq, ← leSizeCell q n hn]
         let x ← mkAppOptM ``Except.ok #[mkConst ``Excno, none, mkApp3 (mkConst ``Slice.mk) c q r]
@@ -519,7 +524,7 @@ simproc ↓ [check_run_simp] layoutSkipMsg (Slice.skipMessageAddr _ _) := fun e 
   stepOf e (some (← okOf q, ← mkEqTrans pf (← mkCongrArg f (← linEq q0 q))))
 
 /-- `STSTDADDR` of such an address: valid. -/
-simproc ↓ [check_run_simp] layoutValidStd (isValidStdMsgAddr _) := fun e => do
+simproc ↓ [check_run_simp] layoutValidStd (isValidStdMsgAddr _) := fun e => orLeave do
   if Exec.isClosed e then return .continue
   let some (c, p, r) ← slicePartsR? e.appArg! | return .continue
   let some (h, hn, more) ← stdTag? c p | return .continue
@@ -540,7 +545,7 @@ def mkOrdinaryCut (c p q r s : Expr) : MetaM (Option (Expr × Expr)) := do
   return some (mkApp2 (mkConst ``Cell.mkOrdinary) b rs, pf)
 
 /-- The slice between two positions of a cell the run knows (the address `LDSTDADDR` pushes). -/
-simproc ↓ [check_run_simp, check_close] layoutPrefix (Slice.prefixCell _ _) := fun e => do
+simproc ↓ [check_run_simp, check_close] layoutPrefix (Slice.prefixCell _ _) := fun e => orLeave do
   if Exec.isClosed e then return .continue
   let some (c, p, r) ← slicePartsR? (e.getArg! 0) | return .continue
   let some (c', q, s) ← slicePartsR? (e.getArg! 1) | return .continue
@@ -548,7 +553,7 @@ simproc ↓ [check_run_simp, check_close] layoutPrefix (Slice.prefixCell _ _) :=
   stepOf e (← mkOrdinaryCut c p q r s)
 
 /-- What a slice of a cell the run knows leaves (`STSLICE` of it). -/
-simproc ↓ [check_run_simp, check_close] layoutRest (Slice.toCellRemaining _) := fun e => do
+simproc ↓ [check_run_simp, check_close] layoutRest (Slice.toCellRemaining _) := fun e => orLeave do
   if Exec.isClosed e then return .continue
   let some (c, p, r) ← slicePartsR? e.appArg! | return .continue
   unless (← partsOf? c false).isSome && (← partsOf? c true).isSome do return .continue
@@ -578,12 +583,12 @@ simproc ↓ [check_run_simp, check_close] layoutRest (Slice.toCellRemaining _) :
     (Cell.mkOrdinary b r).refs = r := id rfl
 
 /-- The bits of a cell the run knows by a hypothesis, at the end of a path (the data left as it was). -/
-simproc [check_close] layoutBits (Cell.bits _) := fun e => do
+simproc [check_close] layoutBits (Cell.bits _) := fun e => orLeave do
   unless e.appArg!.isFVar do return .continue
   stepOf e (← partsOf? e.appArg! false)
 
 /-- Its references. -/
-simproc [check_close] layoutRefs (Cell.refs _) := fun e => do
+simproc [check_close] layoutRefs (Cell.refs _) := fun e => orLeave do
   unless e.appArg!.isFVar do return .continue
   stepOf e (← partsOf? e.appArg! true)
 
