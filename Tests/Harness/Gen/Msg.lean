@@ -388,12 +388,21 @@ private def paddedMsgs : Array (String × Cell) :=
     ("fwd-fee", paddedMsg (grams 1000) z (gramsPadded 5000000 4)),
     ("ihr-fee-canonical", paddedMsg (grams 1000) (grams 5000000) z false),
     ("ihr-fee", paddedMsg (grams 1000) (gramsPadded 5000000 4) z false),
-    ("ihr-fee-disabled", paddedMsg (grams 1000) (gramsPadded 5000000 4) z)]
+    ("ihr-fee-disabled", paddedMsg (grams 1000) (gramsPadded 5000000 4) z),
+    -- the header `10` of an external message: skipped as `11`, refused by `csr_unpack` after `MYADDR`
+    ("ext-tag10", Cell.mkOrdinary (natToBits 0b10 2 ++ natToBits 0 2 ++ natToBits 0 2 ++ natToBits 0 64 ++
+      natToBits 0 32 ++ #[false, false]) #[]),
+    ("ext-tag10-cut", Cell.mkOrdinary (natToBits 0b10 2 ++ natToBits 0 2 ++ natToBits 0 2 ++ natToBits 0 64) #[]),
+    ("ext-tag11", extOutMsg)]
 
+/-- With the parameters of `sendC7`, and with a parameter that is wrong too: `MYADDR` is checked before
+the value (tonops.cpp:2138-2141, 2165), its workchain, the prices, the size limits and the balance after
+it, so the exception tells which came first. -/
 private def paddedCases (suite : String) : Array OracleCase :=
-  paddedMsgs.flatMap fun (ml, m) => (#[0, 64, 128, 1024] : Array Int).map fun mode =>
-    { name := s!"oracle/padded-grams/{ml}/mode{mode}", instr := { name := suite }, program := #[env .sendMsg],
-      initStack := #[.cell m, iv mode], initC7 := sendC7 }
+  (#[("base", sendC7)] ++ sendC7Errors ++ #[("myaddr-none", sendC7 (myAddr := sl (natToBits 0 2)))]).flatMap
+    fun (cl, c7) => paddedMsgs.flatMap fun (ml, m) => (#[0, 64, 128, 1024] : Array Int).map fun mode =>
+      { name := s!"oracle/padded-grams/{cl}/{ml}/mode{mode}", instr := { name := suite }, program := #[env .sendMsg],
+        initStack := #[.cell m, iv mode], initC7 := c7 }
 
 /-- `BALANCE` and `INCOMINGVALUE` a contract may have put in `c7` (tonops.cpp:2229-2256): the first
 entry is taken `as_int()`, so a negative number is an integer whose size does not fit a message root

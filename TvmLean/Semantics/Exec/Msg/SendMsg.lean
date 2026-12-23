@@ -171,9 +171,8 @@ def execInstrMsgSendMsg (i : Instr) (next : VM Unit) : VM Unit := do
 
             -- value:CurrencyCollection = grams:Grams other:ExtraCurrencyCollection(HashmapE)
             let (_, afterGrams) ← destStop.takeGramsCellUnd
-            -- `t_CurrencyCollection.unpack_special` (tonops.cpp:2165, block-parse.cpp:635-644): an
-            -- amount written with a zero leading byte is no integer, "invalid message"
-            let some grams := destStop.gramsAsInteger? | throw .unknown
+            -- the amount as an integer, read after `MYADDR` (below)
+            let grams? : Option Int := destStop.gramsAsInteger?
             let (hmTag, afterHmTag) ← afterGrams.takeBitsAsNatCellUnd 1
             let haveExtraCurrencies : Bool := hmTag = 1
             let afterExtra ←
@@ -246,7 +245,7 @@ def execInstrMsgSendMsg (i : Instr) (next : VM Unit) : VM Unit := do
             return {
               extMsg := false
               dest
-              value := grams
+              value? := grams?
               userFwdFee
               ihrDisabled := ihrDisabledBit = 1
               userIhrFee
@@ -261,10 +260,10 @@ def execInstrMsgSendMsg (i : Instr) (next : VM Unit) : VM Unit := do
               bodyRefs
             }
           else
-            -- External message: only ext_out_msg_info$11 is accepted by SENDMSG.
+            -- External message: `ext_out_msg_info$11`. `tlb::type_unpack_cell` skips a header that starts
+            -- with `10` as one of `11` (`CommonMsgInfoRelaxed::skip` advances over the tag, block-auto.cpp);
+            -- `tlb::csr_unpack` of the header (tonops.cpp:2151) refuses it, after `MYADDR`
             let (b1, s2) ← s1.takeBitsAsNatCellUnd 1
-            if b1 != 1 then
-              throw .unknown
             -- src:MsgAddress dest:MsgAddressExt
             let afterSrc ← s2.skipMsgAddressTlb
             let destStart := afterSrc
@@ -317,7 +316,7 @@ def execInstrMsgSendMsg (i : Instr) (next : VM Unit) : VM Unit := do
             return {
               extMsg := true
               dest
-              value := 0
+              value? := if b1 = 1 then some 0 else none
               userFwdFee := 0
               ihrDisabled := true
               userIhrFee := 0
@@ -339,6 +338,14 @@ def execInstrMsgSendMsg (i : Instr) (next : VM Unit) : VM Unit := do
         match (← getParam 8) with
         | .slice s => pure s
         | _ => throw .typeChk
+
+      -- "invalid message" after the check of `MYADDR` (tonops.cpp:2138-2141): the header of an external
+      -- message refused by `csr_unpack` (2151), or an amount written with a zero leading byte, no integer
+      -- (`t_CurrencyCollection.unpack_special`, 2165, block-parse.cpp:635-644)
+      let msgValue : Int ←
+        match parsedMsg.value? with
+        | some v => pure v
+        | none => throw .unknown
 
       let myWc ← parseAddrWorkchain myAddr
       let destWc ←
@@ -448,12 +455,12 @@ def execInstrMsgSendMsg (i : Instr) (next : VM Unit) : VM Unit := do
           | .tuple inc =>
               match inc[0]? with
               | some (Value.int x) =>
-                  pure (IntVal.add (.num parsedMsg.value) x, parsedMsg.haveExtraCurrencies || (← extraOf inc))
+                  pure (IntVal.add (.num msgValue) x, parsedMsg.haveExtraCurrencies || (← extraOf inc))
               | some _ => throw .typeChk
               | none => throw .rangeChk
           | _ => throw .typeChk
         else
-          pure (.num parsedMsg.value, parsedMsg.haveExtraCurrencies)
+          pure (.num msgValue, parsedMsg.haveExtraCurrencies)
       let (valueAdjusted, haveExtraCurrencies) := valueAndExtra
 
       -- C++ `compute_fees` (tonops.cpp:2264-2286): IHR is disabled by the message or, from version

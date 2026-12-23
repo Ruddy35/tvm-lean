@@ -369,6 +369,13 @@ theorem sendMsg_end (next : VM Unit) (s : Stack) (msg : Cell) (m : Int) (hm : 0 
     split <;> ends_leaf hjpC
   intro myAddr
   unfold jpC
+  extract_lets -underBinder +onlyGivenNames jpV
+  have hjpV : ∀ v, VM.EndsSendMsg msg (m.toNat &&& 0x3ff) (decide ((m.toNat &&& 1024) = 0)) s
+      (· = s) (jpV v) := ?jpV
+  · clear_value jpV
+    split <;> ends_leaf hjpV
+  intro msgValue
+  unfold jpV
   refine VM.EndsSendMsg.bind (hpaw myAddr) fun _ => ?_
   extract_lets -underBinder +onlyGivenNames jpD
   have hjpD : ∀ destWc, VM.EndsSendMsg msg (m.toNat &&& 0x3ff) (decide ((m.toNat &&& 1024) = 0)) s

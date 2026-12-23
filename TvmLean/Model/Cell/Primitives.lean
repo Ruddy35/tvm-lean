@@ -265,7 +265,10 @@ def Slice.prefixCell (start stop : Slice) : Cell :=
 structure SendMsgParsed where
   extMsg : Bool
   dest : Slice
-  value : Int
+  /-- `value.grams` of an internal message, 0 for an external one; none if the message is valid as TL-B but
+  C++ `exec_send_message` does not unpack it: an amount written with a zero leading byte, or an external
+  message whose header starts with `10`. -/
+  value? : Option Int
   userFwdFee : Int
   /-- `ihr_disabled` of an internal message (true for an external one). -/
   ihrDisabled : Bool

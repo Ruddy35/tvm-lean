@@ -161,6 +161,14 @@ theorem execInstrMsgSendMsg_WF : FamilyWF execInstrMsgSendMsg := by
     apply VM.KeepsWFIf.of_keeps
     intro _
     unfold jpC
+    extract_lets -underBinder +onlyGivenNames jpV
+    have hjpV : ∀ v, VM.KeepsWFIf True (jpV v) := ?jpV
+    · clear_value jpV
+      split <;> keeps_leaf hjpV
+    intro msgValue
+    apply VM.KeepsWFIf.of_keeps
+    intro _
+    unfold jpV
     refine VM.Keeps.bind (hpaw myAddr) fun myWc _ => ?_
     extract_lets -underBinder +onlyGivenNames jpD
     have hjpD : ∀ destWc, VM.KeepsWFIf True (jpD destWc) := ?jpD
