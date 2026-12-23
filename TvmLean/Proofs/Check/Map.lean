@@ -919,7 +919,7 @@ def genRun (r : Expr) (fuel : Bool := true) (jumps : Bool := false) (acts : Bool
   let exec := r.getArg! 0
   let f := r.getArg! 1
   let S := r.getArg! 2
-  unless S.isAppOfArity ``VmState.mk 20 do throwError "contract_map: the state is not written out"
+  unless TvmLean.Exec.isVmStateMk S do throwError "contract_map: the state is not written out"
   let fields := getStructureFields (← getEnv) ``VmState
   let idx (n : Name) : MetaM Nat := do
     let some i := fields.idxOf? n | throwError "contract_map: no field {n}"
@@ -967,7 +967,7 @@ def forgetGas (g : MVarId) : MetaM MVarId := g.withContext do
   let t ← instantiateMVars (← g.getType)
   let some (Q, r) := mapsToParts? t | return g
   unless r.isAppOfArity ``VmState.runWith 3 do return g
-  unless (r.getArg! 2).isAppOfArity ``VmState.mk 20 && ((r.getArg! 2).find? (·.isAppOfArity ``Regs.mk 7)).isSome do return g
+  unless TvmLean.Exec.isVmStateMk (r.getArg! 2) && ((r.getArg! 2).find? (·.isAppOfArity ``Regs.mk 7)).isSome do return g
   let some (lam, vals) ← observing? (genRun r (fuel := false) (acts := false)) | return g
   if vals.isEmpty then return g
   let ty ← lambdaTelescope lam fun xs b => mkForallFVars xs (mkApp3 t.getAppFn (t.getArg! 0) Q b)

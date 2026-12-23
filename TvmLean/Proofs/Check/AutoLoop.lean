@@ -32,7 +32,7 @@ def AutoInv (_id : Nat) (p : Prop) : Prop := p
 
 /-- The stack entries written out, the top first. -/
 def stackEntries (S : Expr) : MetaM (Array Expr) := do
-  unless S.isAppOfArity ``VmState.mk 20 do throwError "check_loop_auto: the state is not written out"
+  unless TvmLean.Exec.isVmStateMk S do throwError "check_loop_auto: the state is not written out"
   let some i := (getStructureFields (← getEnv) ``VmState).idxOf? `stack | throwError "check_loop_auto: the stack"
   let mut stk := S.getArg! i
   let mut out := #[]
@@ -210,7 +210,7 @@ def solveInvAuto (g : MVarId) (widen : Bool) : TacticM Unit := do
   let mut differs : Array Name := #[]
   if ← withReducible (isDefEq a b) then pure () else
     let a ← instantiateMVars a
-    unless a.isAppOfArity ``VmState.mk 20 && b.isAppOfArity ``VmState.mk 20 do
+    unless TvmLean.Exec.isVmStateMk a && TvmLean.Exec.isVmStateMk b do
       throwError "check_loop_auto: the state is not written out"
     let compare (S : Name) (a b : Expr) : MetaM (Array Name) := do
       let mut out := #[]
@@ -309,7 +309,7 @@ def loopBody? (e : Expr) : Option Expr :=
 
 /-- `c0` of a state written out. -/
 def c0Of? (S : Expr) : MetaM (Option Expr) := do
-  unless S.isAppOfArity ``VmState.mk 20 do return none
+  unless TvmLean.Exec.isVmStateMk S do return none
   let some i := (getStructureFields (← getEnv) ``VmState).idxOf? `regs | return none
   let r := S.getArg! i
   unless r.isAppOfArity ``Regs.mk 7 do return none
@@ -317,7 +317,7 @@ def c0Of? (S : Expr) : MetaM (Option Expr) := do
 
 /-- The state of the head in the hypothesis of a loop (its invariant's `st = S[holes]`). -/
 def headOf? (ih : Expr) : Option Expr :=
-  ih.find? fun x => x.isAppOfArity ``VmState.mk 20
+  ih.find? fun x => TvmLean.Exec.isVmStateMk x
 
 @[tactic checkLoopAuto] def evalCheckLoopAuto : Tactic := fun stx => withMainContext do
   let id := stx[1].isNatLit?.getD 0

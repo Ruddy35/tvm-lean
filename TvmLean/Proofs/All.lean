@@ -16,6 +16,7 @@ import TvmLean.Proofs.Exec.Spec.Arith
 import TvmLean.Proofs.Exec.Spec.Flow
 import TvmLean.Proofs.Exec.Spec.Cell
 import TvmLean.Proofs.Exec.Spec.TonEnv
+import TvmLean.Proofs.Exec.StateExpr
 import TvmLean.Proofs.Exec.Run
 import TvmLean.Proofs.Exec.Tactic
 import TvmLean.Proofs.Exec.Pilot.AddOne

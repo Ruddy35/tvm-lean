@@ -75,7 +75,7 @@ elab "check_stack_unfold" : tactic => withMainContext do
   let r := t.appArg!
   unless r.isAppOfArity ``VmState.runWith 3 do throwError "check_stack_unfold: not a run"
   let S := r.getArg! 2
-  unless S.isAppOfArity ``VmState.mk 20 && (S.getArg! 0).isAppOf ``List.foldl do
+  unless TvmLean.Exec.isVmStateMk S && (S.getArg! 0).isAppOf ``List.foldl do
     throwError "check_stack_unfold: no fold"
   evalTactic (← `(tactic| simp only [range'_zero, range'_one, range'_two, range'_three, range'_four,
     range'_five, range'_six, range'_seven, range'_eight, List.foldl_cons, List.foldl_nil,
@@ -101,7 +101,7 @@ elab "check_tuple_entries" : tactic => withMainContext do
   let r := ty.appArg!
   unless r.isAppOfArity ``VmState.runWith 3 do throwError "check_tuple_entries: not a run"
   let S := r.getArg! 2
-  unless S.isAppOfArity ``VmState.mk 20 do throwError "check_tuple_entries: the state"
+  unless TvmLean.Exec.isVmStateMk S do throwError "check_tuple_entries: the state"
   let stack := S.getArg! 0
   let some e := stack.find? (fun x => x.isAppOfArity ``HAppend.hAppend 6 && (x.getArg! 5).isFVar)
     | throwError "check_tuple_entries: no entries of an array"

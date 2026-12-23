@@ -257,7 +257,7 @@ as values (the deepest first), which the iterations may change in any way, with 
 `c4` (next), and of a `REPEAT` loop the count of its iterations left (the last). -/
 def loopHolesV (S : Expr) (k : Nat) (data : Bool := false) :
     MetaM (Array Expr × (Array Expr → Expr) × Nat × Nat) := do
-  unless S.isAppOfArity ``VmState.mk 20 do throwError "check_loop: the state is not written out"
+  unless TvmLean.Exec.isVmStateMk S do throwError "check_loop: the state is not written out"
   let fields := getStructureFields (← getEnv) ``VmState
   let idx (n : Name) : MetaM Nat := do
     let some i := fields.idxOf? n | throwError "check_loop: no field {n}"

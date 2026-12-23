@@ -1631,7 +1631,7 @@ not whatever its gas, and every gas check is a case anyway), so a cut makes it a
 def generalizeGas (g : MVarId) (more : Bool := true) : MetaM MVarId := g.withContext do
   let ty ← instantiateMVars (← g.getType)
   let some st := Exec.runState? ty | return g
-  unless st.isAppOfArity ``VmState.mk 20 do return g
+  unless TvmLean.Exec.isVmStateMk st do return g
   let fields := getStructureFields (← getEnv) ``VmState
   let some iGas := fields.idxOf? `gas | return g
   let some iLc := fields.idxOf? `loadedCells | return g
@@ -1646,7 +1646,7 @@ def generalizeGas (g : MVarId) (more : Bool := true) : MetaM MVarId := g.withCon
     let g? ← g0.withContext do
       let ty ← instantiateMVars (← g0.getType)
       let some st := Exec.runState? ty | return none
-      unless st.isAppOfArity ``VmState.mk 20 do return none
+      unless TvmLean.Exec.isVmStateMk st do return none
       let e := st.getArg! i
       if e.isFVar || e.hasLooseBVars then return none
       let stB := mkAppN st.getAppFn (st.getAppArgs.set! i (mkBVar 0))
@@ -1660,7 +1660,7 @@ def generalizeGas (g : MVarId) (more : Bool := true) : MetaM MVarId := g.withCon
   for (i, n) in [(iGas, `gas), (iLc, `loaded)] do
     let ty ← instantiateMVars (← g.getType)
     let some st := Exec.runState? ty | return g
-    unless st.isAppOfArity ``VmState.mk 20 do return g
+    unless TvmLean.Exec.isVmStateMk st do return g
     let e := st.getArg! i
     if e.isFVar then continue
     let (_, g') ← g.generalize #[{ expr := e, xName? := n }]
@@ -1692,7 +1692,7 @@ def generalizeC5 (g : MVarId) : TacticM MVarId := g.withContext do
   -- (`Keeps`, which asks `SafeActs`; not `KeepsActs`, which asks its own predicate)
   unless ty.isAppOfArity ``Keeps 2 do return g
   let some st := Exec.runState? ty | return g
-  unless st.isAppOfArity ``VmState.mk 20 do return g
+  unless TvmLean.Exec.isVmStateMk st do return g
   let fields := getStructureFields (← getEnv) ``VmState
   let some iRegs := fields.idxOf? `regs | return g
   let regs := st.getArg! iRegs
@@ -1867,7 +1867,7 @@ def CutMemo.snapshot (m : CutMemo) : IO (IO Unit) := do
 def runPosKey? (g : MVarId) : MetaM (Option UInt64) := do
   let ty ← instantiateMVars (← g.getType)
   let some st := Exec.runState? ty | return none
-  unless st.isAppOfArity ``VmState.mk 20 do return none
+  unless TvmLean.Exec.isVmStateMk st do return none
   let fields := getStructureFields (← getEnv) ``VmState
   let some iCc := fields.idxOf? `cc | return none
   let some iRegs := fields.idxOf? `regs | return none

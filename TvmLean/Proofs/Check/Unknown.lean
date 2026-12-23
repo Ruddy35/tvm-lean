@@ -213,7 +213,7 @@ elab "check_step_finish" : tactic => withMainContext do
   let notes (r : Expr) : Bool := Id.run do
     let r := if r.isAppOfArity ``StepResult.continue 1 then r.appArg!
       else if r.isAppOfArity ``StepResult.halt 2 then r.appArg! else r
-    unless r.isAppOfArity ``VmState.mk 20 do return false
+    unless TvmLean.Exec.isVmStateMk r do return false
     let m := r.getArg! iM
     return m.hasFVar
   let some e := t.find? (fun x => x.isAppOfArity ``VmState.stepFinish 3 && !x.hasLooseBVars &&
@@ -306,7 +306,7 @@ written out, as `Exec.loopHoles`, with the loaded libraries), and of a `REPEAT` 
 its iterations left (`c0`, the last hole). The values of the holes in `S`, the function that
 fills them, the index of the jump counter's hole and of `c5`'s. -/
 def loopHolesX (S : Expr) (k : Nat) : MetaM (Array Expr × (Array Expr → Expr) × Nat × Nat) := do
-  unless S.isAppOfArity ``VmState.mk 20 do throwError "check_loop: the state is not written out"
+  unless TvmLean.Exec.isVmStateMk S do throwError "check_loop: the state is not written out"
   let fields := getStructureFields (← getEnv) ``VmState
   let idx (n : Name) : MetaM Nat := do
     let some i := fields.idxOf? n | throwError "check_loop: no field {n}"
