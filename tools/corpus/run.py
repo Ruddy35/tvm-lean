@@ -90,7 +90,7 @@ def run_one(a):
     if os.path.exists(log):
         os.remove(log)
     if a.tool == "map":
-        cmd = ["tools/contract-map/contract-map", path, "--name", name, "--only", a.kind, "--progress", "--out", a.out]
+        cmd = ["tools/contract-map/contract-map", path, "--name", name, "--only", a.kind, "--progress", "--out", a.out, "--timeout", str(a.timeout)]
     else:
         cmd = ["tools/contract-check/contract-check", path, "--standard", "--name", name, "--timeout", str(a.timeout)]
     cmd += a.args.split()
@@ -105,7 +105,7 @@ def run_one(a):
             if size != said:
                 said, since = size, time.time()
             silence = time.time() - since
-            stopped = "memory" if m > a.mem * (1 << 30) else "time" if time.time() - t0 > a.timeout else None
+            stopped = "memory" if m > a.mem * (1 << 30) else "time" if time.time() - t0 > a.timeout + 60 else None  # (the tools stop by themselves before)
             if stopped:
                 for q in pids:
                     try:
@@ -135,13 +135,15 @@ def run_one(a):
             paths = [q for m in j["maps"] for q in m["paths"] + [y for l in m["loops"] for y in l["paths"]]]
             holes = [q for q in paths if q["kind"] == "unmapped"]
             n = collections.Counter(q["kind"] for q in paths)
-            r.update(state="partial" if holes else "complete", paths=n["commit"], fails=n["fail"], loops=sum(len(m["loops"]) for m in j["maps"]),
+            late = sum("map.seconds" in q["why"] for q in holes)
+            r.update(state="partial" if holes else "complete", late=late, paths=n["commit"], fails=n["fail"], loops=sum(len(m["loops"]) for m in j["maps"]),
                      holes=[[q["pos"][:200], q["why"][:300]] for q in holes[:60]], nholes=len(holes))
             f = re.search(r"(\d+) flags", out)
             r["flags"] = int(f[1]) if f else 0
         else:
+            stopped = "time" if re.match(r"NOT MAPPED \(\d+ s\): stopped after", out) else None
             err = re.sub(r"^NOT MAPPED[^\n]*\n*", "", out).strip()
-            r.update(state="failed", why=err[:1500], last=steps[-1][2] if steps else "")
+            r.update(state=stopped or "failed", why=err[:1500], last=steps[-1][2] if steps else "")
     else:
         w = re.search(r"^(PROVED|NOT PROVED|STOPPED)[^\n]*", out, re.M)
         r.update(state=stopped or {"PROVED": "complete", "NOT PROVED": "partial"}.get(w and w[1], "failed"), why=out[:3000])
@@ -213,8 +215,8 @@ def instruction(pos):
     p = pos.split(": ", 1)[1] if ": " in pos else pos
     if "implicit" in p:
         return p.strip().split(" at the end")[0]
-    m = re.match(r"[A-Z][A-Z0-9_#]*", p.strip())
-    return m[0] if m else p.strip()[:40] or "?"
+    m = re.match(r"[A-Z][A-Z0-9_#]*(?![a-z.])|(?:TvmLean\.)?[A-Za-z.]+", p.strip())
+    return m[0].replace("TvmLean.", "") if m else p.strip()[:40] or "?"
 
 
 def causes(r, size=0):
@@ -222,7 +224,8 @@ def causes(r, size=0):
     if r["state"] == "complete":
         return []
     if r["state"] == "partial" and r.get("holes"):
-        c = collections.Counter("%s: %s" % (instruction(p), re.sub(r"\s+", " ", w)[:90]) for p, w in r["holes"])
+        c = collections.Counter("time (the places open when it ended)" if "map.seconds" in w else
+                                "%s: %s" % (instruction(p), " ".join(re.sub(r": (cell|a continuation|the continuation) .*", "", w).split())[:90]) for p, w in r["holes"])
         return [(k, n / len(r["holes"])) for k, n in c.items()]
     if r["state"] in ("time", "memory"):
         at = instruction(r.get("last", ""))
@@ -230,7 +233,7 @@ def causes(r, size=0):
         why = "one step for minutes: " + at if r.get("silence", 0) > 90 else "%s of the code seen" % (
             "less than a tenth" if part < 0.1 else "a tenth to a third" if part < 0.33 else "a third to two thirds" if part < 0.67 else "more than two thirds")
         return [("%s: %s" % (r["state"], why), 1.0)]
-    why = re.sub(r"\d+ maps written.*", "", " ".join(r.get("why", "").split()))[:110].strip()
+    why = re.sub(r"\d+ maps written.*| use `set_option.*", "", " ".join(r.get("why", "").split()))[:110].strip()
     return [("%s: %s (at %s)" % (r["state"], why, instruction(r.get("last", ""))), 1.0)]
 
 
@@ -239,7 +242,8 @@ def cell(r, tool):
     if r["state"] == "complete":
         return "**%d** paths, %d s" % (r.get("paths", 0), r["seconds"]) if tool == "map" else "**yes**, %d s" % r["seconds"]
     if r["state"] == "partial":
-        return "%d paths, %d places left, %d s" % (r.get("paths", 0), r.get("nholes", 0), r["seconds"])
+        late = r.get("late", 0)
+        return "%d paths, %d places left%s, %d s" % (r.get("paths", 0), r.get("nholes", 0), " (%d by time)" % late if late else "", r["seconds"])
     how = {"time": "%d s" % r["seconds"], "memory": "%.0f GB" % r["gb"], "failed": "failed"}[r["state"]]
     return "%s: %d of the instructions seen" % (how, r["places"])
 
@@ -249,7 +253,7 @@ def report(a):
     meta = json.load(open(a.corpus + "/meta.json"))
     res = results(a.logs)
     codes = codes[:a.top]
-    total, by, cs, who, n = 0.0, collections.Counter(), collections.Counter(), collections.defaultdict(set), collections.Counter()
+    total, by, cs, has, who, n = 0.0, collections.Counter(), collections.Counter(), collections.Counter(), collections.defaultdict(set), collections.Counter()
     rows = []
     for e in codes:
         w = weights(e)
@@ -267,6 +271,7 @@ def report(a):
             if r:
                 for c, part in causes(r, e.get("instructions", 0)):
                     cs[c] += share * part
+                    has[c] += share
                     who[c].add(e["rank"])
             cells.append(cell(r, a.tool) if r else "-")
         name = (e.get("interfaces") or [""])[0] or (e.get("names") or [""])[0]
@@ -274,8 +279,10 @@ def report(a):
     out = ["%d codes, %.1f %% of the runs of the VM in %d days (%s to %s); of these runs:" % (len(codes), 100 * sum(e["share"] for e in codes), meta["days"], meta["from"], meta["to"]), ""]
     out += ["| State | Codes and kinds | Share of the runs of these codes |", "|---|---:|---:|"]
     out += ["| %s | %d | %.1f %% |" % (s, n[s], 100 * by[s] / total) for s in ("complete", "partial", "time", "memory", "failed", "not run") if n[s]]
-    out += ["", "| Cause | Share of the runs, % | Codes | Ranks |", "|---|---:|---:|---|"]
-    out += ["| %s | %.2f | %d | %s |" % (c.replace("|", "\\|"), 100 * s / total, len(who[c]), ", ".join(map(str, sorted(who[c])[:12]))) for c, s in cs.most_common(a.causes)]
+    # a partial map has several causes: `stands in` counts its runs under each, `part` divides them by the number of places
+    out += ["", "| Cause | Stands in the way of, % of the runs | Part, % | Codes | Ranks |", "|---|---:|---:|---:|---|"]
+    out += ["| %s | %.2f | %.2f | %d | %s |" % (c.replace("|", "\\|"), 100 * has[c], 100 * cs[c], len(who[c]), ", ".join(map(str, sorted(who[c])[:12])))
+            for c in sorted(cs, key=lambda c: (-has[c], -cs[c], c))[:a.causes]]
     out += ["", "| # | Code | Known as | Instructions | Share, % | External | Internal | Tick-tock |", "|---:|---|---|---:|---:|---|---|---|"] + rows
     text = "\n".join(out) + "\n"
     if a.md:

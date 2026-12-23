@@ -391,7 +391,7 @@ global version from 0 to 16, is checked against the hashes of the chain by
 
 `tools/corpus/corpus.jsonl`: the 200 codes (mainnet, both workchains) that ran the TVM most often from 2025-01-01 to 2026-12-22, 96 % of the
 1 839 562 446 such transactions; for each its BOC, the number of runs (by external, internal messages, tick-tock), gas and accounts,
-the interfaces and names tonapi.io knows, three real accounts with their data cells, and the libraries it needs (`libs.jsonl`). Made by
+the interfaces and names tonapi.io knows, up to three real accounts with their data cells, and the libraries it needs (`libs.jsonl`). Made by
 
 ```bash
 P=venv/bin/python     # as for tools/replay, with pyarrow

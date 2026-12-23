@@ -25,19 +25,27 @@
 
 ## Карта
 
-Первый прогон, 2026-12-23, `lead/int2` @ `985072d`: по задаче на код и вид запуска (`ext`, `int` — сообщения, `tt` — tick-tock) при версии от 4, один
-поток, предел 600 с (у первых четырёх кодов 2 700 с), 6 ГБ, на общих загруженных серверах. Виды, которых у кода меньше 2 % запусков, не прогонялись; «-» — это они и те, до которых очередь ещё не дошла.
-«Доля» — доля запусков VM, за которыми стоит этот код и вид. «Complete» — карта с теоремой полноты и без неразобранных мест.
+По задаче на код и вид запуска (`ext`, `int` — сообщения, `tt` — tick-tock) при версии от 4, один поток, 6 ГБ, общие загруженные серверы: время
+ориентировочное. Виды, которых у кода меньше 2 % запусков, не прогонялись; «-» — это они и те, до которых очередь не дошла. «Complete» — карта с
+теоремой полноты и без неразобранных мест. Проценты ниже — от запусков VM, за которыми стоят эти 200 кодов.
 
-Останавливает почти всё время, а не недостающие правила. За 600 с карта проходит обычно 70–120 разных инструкций (медиана 98 по 74 прогонам), а две трети запусков
-приходятся на коды до 600 инструкций. Втрое-вчетверо больше времени помогает мало: у wallet v5r1 156 инструкций из 320 за 2 700 с против 91 за 600 с.
-Прерванный по времени прогон не оставляет ничего, даже частичной карты. Доля увиденных инструкций — мера продвижения, а не доказанного.
+| Прогон 2026-12-23 | Карты без пробелов | Частичные, с теоремой | Ничего не осталось | Не прогонялось |
+|---|---:|---:|---:|---:|
+| `985072d`, 600 с (коды 1–4: 2 700 с), 90 задач | 14,0 % | 0,6 % | 81,3 % | 4,2 % |
+| `60206c4` (предел `--seconds`), 900 с, первые 25 задач | — | 21 из 25 | 4 из 25 | очередь идёт |
 
-Причины, не связанные со временем:
+Второй прогон берёт только то, что в первом не вышло полным. Таблицы ниже — последний результат каждой задачи: коды 1–23 в основном по `60206c4`, остальные по
+`985072d`. Полных карт он пока не прибавил; прибавил 19 частичных там, где раньше не оставалось ничего, и поэтому стало видно, что стоит за временем:
 
-- `the registers are not written out` — ошибка, на которой карта теряется целиком; повторяется, причина не искалась;
-- `JMPX` у walletTg — код берёт исполняемое продолжение из данных счёта: без `--data` дальше идти некуда;
-- `CALLDICT 1001` у кода 69 — неразобранное место, остальная карта есть.
+- **Время.** Две трети запусков — коды до 600 инструкций, а за 10 минут карта проходит 31–393 разные инструкции (медиана 152 по 23 прогонам). Доля увиденного — мера продвижения, а
+  не доказанного.
+- **«the end of the run is not a halt»**, почти всегда на операции со словарём (`DICTADDB`, `DICTUADDB`, `DICTUSETREF`, удаление, …), один раз на `CTOS`.
+  Такое место есть у кодов 1, 2, 3, 4, 8, 16 и 18 — за этими видами запусков 38,7 %, в том числе wallet v4r2, highload v3 и `int` wallet v5r1. Это
+  первая причина после времени.
+- **Карта теряется целиком**: `maximum recursion depth` (маршрутизатор и пул ston.fi v2, коды 9 и 14), `(kernel) deep recursion detected` (NFT, коды 7 и 15),
+  `the registers are not written out` (коды 33, 36, 37, старый прогон). Причины не искались.
+- **`XCHG_0` у кодов 19 и 20** — «cannot run, or not within `check.stepHeartbeats`»; в других кодах та же инструкция проходит, так что это, видимо, слишком долгий шаг.
+- **Код из данных**: walletTg (17) исполняет продолжение из данных счёта (`JMPX`): без `--data` дальше идти некуда.
 
 <!-- tools/corpus/run.py report -->
 
@@ -46,47 +54,58 @@
 | State | Codes and kinds | Share of the runs of these codes |
 |---|---:|---:|
 | complete | 12 | 14.0 % |
-| partial | 3 | 0.6 % |
-| time | 72 | 80.6 % |
-| failed | 3 | 0.7 % |
+| partial | 22 | 67.9 % |
+| time | 49 | 7.1 % |
+| failed | 7 | 6.9 % |
 | not run | 176 | 4.2 % |
 
-| Cause | Share of the runs, % | Codes | Ranks |
-|---|---:|---:|---|
-| time: a third to two thirds of the code seen | 30.96 | 8 | 1, 2, 3, 28, 32, 58, 59, 61 |
-| time: less than a tenth of the code seen | 26.68 | 32 | 4, 7, 8, 9, 13, 14, 15, 18, 19, 20, 22, 23 |
-| time: a tenth to a third of the code seen | 22.64 | 22 | 2, 5, 10, 11, 21, 24, 34, 38, 39, 46, 47, 50 |
-| JMPX: an instruction the exploration cannot run, or not within `check.stepHeartbeats` | 0.62 | 1 | 17 |
-| failed: contract_map: the registers are not written out (at SETGLOB) | 0.42 | 2 | 36, 37 |
-| time: more than two thirds of the code seen | 0.31 | 2 | 16, 69 |
-| failed: contract_map: the registers are not written out (at (unknown)) | 0.24 | 1 | 33 |
-| CALLDICT: an instruction the exploration cannot run, or not within `check.stepHeartbeats` | 0.01 | 1 | 69 |
+| Cause | Stands in the way of, % of the runs | Part, % | Codes | Ranks |
+|---|---:|---:|---:|---|
+| time (the places open when it ended) | 64.65 | 58.00 | 16 | 1, 2, 3, 4, 5, 7, 8, 10, 11, 13, 16, 18 |
+| DictExtInstr.del: the end of the run is not a halt | 19.84 | 3.68 | 3 | 2, 8, 18 |
+| DICTUADDB: the end of the run is not a halt | 10.23 | 0.79 | 1 | 1 |
+| DICTADDB: the end of the run is not a halt | 7.85 | 1.57 | 1 | 2 |
+| time: less than a tenth of the code seen | 3.90 | 3.90 | 21 | 22, 25, 26, 27, 29, 30, 31, 35, 40, 41, 42, 43 |
+| DictExtInstr.mutGet: the end of the run is not a halt | 3.81 | 0.17 | 1 | 4 |
+| failed: maximum recursion depth has been reached (at AND) | 3.45 | 3.45 | 2 | 9, 14 |
+| CTOS: the end of the run is not a halt | 3.07 | 0.13 | 1 | 3 |
+| DICTUSETREF: the end of the run is not a halt | 3.07 | 0.13 | 1 | 3 |
+| failed: (kernel) deep recursion detected (at BALANCE) | 2.53 | 2.53 | 2 | 7, 15 |
+| time: a tenth to a third of the code seen | 2.10 | 2.10 | 17 | 24, 34, 38, 39, 46, 47, 50, 51, 52, 53, 54, 55 |
+| XCHG_0: an instruction the exploration cannot run, or not within `check.stepHeartbeats` | 1.08 | 0.14 | 2 | 19, 20 |
+| time: a third to two thirds of the code seen | 0.79 | 0.79 | 5 | 28, 32, 58, 59, 61 |
+| JMPX: an instruction the exploration cannot run, or not within `check.stepHeartbeats` | 0.60 | 0.60 | 1 | 17 |
+| failed: contract_map: the registers are not written out (at SETGLOB) | 0.40 | 0.40 | 2 | 36, 37 |
+| DICTUSETB: the end of the run is not a halt | 0.25 | 0.04 | 1 | 16 |
+| failed: contract_map: the registers are not written out (at (unknown)) | 0.23 | 0.23 | 1 | 33 |
+| time: more than two thirds of the code seen | 0.05 | 0.05 | 1 | 69 |
+| CALLDICT: an instruction the exploration cannot run, or not within `check.stepHeartbeats` | 0.01 | 0.01 | 1 | 69 |
 
 | # | Code | Known as | Instructions | Share, % | External | Internal | Tick-tock |
 |---:|---|---|---:|---:|---|---|---|
-| 1 | `20834b7b72b1` | wallet_v5r1 | 320 | 17.72 | 2700 s: 156 of the instructions seen | 2701 s: 151 of the instructions seen |  |
-| 2 | `feb5ff6820e2` | wallet_v4r2 | 376 | 16.03 | 2700 s: 121 of the instructions seen | 2701 s: 141 of the instructions seen |  |
-| 3 | `11acad795584` | wallet_highload_v3r1 | 306 | 9.99 | 2700 s: 156 of the instructions seen | **7** paths, 224 s |  |
-| 4 | `6217f872c99f` | elector | 2159 | 7.66 |  | 2701 s: 111 of the instructions seen | 2701 s: 168 of the instructions seen |
-| 5 | `89468f02c78e` | jetton_wallet_governed (library) | 571 | 7.41 |  | 600 s: 102 of the instructions seen |  |
+| 1 | `20834b7b72b1` | wallet_v5r1 | 320 | 17.72 | 18 paths, 16 places left (16 by time), 612 s | 6 paths, 13 places left (12 by time), 620 s |  |
+| 2 | `feb5ff6820e2` | wallet_v4r2 | 376 | 16.03 | 63 paths, 10 places left (7 by time), 620 s | 36 paths, 16 places left (12 by time), 625 s |  |
+| 3 | `11acad795584` | wallet_highload_v3r1 | 306 | 9.99 | 48 paths, 23 places left (21 by time), 683 s | **7** paths, 224 s |  |
+| 4 | `6217f872c99f` | elector | 2159 | 7.66 |  | 63 paths, 5 places left (5 by time), 655 s | 10 paths, 22 places left (21 by time), 594 s |
+| 5 | `89468f02c78e` | jetton_wallet_governed (library) | 571 | 7.41 |  | 2 paths, 21 places left (21 by time), 774 s |  |
 | 6 | `84dafa449f98` | wallet_v3r2 | 69 | 4.04 | **1** paths, 193 s | **1** paths, 7 s |  |
-| 7 | `a7a2616a4d63` | nft_item | 1357 | 3.43 | 600 s: 98 of the instructions seen | 601 s: 112 of the instructions seen |  |
-| 8 | `c4844c82c822` | Config Contract | 1288 | 3.24 |  | - | 600 s: 77 of the instructions seen |
-| 9 | `a7e2f92c4bcc` | stonfi_router_v2 (library) | 3305 | 2.28 |  | 600 s: 30 of the instructions seen |  |
-| 10 | `beb0683ebeb8` | jetton_wallet_v1 | 439 | 2.11 |  | 601 s: 80 of the instructions seen |  |
-| 11 | `8d28ea421b77` | jetton_wallet_v2 (library) | 521 | 1.80 |  | 600 s: 71 of the instructions seen |  |
+| 7 | `a7a2616a4d63` | nft_item | 1357 | 3.43 | 4 paths, 15 places left (15 by time), 622 s | failed: 393 of the instructions seen |  |
+| 8 | `c4844c82c822` | Config Contract | 1288 | 3.24 |  | - | 34 paths, 23 places left (18 by time), 594 s |
+| 9 | `a7e2f92c4bcc` | stonfi_router_v2 (library) | 3305 | 2.28 |  | failed: 71 of the instructions seen |  |
+| 10 | `beb0683ebeb8` | jetton_wallet_v1 | 439 | 2.11 |  | 23 paths, 13 places left (13 by time), 629 s |  |
+| 11 | `8d28ea421b77` | jetton_wallet_v2 (library) | 521 | 1.80 |  | 2 paths, 47 places left (47 by time), 625 s |  |
 | 12 | `b61041a58a79` | wallet_v3r1 | 60 | 1.64 | **1** paths, 284 s | **1** paths, 12 s |  |
-| 13 | `ed91066ad36e` | jetton_wallet (library) | 890 | 1.20 |  | 600 s: 87 of the instructions seen |  |
-| 14 | `ec614ea4aaea` | jetton_master (library) | 3686 | 1.17 |  | 601 s: 44 of the instructions seen |  |
-| 15 | `8b711e680967` | nft_item (library) | 1215 | 0.66 | - | 600 s: 106 of the instructions seen |  |
-| 16 | `203dd4f358ad` | wallet_highload_v2r2 | 128 | 0.62 | 600 s: 98 of the instructions seen | **1** paths, 8 s |  |
-| 17 | `9149ae51c1e4` | walletTg | 16 | 0.60 | 0 paths, 1 places left, 17 s | 1 paths, 1 places left, 20 s |  |
-| 18 | `64a43970f200` | Config Contract | 1294 | 0.57 |  | - | 601 s: 15 of the instructions seen |
-| 19 | `276f7c205893` | stonfi_router | 1245 | 0.57 |  | 601 s: 73 of the instructions seen |  |
-| 20 | `a30f0486b813` | dedust_vault | 1749 | 0.51 |  | 601 s: 75 of the instructions seen |  |
-| 21 | `226830546dc9` | jetton_wallet | 745 | 0.49 |  | 601 s: 117 of the instructions seen |  |
+| 13 | `ed91066ad36e` | jetton_wallet (library) | 890 | 1.20 |  | 0 paths, 26 places left (26 by time), 723 s |  |
+| 14 | `ec614ea4aaea` | jetton_master (library) | 3686 | 1.17 |  | failed: 72 of the instructions seen |  |
+| 15 | `8b711e680967` | nft_item (library) | 1215 | 0.66 | - | failed: 254 of the instructions seen |  |
+| 16 | `203dd4f358ad` | wallet_highload_v2r2 | 128 | 0.62 | 11 paths, 14 places left (12 by time), 566 s | **1** paths, 8 s |  |
+| 17 | `9149ae51c1e4` | walletTg | 16 | 0.60 | 0 paths, 1 places left, 9 s | 1 paths, 1 places left, 19 s |  |
+| 18 | `64a43970f200` | Config Contract | 1294 | 0.57 |  | - | 34 paths, 20 places left (15 by time), 593 s |
+| 19 | `276f7c205893` | stonfi_router | 1245 | 0.57 |  | 1 paths, 15 places left (12 by time), 721 s |  |
+| 20 | `a30f0486b813` | dedust_vault | 1749 | 0.51 |  | 0 paths, 20 places left (19 by time), 621 s |  |
+| 21 | `226830546dc9` | jetton_wallet | 745 | 0.49 |  | 3 paths, 34 places left (34 by time), 611 s |  |
 | 22 | `e2ade46f07c5` | stonfi_vault_v2 (library) | 650 | 0.48 |  | 601 s: 11 of the instructions seen |  |
-| 23 | `3b4fbadae83b` | dedust_vault | 954 | 0.47 |  | 601 s: 14 of the instructions seen |  |
+| 23 | `3b4fbadae83b` | dedust_vault | 954 | 0.47 |  | 1 paths, 50 places left (50 by time), 638 s |  |
 | 24 | `9494d1cc8edf` | wallet_highload_v2 | 125 | 0.38 | 601 s: 25 of the instructions seen | **1** paths, 89 s |  |
 | 25 | `5b092991650f` | nft_item | 1172 | 0.35 | 601 s: 13 of the instructions seen | 601 s: 13 of the instructions seen |  |
 | 26 | `1275095b6da3` | dedust_pool | 2621 | 0.34 |  | 600 s: 48 of the instructions seen |  |
