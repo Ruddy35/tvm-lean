@@ -26,7 +26,10 @@ import os
 import random
 import sys
 import threading
+import time
 import traceback
+import urllib.error
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -51,12 +54,46 @@ def library_refs(root, out):
         stack += c.refs
 
 
+class Tonapi:
+    """The liteserver queries of tonapi.io, without a key: one request in 1.2 s. For blocks and states the public
+    archive liteservers do not hold (from the end of October 2026 to the day before today)."""
+
+    def __init__(self):
+        self.lock, self.last = threading.Lock(), 0.0
+
+    def get(self, path):
+        with self.lock:
+            for attempt in range(4):
+                time.sleep(max(0.0, self.last + 1.2 - time.time()))
+                self.last = time.time()
+                try:
+                    req = urllib.request.Request("https://tonapi.io/v2/liteserver/" + path,
+                                                 headers={"User-Agent": "python", "Accept": "application/json"})
+                    with urllib.request.urlopen(req, timeout=30) as r:
+                        return json.loads(r.read())
+                except urllib.error.HTTPError as e:
+                    if e.code != 429 or attempt == 3:
+                        raise ConnectionError("tonapi: %d" % e.code)
+                    time.sleep(10 * (attempt + 1))
+
+    @staticmethod
+    def name(b):
+        return "(%d,%016x,%d,%s,%s)" % (b[0], b[1] % (1 << 64), b[2], b[3].hex(), b[4].hex())
+
+    def block(self, b):
+        return bytes.fromhex(self.get("get_block/" + self.name(b))["data"])
+
+    def account(self, b, wc, addr):
+        r = self.get("get_account_state/%d:%s?target_block=%s" % (wc, addr.hex(), self.name(b)))
+        return None, None, None, bytes.fromhex(r["state"])
+
+
 class Collector:
     def __init__(self, servers, out, interval):
         self.servers, self.out, self.interval = servers, out, interval
         self.local, self.lock = threading.local(), threading.Lock()
         self.next, self.ids, self.cfg, self.prev, self.keyinfo = 0, {}, {}, {}, {}
-        self.clients = []
+        self.clients, self.tonapi = [], Tonapi()
         os.makedirs(out + "/cells", exist_ok=True)
         os.makedirs(out + "/records", exist_ok=True)
 
@@ -84,8 +121,17 @@ class Collector:
             self.ids[seqno] = self.ls().lookup(MC, MC_SHARD, seqno=seqno)
         return self.ids[seqno]
 
+    def ask(self, what, *args):
+        """A query of the liteservers, of tonapi if they do not hold the block or its state."""
+        try:
+            return getattr(self.ls(), what)(*args)
+        except LsError as e:
+            if "gc'd" in e.msg or "not in db" in e.msg:
+                return getattr(self.tonapi, what)(*args)
+            raise
+
     def load(self, id_):
-        return Block(self.ls().block(id_), id_)
+        return Block(self.ask("block", id_), id_)
 
     def config(self, mc):
         """(hash, root, key block seqno) of the configuration in the state after the masterchain block `mc`."""
@@ -129,7 +175,14 @@ class Collector:
         for r in roots:
             library_refs(r, want)
         while want:
-            got = self.ls().libraries(self.mc_id(mc), sorted(want))
+            try:
+                got = self.ls().libraries(self.mc_id(mc), sorted(want))
+            except LsError as e:
+                if "gc'd" not in e.msg:
+                    raise
+                # no public source has the state: the libraries of the last block (their contents have the hash asked
+                # for; one published or removed since then would show as a difference between C++ and the chain)
+                got = self.ls().libraries(self.ls().masterchain_info(), sorted(want))
             missing |= want - set(got)
             new = set()
             for h, boc in got.items():
@@ -144,7 +197,7 @@ class Collector:
 
     def account(self, blk, addr, tx):
         """The `ShardAccount` before the transaction `tx`, the first of the account in the block."""
-        _, _, _, state = self.ls().account(blk.prev_of(addr), blk.wc, addr)
+        _, _, _, state = self.ask("account", blk.prev_of(addr), blk.wc, addr)
         acc = parse(state)[0] if state else ACCOUNT_NONE
         if acc.hash() != tx.old_hash:
             raise ValueError("the account state is not the one the transaction starts from")
