@@ -250,7 +250,7 @@ messages take nearly all the time; `--split` checks the six runs at once, in pro
 ## The behaviour map of a contract from its bytecode
 
 ```sh
-tools/contract-map/contract-map code.boc --name MyContract --out map/
+tools/contract-map/contract-map code.boc --name MyContract --lang en,ru --out map/
 tools/contract-map/contract-map list:tools/txoracle/contracts.txt#wallet3.code --name Wallet3 \
   --check 200 --state list:tools/txoracle/contracts.txt#wallet3.data \
   --message list:tools/txoracle/contracts.txt#wallet3.msg.ok
@@ -258,32 +258,58 @@ tools/contract-map/contract-map list:tools/txoracle/contracts.txt#wallet3.code -
 
 Every path of a run of the code, for each kind of transaction, with no invariant: the conditions of the
 path, the exit code, the new data and the output actions as terms of the old data and the message. Writes
-`<name>.md` (a table per kind, a row per path, and flags), `<name>.json` (the same for tools, each part in words
-and as its Lean term) and `<name>.lean`, the module it checks: the command `contract_map`
-(TvmLean/Proofs/Check/Map.lean) runs the code symbolically as contract-check does and collects the ends of
-the paths into an inductive predicate `<kind>.Path`, a constructor per path, with the theorem
-`<kind>.complete`: whatever a run commits, from any message, `c7`, gas and libraries, is an instance of a
-constructor. `complete` says it of every committed run of the compute phase of a transaction (`Tx.Ran`,
-TvmLean/Proofs/Check/MapTx.lean). So a path cannot be missing: a path the exploration loses is a
-hole in the proof. In detail:
+
+* `<name>.md`, the page for people (`--lang en|ru`, several: one page each): first the answers for a reader who is no
+  programmer (who can change what, who can take money out, whether the code can be replaced, what happens with a wrong
+  message); then in short what the contract stores, who can do what (one line per right and message, what its paths have in common first),
+  what can leave the account, what can change the code, what to look at (flags), which messages it
+  understands; then the exact table, a row per path; the runs that fail, by exit code; what is not covered;
+* `<name>.json`, the same for tools: conditions and terms as small trees (described at the top of
+  TvmLean/Proofs/Check/MapReport.lean), each with its Lean term;
+* `<name>.lean`, the module it checks, kept as `<name>.olean`: `--again` reads the JSON, the page and `--check`
+  out of it without a new run; `--report MAP.json` makes the page only.
+
+The command `contract_map` (TvmLean/Proofs/Check/Map.lean) runs the code symbolically as contract-check does and
+collects the ends of the paths into an inductive predicate `<kind>.Path`, a constructor per path, with the theorem
+`<kind>.complete`: whatever a run commits, from any message, gas and libraries, is an instance of a
+constructor. The map is stated over the environment of the run (`Tx.Env`, TvmLean/Proofs/Tx/Env.lean): the message with
+its header, the sender, the value, the balance, the time are those of the transaction. `complete` says that every
+committed run of the compute phase in an environment (`Tx.RanIn`) is on the map, `Complete.emulate` and
+`Complete.tickTock` (TvmLean/Proofs/Check/MapTx.lean) that every transaction of the account is, in the environment computed
+from its inputs (`msgEnv`). So a path cannot be missing: a path the exploration loses is a hole in the proof. In detail:
 
 * the data is any ordinary cell unless `--data` gives what is known of it (a file as contract-check's
-  `Inv.lean`; an account without data runs as one with the empty cell); its fields are named by the bits the code reads (`data.field0`, ...), or by a Tolk ABI (`--abi`,
-  for the words only);
+  `Inv.lean`; an account without data runs as one with the empty cell). The cells of the data and of the message get
+  their layouts from the reads of the code (TvmLean/Proofs/Check/Layout.lean): a field is a variable of the path, and
+  on the page `field0`, ..., `msg.arg1`, ..., or a name of a standard (TEP-62, TEP-74, ...) by the op code, marked
+  as a hint, or of a Tolk ABI (`--abi`);
 * a loop is a predicate of its own that refers to itself: one case per way around it ("again, from this
   state") and per way out, whatever the number of rounds; no loop invariant is needed. The theorem holds
-  by induction on the steps left;
-* a place the exploration does not go on from (an instruction without a specification, a loop inside a
-  loop, a step over `--step-heartbeats`, the steps of `--max-steps` used up) is a path too, `unmapped`: "the
-  run commits what it commits from this state". The page and the last lines of the output say where;
+  by induction on the steps left. A loop inside a loop, or a cut of a loop's body, has the predicate of the loop around it
+  as a parameter, for its paths that come back there (a nested inductive);
+* the header of an internal message is known as the transaction reads it (`IntHeader.layout`,
+  TvmLean/Proofs/Layout/Header.lean), so a contract that parses `in_msg_full` reads the sender, the value, `fwd_fee` of the
+  environment, as one that takes them from `c7` (`INMSG_SRC`) does; of `c7` it knows what the network puts there
+  (`Env.Params`);
+* a place the exploration does not go on from (an instruction without a specification, a step over
+  `--step-heartbeats`, the steps of `--max-steps` or the time of `--seconds` used up) is a path too, `unmapped`: "the
+  run commits what it commits from this state". The page and the last lines of the output say where. So a map cut short
+  is still one, with its theorem; with `--timeout S` the exploration ends after 3/5 of the time and leaves the rest for
+  the proof;
 * conditions on the gas and on the limit of library loads are not kept (a run that commits had enough of it; a
   run that reads its gas says `GASCONSUMED`), nor facts true of every value;
-* the runs that commit nothing are listed, but the theorem is not about them;
-* the flags are heuristics on the words of the map, not proofs: data changed or actions sent on a path
-  with no condition on the sender or a signature, `ACCEPT` before any such condition, send modes with 128 or 32
-  or chosen by the message, `SETCODE` and library changes, failures after `ACCEPT`;
-* `--check N`: N concrete runs of the model per kind of message against the map: each run that commits must
-  be on exactly one path, with its exit code, data and actions.
+* the runs that commit nothing are listed, each end once, those after `ACCEPT` apart (they cost the contract its gas), but
+  the theorem is not about them; out of gas is not listed;
+* the words are a reading of the terms; the flags are heuristics on them, not proofs: data changed or
+  actions sent with no condition on the sender or a signature, `ACCEPT` before any such condition, send modes with 128 or
+  32 or chosen by the message, `SETCODE` and library changes, failures after `ACCEPT`;
+* `--check N`: N concrete runs of the model per kind of message against the map (from the data `--state`; messages at
+  random, or `--message` for external ones and `--body` for internal ones, as they are and changed a little; senders at
+  random, from the data and `--address`): each run that commits must be on exactly one path, with its exit code, data
+  and actions. A path with a variable that its equations do not give (what came out of a dictionary) is counted apart.
+
+`python3 tools/contract-map/tests/run.py` tests the words, with `--full` also the maps of `vault` and of `vaultbug`, the same
+contract with a message that lets anyone set the owner: the page of the second must say so, that of the first must not.
 
 ## What symbolic execution covers: instructions, patterns, a contract's code
 

@@ -55,6 +55,46 @@ theorem keepsActs_of_cstate {P : Option Cell → Prop} {A : Cell → Cell → Pr
   rw [hr] at h' ⊢
   exact h h'
 
+/-- A result that commits nothing more than `cs`, which nothing committed, satisfies `MapsTo`. -/
+theorem mapsTo_of_cstate_none {κ : Kept} {Q : Int → Cell → Cell → Prop} {cs : CommittedState} (h : cs.committed = false)
+    (r : StepResult) (hr : r.state.cstate = cs) : MapsTo κ Q r :=
+  mapsTo_of_not_committed r (by rw [hr]; exact h)
+
+/-- A result that commits nothing more than `cs` satisfies `MapsTo` if `Q` holds of `cs` with any exit code. -/
+theorem mapsTo_of_cstate {κ : Kept} {Q : Int → Cell → Cell → Prop} {cs : CommittedState}
+    (h : ∀ x, Q x cs.c4 cs.c5) (r : StepResult) (hr : r.state.cstate = cs) : MapsTo κ Q r := by
+  intro _
+  rw [hr]
+  exact h _
+
+/-- What the exploration of the behaviour map (TvmLean/Proofs/Check/Map.lean, goals `MapsTo`) is told by a fast
+step: its predicate `Q` is a variable whose cases it collects. -/
+structure MapHooks where
+  /-- A proof of `∀ x, Q x c4 c5` for the goal `t` and the state `c4`, `c5` that a `COMMIT` of the path committed. -/
+  commit : (t c4 c5 : Expr) → MetaM Expr
+  /-- An exception that ends the run of the goal's predicate, with the number `e` (an `Int`), under the
+  hypotheses of the current context. -/
+  dead : (e : Expr) → MetaM Unit
+  /-- How many ends there are, and back to as many (a step that fails did not say anything). -/
+  mark : IO Nat
+  reset : Nat → IO Unit
+
+initialize mapHooks : IO.Ref (Option MapHooks) ← IO.mkRef none
+
+/-- Says to the map (`MapHooks.dead`) that a run ends with the exception `e`, if `pred` is that of a map. -/
+def sayDead (pred e : Expr) : MetaM Unit := do
+  if pred.isAppOf ``MapsTo then
+    if let some h ← mapHooks.get then h.dead e
+
+/-- `MapHooks.mark`, `MapHooks.reset`, of the map if there is one. -/
+def deadMark : IO Nat := do
+  match ← mapHooks.get with
+  | some h => h.mark
+  | none => return 0
+
+@[inherit_doc deadMark] def deadReset (n : Nat) : IO Unit := do
+  if let some h ← mapHooks.get then h.reset n
+
 /-- The simplifier of the steps: the lemmas and procedures of `check_step_simp` with the hints. -/
 structure StepSimp where
   ctx : Simp.Context
@@ -437,6 +477,7 @@ def fineProof (C : StepCtx) (fuel R mll : Expr) (out : IO.Ref (Array MVarId)) :
         let e := res.appArg!
         let two ← Exec.decideProof (← mkAppM ``LE.le #[toExpr (2 : Int), ← mkAppM ``Excno.toInt #[e]])
         let c2 ← rflProof (← mkAppM ``Regs.c2 #[← mkAppM ``VmState.regs #[s]]) (mkConst ``Continuation.excQuit)
+        sayDead C.pred (mkApp (mkConst ``Excno.toInt) e)
         return ← applied ``Framed.Fine.error #[C.pred, C.cs, fuel, R, mll, e, s, com, refused, missed, two, c2]
       unless res.isAppOfArity ``Except.ok 3 do throwError "check_fast_step: the result {res}"
       let h ← okLeaf C fuel s out
@@ -458,6 +499,7 @@ def fineProof (C : StepCtx) (fuel R mll : Expr) (out : IO.Ref (Array MVarId)) :
             let refused ← rflProof (← mkAppM ``VmState.librariesRefused #[s]) R
             let missed ← missedProof mll s
             let c2 ← rflProof (← mkAppM ``Regs.c2 #[← mkAppM ``VmState.regs #[s]]) (mkConst ``Continuation.excQuit)
+            sayDead C.pred e
             return ← applied ``Framed.Fine.throwToHandler #[C.pred, C.cs, fuel, R, mll, e, s, C.predDead, com, refused,
               missed, h, c2]
     -- anything else: computed by the lemmas of the steps (a call, a jump, a `match`)
@@ -609,6 +651,50 @@ def proveGood (P acts cs : Expr) (args : Array Syntax) : TacticM (Expr × Expr) 
     throwError "check_fast_step: the state committed is not shown good"
   return (ty, mkApp (← instantiateMVars m) (mkConst ``True.intro))
 
+/-- What the goal `t` (`Keeps`, `KeepsActs`) asks of the data and the action list committed. -/
+def actsOf (t : Expr) : Expr :=
+  if t.isAppOfArity ``KeepsActs 3 then t.getArg! 1 else mkLambda `c4 .default (mkConst ``Cell) (mkConst ``SafeActs)
+
+/-- What is to be known of the state `cs` that a `COMMIT` committed, for the goal `t`, with its proof
+(`proveGood`; of a map, `MapHooks.commit`). -/
+def committedGood (t cs : Expr) (args : Array Syntax) : TacticM (Expr × Expr) := do
+  unless t.isAppOfArity ``MapsTo 3 do return ← proveGood (t.getArg! 0) (actsOf t) cs args
+  let some hooks ← mapHooks.get | throwError "check_fast_step: a map without its exploration"
+  let c4 ← projTerm (mkApp (mkConst ``CommittedState.c4) cs)
+  let c5 ← projTerm (mkApp (mkConst ``CommittedState.c5) cs)
+  let pf ← hooks.commit t c4 c5
+  let ty ← withLocalDeclD `x (mkConst ``Int) fun x => mkForallFVars #[x] (mkApp3 (t.getArg! 1) x c4 c5)
+  return (ty, pf)
+
+/-- `∀ r, r.state.cstate = cs → pred r` for the goal `t` by `h`, which `committedGood` made of `cs`. -/
+def deadOfGood (t cs h : Expr) : MetaM Expr := do
+  if t.isAppOfArity ``MapsTo 3 then
+    return ← mkAppOptM ``mapsTo_of_cstate #[t.getArg! 0, t.getArg! 1, cs, h]
+  let P := t.getArg! 0
+  let good ← mkAppOptM ``good_of_commit #[P, actsOf t, cs, h]
+  if t.isAppOfArity ``KeepsActs 3 then mkAppOptM ``keepsActs_of_cstate #[P, actsOf t, cs, good]
+  else mkAppOptM ``keeps_of_cstate #[P, cs, good]
+
+/-- `∀ r, r.state.cstate = cs → pred r` for the goal `t`, when nothing was committed or a hypothesis
+(`committedGood` made it one) says what is to be known of `cs`. -/
+def deadOf? (t cs : Expr) (args : Array Syntax) : MetaM (Option Expr) := do
+  let P := t.getArg! 0
+  if t.isAppOfArity ``MapsTo 3 then
+    let committed := mkApp (mkConst ``CommittedState.committed) cs
+    if cs.isConstOf ``CommittedState.empty || (← whnfR (← projTerm committed)).isConstOf ``Bool.false then
+      return ← mkAppOptM ``mapsTo_of_cstate_none #[P, t.getArg! 1, cs, ← rflProof committed (mkConst ``Bool.false)]
+    let c4 ← projTerm (mkApp (mkConst ``CommittedState.c4) cs)
+    let c5 ← projTerm (mkApp (mkConst ``CommittedState.c5) cs)
+    for d in ← getLCtx do
+      if d.isImplementationDetail then continue
+      let .forallE _ _ b _ := d.type | continue
+      unless b.isApp && b.getAppFn == (t.getArg! 1).getAppFn do continue
+      if (← instantiateMVars b) == mkApp3 (t.getArg! 1) (.bvar 0) c4 c5 then return ← deadOfGood t cs d.toExpr
+    return none
+  let some good ← goodState P (actsOf t) cs args | return none
+  if t.isAppOfArity ``KeepsActs 3 then mkAppOptM ``keepsActs_of_cstate #[P, actsOf t, cs, good]
+  else mkAppOptM ``keeps_of_cstate #[P, cs, good]
+
 /-- The step of the run in the main goal by `Framed.runWith_fine` and the specification of its
 instruction, with the hints `args`: the goals of the runs that go on. At most `depth` values of
 unknown kind are taken apart in it. -/
@@ -640,17 +726,12 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
   let pred := t.appFn!
   -- what a result that commits nothing more satisfies: nothing was committed, or what a `COMMIT` did
   -- is good, shown once and kept as a hypothesis
-  let P := t.getArg! 0
-  let acts ← if t.isAppOfArity ``KeepsActs 3 then pure (t.getArg! 1) else
-    pure (mkLambda `c4 .default (mkConst ``Cell) (mkConst ``SafeActs))
-  let some good ← goodState P acts cs args | do
+  let some predDead ← deadOf? t cs args | do
     -- the state committed, shown good for the first time: a hypothesis from now on
-    let (ty, pf) ← proveGood P acts cs args
+    let (ty, pf) ← committedGood t cs args
     let (_, g') ← (← g.assert `hcommitted ty pf).intro1P
     replaceMainGoal [g']
     fastStep args depth
-  let predDead ← if t.isAppOfArity ``KeepsActs 3 then mkAppOptM ``keepsActs_of_cstate #[P, acts, cs, good]
-    else mkAppOptM ``keeps_of_cstate #[P, cs, good]
   let setField (args : Array Expr) (n : Name) (v : Expr) : Array Expr :=
     match fields.idxOf? n with
     | some i => args.set! i v
@@ -780,6 +861,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
         -- the run's global version does not have it: the invalid opcode
         let hcp ← rflProof (fieldOf ``VmState.cp S) (toExpr (0 : Int))
         let hc2 ← rflProof (fieldOf ``Regs.c2 (fieldOf ``VmState.regs S)) (mkConst ``Continuation.excQuit)
+        sayDead pred (toExpr (6 : Int))
         g.assign (← mkAppOptM ``Framed.runWith_oldVersion #[cs, S, code, mkNatLit facts.version, hcc, hcp, facts.bitsNe,
           facts.verEq, hk, hchain, hcom, hr, hm, hc2, pred, predDead, fuel])
         replaceMainGoal []
@@ -794,12 +876,10 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
   -- `COMMIT`: `c4` and `c5` are committed, shown good now, or an exception
   if (facts.instr.find? (·.isConstOf ``TonEnvInstr.commit)).isSome then
     let cs' := mkApp3 (mkConst ``CommittedState.mk) (regs.getArg! 4) (regs.getArg! 5) (mkConst ``Bool.true)
-    let (ty, pf) ← proveGood P acts cs' args
+    let (ty, pf) ← committedGood t cs' args
     let (h, g') ← (← g.assert `hcommitted ty pf).intro1P
     g'.withContext do
-      let good' ← mkAppOptM ``good_of_commit #[P, acts, cs', mkFVar h]
-      let dead' ← if t.isAppOfArity ``KeepsActs 3 then mkAppOptM ``keepsActs_of_cstate #[P, acts, cs', good']
-        else mkAppOptM ``keeps_of_cstate #[P, cs', good']
+      let dead' ← deadOfGood t cs' (mkFVar h)
       let hc2 ← rflProof (fieldOf ``Regs.c2 (fieldOf ``VmState.regs S)) (mkConst ``Continuation.excQuit)
       let rule ← mkAppOptM ``Framed.runWith_commit #[cs, S, code, facts.rest, hat, hr, hm, hc2, pred, predDead, dead', fuel]
       let .forallE _ hokTy _ _ ← whnfR (← inferType rule) | throwError "check_fast_step: the theorem"
@@ -817,6 +897,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
   let rule ← mkAppOptM ``Framed.runWith_fine #[facts.instr, cs, S, code, facts.rest, hat, hr, hm, pred, predDead, fuel]
   let methods := Simp.mkMethods simps.procs stepDischarge false
   let noSpec ← IO.mkRef false
+  let mark ← deadMark
   try
     finish (← outcomes rule facts.rest facts.tag fun e => do
       let (r?, _) ← Simp.SimpM.run simps.ctx {} methods (Exec.applySpec e)
@@ -826,6 +907,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
     if check.debug.get (← getOptions) then progressLine s!"  {← ends ex.toMessageData}"
     unless ← noSpec.get do throw ex
     out.set #[]
+    deadReset mark
     -- a value of a kind the run does not know among those the instruction takes: its cases, the step
     -- taken in each (most end at once: the instruction takes one kind)
     for v in inert.extract 0 4 do
@@ -839,12 +921,14 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
         let mut gs : List MVarId := []
         for g' in ← timed "valueCases" (valueCases g u) do
           let s ← saveState
+          let mark ← deadMark
           let r ← try
               setGoals [g']
               fastStep args depth
               getUnsolvedGoals
             catch ex =>
               s.restore
+              deadReset mark
               if check.debug.get (← getOptions) then progressLine s!"  {← ends ex.toMessageData}"
               pure [g']
           gs := gs ++ r
@@ -869,8 +953,10 @@ apply is said on the checker's output. -/
   let `(tactic| check_fast_step [$args,*]) := stx | throwUnsupportedSyntax
   unless check.fastStep.get (← getOptions) do throwError "check_fast_step: off"
   evalTactic (← `(tactic| vm_not_at_loop_head))
+  let mark ← deadMark
   try fastStep args.elemsAndSeps
   catch ex =>
+    deadReset mark
     if check.debug.get (← getOptions) then progressLine s!"  {← ends ex.toMessageData}"
     throw ex
 

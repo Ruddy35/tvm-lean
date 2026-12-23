@@ -8,7 +8,7 @@ The theorem of a map (TvmLean/Proofs/Check/Map.lean) says that every run that co
 module tests what the theorem does not say, and that the words mean what they should: `#contract_map_check`
 runs the model on concrete messages and looks up which paths' conditions hold of them. Each path becomes a
 function (`endFun`): it takes the inputs, computes the variables the equations of the path give
-(`Except.ok rest`, the fields of the data), decides the conditions in turn, and gives the exit code, the
+(`Except.ok rest`, the fields of the cells whose layout the path knows, `c.bits = field ++ ... ++ rest`), decides the conditions in turn, and gives the exit code, the
 data and the actions of its outcome; a loop is run (`runLoop`). A run that commits must be on exactly one path, with the
 committed `c4` and `c5` and the exit code; a path that takes a run that does not commit is counted (the map keeps
 no conditions on the gas). A path with a variable no equation gives is `unknown`.
@@ -66,11 +66,24 @@ def ok? {α : Type} : Except Excno α → Option α | .ok x => some x | _ => non
 /-- `n` bits of the cell `c` from `p`, as a number: a field of the data. -/
 def field (c : Cell) (p n : Nat) : Nat := bitsToNat (c.bits.extract p (p + n))
 
+deriving instance DecidableEq for Layout.Addr
+
+/-- The standard address in the first 267 bits of `b`. -/
+def addrOf (b : BitString) : Layout.Addr :=
+  { workchain := bitsToIntSignedTwos (b.extract 3 11), hash := bitsToNat (b.extract 11 267) }
+
+/-- The first bits of `b` that are an address as `LDMSGADDR` of the version `gv` reads it, if there is one. -/
+def anyAddrOf (gv : Nat) (b : BitString) : Option BitString :=
+  match Slice.skipMessageAddr (Slice.ofCell (Cell.mkOrdinary b #[])) gv with
+  | .ok t => some (b.extract 0 t.bitPos)
+  | .error _ => none
+
 end TvmLean.Check.Conc
 
 namespace TvmLean.Check.Conc
 
 open Lean Meta Report
+open TvmLean.Check (litArray?)
 
 /-- The type of the arguments of a node: their product. -/
 def tupleTy (tys : Array Expr) : MetaM Expr :=
@@ -94,6 +107,8 @@ condition. -/
 inductive Ask where
   | is (pat val : Expr)
   | holds (p : Expr)
+  /-- Bits or references that are the parts one after another. -/
+  | parts (ps : List Expr) (val : Expr)
   deriving Inhabited
 
 /-- The function that gives the part of a value under the constructor at the head of `pat`, and the part. -/
@@ -108,21 +123,35 @@ def peel? (pat : Expr) : Option (Name × Expr) :=
   | .const ``Except.ok _ => some (``ok?, pat.appArg!)
   | _ => none
 
+/-- A term with the definitions of the data's description (`d.encode`, `d.bits`) unfolded down to its
+bits and references. -/
+def unfoldData : (depth : Nat) → Expr → MetaM Expr
+  | 0, e => pure e
+  | d + 1, e => do
+    if e.isAppOfArity ``Cell.mkOrdinary 2 then
+      return mkApp2 e.getAppFn (← unfoldData d (e.getArg! 0)) (e.getArg! 1)
+    if e.isAppOfArity ``HAppend.hAppend 6 then
+      return mkAppN e.getAppFn #[e.getArg! 0, e.getArg! 1, e.getArg! 2, e.getArg! 3, ← unfoldData d (e.getArg! 4), ← unfoldData d (e.getArg! 5)]
+    if let .const n _ := e.getAppFn then
+      unless [``natToBits, ``twosBits, ``Slice.readBits, ``List.toArray, ``Cell.bits, ``Array.extract, ``Cell.empty].contains n do
+        if let some e' ← unfoldDefinition? e then return ← unfoldData d e'.headBeta
+    return e
+
 /-- The value of the variable `d` of a structure that the data cell `pat` (`d.encode`) describes, read from
 the cell `val`: its fields are the numbers `natToBits d.f n` stores. -/
 def readData? (pat val : Expr) (d : FVarId) : MetaM (Option Expr) := do
   let pat ← unfoldData 32 pat
   unless pat.isAppOfArity ``Cell.mkOrdinary 2 do return none
-  let segs ← segments {} 64 (pat.getArg! 0)
+  let segs := Report.appended (pat.getArg! 0)
   let ty ← whnfR (← d.getType)
   let .const S _ := ty.getAppFn | return none
   unless isStructure (← getEnv) S do return none
   let mut found : Array (Name × Expr) := #[]
   let mut pos := 0
   for s in segs do
-    let some n := s.len | return none
-    if s.term.isAppOfArity ``natToBits 2 then
-      let v := strip (s.term.getArg! 0)
+    let some n := (← lenOf s).map Int.toNat | return none
+    if s.isAppOfArity ``natToBits 2 then
+      let v := strip (s.getArg! 0)
       if v.getAppNumArgs == 1 && v.appArg! == mkFVar d then
         found := found.push (v.getAppFn.constName!, ← mkAppM ``field #[val, mkNatLit pos, mkNatLit n])
     pos := pos + n
@@ -143,6 +172,10 @@ def compile (T : Expr) (last : Array FVarId → MetaM Expr) :
     for (a, i) in asks.zipIdx do
       let rest := asks.eraseIdx i
       let guardOn (p : Expr) : MetaM Expr := do
+        -- (stack entries have no decidable equality: the parameters under two names)
+        if let some (α, x, y) := p.eq? then
+          if (α.isConstOf ``Value || α.isAppOfArity ``Array 1 && α.appArg!.isConstOf ``Value) && x.isFVar then
+            if y.isFVar || y.isAppOf ``Prod.fst then return ← compile T last depth rest known
         let b ← mkDecide p
         let k ← withLocalDeclD `u (mkConst ``Unit) fun u => do mkLambdaFVars #[u] (← compile T last depth rest known)
         return mkApp3 (mkConst ``Res.guard) T b k
@@ -151,6 +184,13 @@ def compile (T : Expr) (last : Array FVarId → MetaM Expr) :
         let p := p.consumeMData
         if p.isAppOfArity ``And 2 then
           return ← compile T last depth (asks.take i ++ [.holds (p.getArg! 0), .holds (p.getArg! 1)] ++ asks.drop (i + 1)) known
+        if p.isAppOfArity ``Layout.MsgAddrOk 2 then
+          if closed p then
+            return ← guardOn (← mkEq (← mkAppM ``anyAddrOf #[p.getArg! 0, p.getArg! 1]) (← mkAppM ``Option.some #[p.getArg! 1]))
+          continue
+        if let some (_, x, y) := p.eq? then
+          if x == y then return ← compile T last depth rest known
+        let p ← if p.isAppOfArity ``Layout.Addr.Ok 1 then pure ((← unfoldDefinition? p).getD p) else pure p
         if closed p then return ← guardOn p
         if let some (_, x, y) := p.eq? then
           if closed x then return ← compile T last depth (asks.set i (.is y x)) known
@@ -169,6 +209,14 @@ def compile (T : Expr) (last : Array FVarId → MetaM Expr) :
           mkAppOptM ``Res.bind #[T, ty, o, k]
         if let some (f, sub) := peel? pat then return ← step (← mkAppM f #[val]) sub
         if pat.isAppOfArity ``Option.some 2 then return ← step val pat.appArg!
+        if pat.isAppOfArity ``Slice.mk 3 then
+          let proj (f : Name) : MetaM Expr := mkAppM f #[val]
+          return ← compile T last depth ([.is (pat.getArg! 0) (← proj ``Slice.cell), .is (pat.getArg! 1) (← proj ``Slice.bitPos),
+            .is (pat.getArg! 2) (← proj ``Slice.refPos)] ++ rest) known
+        if (← whnfR (← inferType pat)).isAppOfArity ``Array 1 then
+          let ps := (appended pat).toList
+          if ps.length > 1 || [``natToBits, ``twosBits, ``Layout.Addr.bits, ``List.toArray].any ps.head!.isAppOf then
+            return ← compile T last depth (asks.set i (.parts ps val)) known
         -- the data by its description
         if (← inferType pat).isConstOf ``Cell then
           let fvs := (collectFVars {} pat).fvarIds.filter (!known.contains ·)
@@ -176,6 +224,53 @@ def compile (T : Expr) (last : Array FVarId → MetaM Expr) :
             if let some v ← readData? pat val d then
               let k ← mkLambdaFVars #[mkFVar d] (← compile T last depth (.is pat val :: rest) (known.push d))
               return mkApp k v
+      | .parts ps val =>
+        unless closed val do continue
+        let p :: more := ps | return ← guardOn (← mkEq (← mkAppM ``Array.size #[val]) (mkNatLit 0))
+        -- the first part of the length `n`, what it says of the bits, the condition that it is there
+        let cut (n : Expr) (is : List Ask) (ok : Expr) : MetaM Expr := do
+          let left ← mkAppM ``Array.extract #[val, n, ← mkAppM ``Array.size #[val]]
+          let p ← mkAppM ``And #[← mkAppM ``LE.le #[n, ← mkAppM ``Array.size #[val]], ok]
+          let b ← mkDecide p
+          let k ← withLocalDeclD `u (mkConst ``Unit) fun u => do
+            mkLambdaFVars #[u] (← compile T last depth (is ++ [.parts more left] ++ rest) known)
+          return mkApp3 (mkConst ``Res.guard) T b k
+        let yes := mkConst ``True
+        let front (n : Expr) : MetaM Expr := mkAppM ``Array.extract #[val, mkNatLit 0, n]
+        if p.isFVar && !known.contains p.fvarId! then
+          if more.isEmpty then return ← compile T last depth (.is p val :: rest) known
+          -- its length by another condition, or that of an address
+          let mut n? : Option Expr := none
+          let mut addr? : Option Expr := none
+          for a in rest do
+            let eq? : Option (Expr × Expr) := match a with
+              | .holds q => (q.eq?).map fun (_, x, y) => (x, y)
+              | .is x y => some (x, y)
+              | _ => none
+            if let some (x, y) := eq? then
+              if x.isAppOfArity ``Array.size 2 && x.appArg! == p && closed y then n? := some y
+            if let .holds q := a then
+              if q.isAppOfArity ``Layout.MsgAddrOk 2 && q.appArg! == p && closed (q.getArg! 0) then addr? := some (q.getArg! 0)
+          if let some n := n? then return ← cut n [.is p (← front n)] yes
+          if let some gv := addr? then
+            let k ← withLocalDeclD `y (← inferType p) fun y => do
+              let left ← mkAppM ``Array.extract #[val, ← mkAppM ``Array.size #[y], ← mkAppM ``Array.size #[val]]
+              mkLambdaFVars #[y] (← compile T last depth (.is p y :: .parts more left :: rest) (known.push y.fvarId!))
+            return ← mkAppOptM ``Res.bind #[T, ← inferType p, ← mkAppM ``anyAddrOf #[gv, val], k]
+          continue
+        if let some l := litArray? p then
+          let is ← l.zipIdx.mapM fun (x, k) => do return Ask.is x (← mkAppM ``getElem! #[val, mkNatLit k])
+          return ← cut (mkNatLit l.length) is yes
+        if p.isAppOfArity ``natToBits 2 && closed (p.getArg! 1) then
+          return ← cut (p.getArg! 1) [.is (p.getArg! 0) (← mkAppM ``bitsToNat #[← front (p.getArg! 1)])] yes
+        if p.isAppOfArity ``twosBits 2 && closed (p.getArg! 1) then
+          return ← cut (p.getArg! 1) [.is (p.getArg! 0) (← mkAppM ``bitsToIntSignedTwos #[← front (p.getArg! 1)])] yes
+        if p.isAppOfArity ``Layout.Addr.bits 1 then
+          let tag ← mkEq (← front (mkNatLit 3)) (toExpr #[true, false, false])
+          return ← cut (mkNatLit 267) [.is p.appArg! (← mkAppM ``addrOf #[val])] tag
+        if closed p then
+          let n ← mkAppM ``Array.size #[p]
+          return ← cut n [] (← mkEq (← front n) p)
     return mkApp (mkConst ``Res.unknown) T
 
 /-- The end of a path of type `type` (`∀ (inputs) (variables, conditions), outcome`, `np` inputs) as a function of
@@ -233,7 +328,7 @@ def loopFun (loops : Array (MapNode × Array MapPath)) : (depth : Nat) → Name 
 /-- The function of the paths of `run`: of the tuple of its inputs, the outcomes of the paths whose conditions
 hold, by the number of the path. -/
 def pathsFun (run : MapRun) : MetaM Expr := do
-  let loops ← loopRuns run
+  let loops ← Report.loopRuns run
   let np := run.params.size
   let tys ← forallBoundedTelescope (← getConstInfo run.path).type (some np) fun xs _ => xs.mapM inferType
   let T ← tupleTy tys
@@ -256,19 +351,15 @@ namespace TvmLean.Check.Conc
 
 /-- One run: the message, the data, the environment. -/
 structure Case where
-  bal : Int
-  val : Int
-  msg : Cell
-  body : Slice
+  env : Tx.Env
   data : Cell
-  c7 : Value
-  gv : Nat
+  params : Array Value
   note : String := ""
 
 /-- The run of `code` on a case: the exit code and the state it ends in. -/
-def Case.run (code : Cell) (ext : Bool) (c : Case) : Int × VmState :=
-  let (gl, gm, gc) : Int × Int × Int := if ext then (0, 1000000, 10000) else (1000000, 1000000, 0)
-  let st := start code c.data (computePhaseStack c.bal c.val c.msg c.body ext) c.c7 gl gm gc c.gv #[] 512 none #[]
+def Case.run (code : Cell) (c : Case) : Int × VmState :=
+  let (gl, gm, gc) : Int × Int × Int := if c.env.kind == .external then (0, 1000000, 10000) else (1000000, 1000000, 0)
+  let st := start code c.data c.env.stack (.tuple c.params) gl gm gc c.env.gv #[] 512 none #[]
   match VmState.run 100000 st with
   | .halt ec st => (ec, st)
   | .continue st => (0, st)
@@ -329,48 +420,36 @@ def randBody (ops : Array Nat) (addrs : Array BitString) : Gen Cell := do
   for _ in [0:(← next 5) / 2] do refs := refs.push (Cell.mkOrdinary (← randBits (← next 100)) #[])
   return Cell.mkOrdinary (b.extract 0 (min b.size 1023)) refs
 
-/-- `c7` as the compute phase makes it (18 parameters), for the time and the sender. -/
-def mkC7 (now : Nat) (src : BitString) (me : BitString) (bounced : Bool) (val bal : Int) : Value :=
-  let n (x : Int) : Value := .int (.num x)
-  let addr (b : BitString) : Value := .slice (Slice.ofCell (Cell.mkOrdinary b #[]))
-  .tuple #[n 0x076ef1ea, n 0, n 0, n now, n 1000000, n 1000001, n 12345, .tuple #[n bal, .null], addr me, .null,
-    .null, .tuple #[n val, .null], n 0, .null, .null, n 0, .null,
-    .tuple #[n (-1), n (if bounced then -1 else 0), addr src, n 400000, n 1000000, n now, n val, n val, .null, .null]]
+/-- The parameters `c7[0]` of a run of `code` in the environment `e`, as many as its global version has (`Env.Params`). -/
+def paramsOf (e : Tx.Env) (code : Cell) : Array Value :=
+  let n (x : Nat) : Value := .int (.num (Int.ofNat x))
+  let base : Array Value := #[n 0x076ef1ea, n 0, n 0, n e.now, n e.blockLt, n e.lt, n 12345, Tx.balanceTuple e.balance e.balanceExtra,
+    .slice (Slice.ofCell e.myAddr), .cell e.configRoot]
+  let v4 := #[.cell code, Tx.balanceTuple e.value e.valueExtra, n e.storageFees, e.prevBlocks]
+  let v6 := #[Value.null, n e.duePayment, .null]
+  base ++ (if e.gv ≥ 4 then v4 else #[]) ++ (if e.gv ≥ 6 then v6 else #[]) ++ (if e.gv ≥ 11 then #[.tuple e.inMsgParams] else #[])
 
-/-- An internal message. -/
-def internalCase (ops : Array Nat) (datas : Array Cell) (nows gvs : Array Nat) : Gen Case := do
-  let data ← pick datas
-  let own := addrsIn data.bits
-  let src ← if own.isEmpty || (← next 2) == 0 then randAddr else pick own
-  let me ← randAddr
-  let bounced := (← next 12) == 0
-  let val ← next 5000000000
-  let now ← pick nows
-  let bodyC ← randBody ops own
-  let vb := (natLenBits val + 7) / 8
-  let head : BitString := #[false, true, true, bounced] ++ src ++ me ++ bitsOf vb 4 ++ bitsOf val (8 * vb) ++ #[false] ++
-    bitsOf 0 4 ++ bitsOf 0 4 ++ bitsOf 1000000 64 ++ bitsOf now 32 ++ #[false]
-  let inl := head.size + 1 + bodyC.bits.size ≤ 1023 && (← next 2) == 0
-  let msg := if inl then Cell.mkOrdinary (head ++ #[false] ++ bodyC.bits) bodyC.refs else Cell.mkOrdinary (head ++ #[true]) #[bodyC]
-  let body := if inl then { cell := msg, bitPos := head.size + 1, refPos := 0 } else Slice.ofCell bodyC
-  return { bal := val + 1000000000, val, msg, body, data, c7 := mkC7 now src me bounced val (val + 1000000000),
-           gv := ← pick gvs }
-
-/-- An external message with the body `bodyC`. -/
-def externalCase (bodyC : Cell) (data : Cell) (now gv : Nat) : Gen Case := do
-  let me ← randAddr
-  let msg := Cell.mkOrdinary (#[true, false, false, false] ++ me ++ bitsOf 0 4 ++ #[false, true]) #[bodyC]
-  return { bal := 1000000000, val := 0, msg, body := Slice.ofCell bodyC, data,
-           c7 := mkC7 now #[false, false] me false 0 1000000000, gv }
-
-/-- The body of an external message (`ext_in_msg_info$10`, no source, a standard destination, no
-`StateInit`). -/
-def bodyOfExternal (m : Cell) : Option Cell :=
-  let len := bitsToNat (m.bits.extract 271 275)
-  let p := 275 + 8 * len
-  if m.bits.extract 0 7 != #[true, false, false, false, true, false, false] || m.bits[p]! then none
-  else if m.bits[p + 1]! then m.refs[0]?
-  else some (Cell.mkOrdinary (m.bits.extract (p + 2) m.bits.size) m.refs)
+/-- The case of the message `msg` as the transaction reads it (`Tx.readInMsg`), if it does. -/
+def caseOf (code msg data : Cell) (me : BitString) (val balance now gv : Nat) : Option Case := do
+  let m ← Tx.readInMsg msg
+  let my := Cell.mkOrdinary me
+  let e : Tx.Env := {
+    kind := if m.external then .external else .internal
+    msg := msg
+    info := m.info
+    init := m.init
+    body := m.body
+    value := val
+    balance := balance
+    now := now
+    blockLt := 1000000
+    lt := 1000001
+    addr := me.extract 11 267
+    myAddr := my
+    myAddrExact := my
+    configRoot := Cell.empty
+    gv := gv }
+  return { env := e, data, params := paramsOf e code }
 
 /-- The bits or references of the cell `c` changed a little. -/
 def mutate (c : Cell) : Gen Cell := do
@@ -382,6 +461,42 @@ def mutate (c : Cell) : Gen Cell := do
   | 2 => return Cell.mkOrdinary (c.bits.extract 0 (← next (c.bits.size + 1))) c.refs
   | 3 => return Cell.mkOrdinary c.bits c.refs.pop
   | _ => return Cell.mkOrdinary (c.bits.push true) c.refs
+
+/-- An internal message: a body of `bodies` (as it is, or changed a little) or a random one, from an address of the data or of
+`addrs`, or any. -/
+def internalCase (code : Cell) (ops : Array Nat) (datas bodies : Array Cell) (addrs : Array BitString) (nows gvs : Array Nat) :
+    Gen (Option Case) := do
+  let data ← pick datas
+  let own := addrsIn data.bits ++ addrs
+  let src ← if own.isEmpty || (← next 2) == 0 then randAddr else pick own
+  let me ← randAddr
+  let bounced := (← next 12) == 0
+  let val ← next 5000000000
+  let now ← pick nows
+  let bodyC ← if bodies.isEmpty || (← next 4) == 0 then randBody ops own else do
+    let b ← pick bodies
+    if (← next 4) == 0 then mutate b else pure b
+  let vb := (natLenBits val + 7) / 8
+  let head : BitString := #[false, true, true, bounced] ++ src ++ me ++ bitsOf vb 4 ++ bitsOf val (8 * vb) ++ #[false] ++
+    bitsOf 0 4 ++ bitsOf 0 4 ++ bitsOf 1000000 64 ++ bitsOf now 32 ++ #[false]
+  let inl := head.size + 1 + bodyC.bits.size ≤ 1023 && (← next 2) == 0
+  let msg := if inl then Cell.mkOrdinary (head ++ #[false] ++ bodyC.bits) bodyC.refs else Cell.mkOrdinary (head ++ #[true]) #[bodyC]
+  return caseOf code msg data me val (val + 1000000000) now (← pick gvs)
+
+/-- An external message with the body `bodyC`. -/
+def externalCase (code bodyC data : Cell) (now gv : Nat) : Gen (Option Case) := do
+  let me ← randAddr
+  let msg := Cell.mkOrdinary (#[true, false, false, false] ++ me ++ bitsOf 0 4 ++ #[false, true]) #[bodyC]
+  return caseOf code msg data me 0 1000000000 now gv
+
+/-- The body of an external message (`ext_in_msg_info$10`, no source, a standard destination, no
+`StateInit`). -/
+def bodyOfExternal (m : Cell) : Option Cell :=
+  let len := bitsToNat (m.bits.extract 271 275)
+  let p := 275 + 8 * len
+  if m.bits.extract 0 7 != #[true, false, false, false, true, false, false] || m.bits[p]! then none
+  else if m.bits[p + 1]! then m.refs[0]?
+  else some (Cell.mkOrdinary (m.bits.extract (p + 2) m.bits.size) m.refs)
 
 /-- What a check counts. -/
 structure Tally where
@@ -397,12 +512,14 @@ structure Tally where
   deriving Inhabited
 
 /-- A run compared with the paths `f` gives for it. -/
-def Tally.add (t : Tally) (code : Cell) (ext : Bool) (c : Case) (f : Case → List (Nat × Out)) : Tally := Id.run do
-  let (ec, st) := c.run code ext
+def Tally.add (t : Tally) (code : Cell) (c : Case) (f : Case → List (Nat × Out)) : Tally := Id.run do
+  let (ec, st) := c.run code
   let found := f c
   let mut t := { t with runs := t.runs + 1 }
   let sure := found.filterMap fun (i, o) => match o with | .final x a b => some (i, x, a, b) | .unknown => none
   let unsure := found.length - sure.length
+  -- a loop over what came out of a dictionary: its ways out are known, its rounds are not (nothing says how many)
+  let half := found.any fun (i, o) => match o with | .unknown => sure.any (·.1 == i) | .final .. => false
   if st.cstate.committed then
     t := { t with committed := t.committed + 1 }
     match sure with
@@ -410,8 +527,11 @@ def Tally.add (t : Tally) (code : Cell) (ext : Bool) (c : Case) (f : Case → Li
       if x == ec && a == st.cstate.c4 && b == st.cstate.c5 then
         let k := ((t.paths.lookup i).getD 0) + 1
         t := { t with paths := (i, k) :: t.paths.filter (·.1 != i), unknown := t.unknown + (if unsure > 0 then 1 else 0) }
+      else if half then t := { t with unknown := t.unknown + 1 }
       else t := { t with bad := s!"path {i}: another outcome (exit {x}, run {ec}; c4 {a == st.cstate.c4}, c5 {b == st.cstate.c5}) {c.note}" :: t.bad }
-    | [] => t := { t with bad := s!"a run that commits (exit {ec}) on no path{if unsure > 0 then " it can tell" else ""} {c.note}" :: t.bad }
+    -- (a path with a variable its equations do not give, as what came out of a dictionary: nothing to compare)
+    | [] => if unsure > 0 then t := { t with unknown := t.unknown + 1 } else
+        t := { t with bad := s!"a run that commits (exit {ec}) on no path {c.note}" :: t.bad }
     | l => t := { t with bad := s!"a run that commits on {l.length} paths {l.map (·.1)} {c.note}" :: t.bad }
   else if !sure.isEmpty then t := { t with loose := t.loose + 1 }
   return t
@@ -422,18 +542,36 @@ namespace TvmLean.Check.Conc
 
 open Lean Meta Elab Command Report
 
-/-- The type of the function of the paths for a message. -/
-abbrev MsgIn := Int × Int × Cell × Slice × Option Cell × Value × Nat × Unit
+/-- The input `n` of a map (`tools/contract-map`) of the environment `e`, the data `d` and the parameters `ps`. -/
+def inputOf (e d ps : Expr) (n : Name) : MetaM Expr := do
+  let info ← mkAppM ``Tx.Env.info #[e]
+  let hdr ← mkAppM ``Tx.IntMsgInfo.value #[info]
+  match n with
+  | `data => return d
+  | `params => return ps
+  | `valueHdr => mkAppM ``Tx.Currencies.grams #[hdr]
+  | `extraHdr => mkAppM ``Tx.Currencies.extra #[hdr]
+  | `canonicalHdr => mkAppM ``Tx.Currencies.gramsCanonical #[hdr]
+  | n =>
+    if (← getEnv).contains (``Tx.IntMsgInfo ++ n) && n != `value then mkAppM (``Tx.IntMsgInfo ++ n) #[info]
+    else if (← getEnv).contains (``Tx.Env ++ n) then mkAppM (``Tx.Env ++ n) #[e]
+    else throwError "contract_map_check: the input {n} of the map is not of the environment"
 
-unsafe def evalPathsUnsafe (e : Expr) : MetaM (MsgIn → List (Nat × Out)) := do
-  let ty ← mkArrow (← mkAppM ``Prod #[mkConst ``Int, ← mkAppM ``Prod #[mkConst ``Int, ← mkAppM ``Prod #[mkConst ``Cell,
-    ← mkAppM ``Prod #[mkConst ``Slice, ← mkAppM ``Prod #[← mkAppM ``Option #[mkConst ``Cell],
-      ← mkAppM ``Prod #[mkConst ``Value, ← mkAppM ``Prod #[mkConst ``Nat, mkConst ``Unit]]]]]]])
-    (← mkAppM ``List #[← mkAppM ``Prod #[mkConst ``Nat, mkConst ``Out]])
-  evalExpr (MsgIn → List (Nat × Out)) ty e (safety := .unsafe)
+/-- `pathsFun` of the environment, the data and the parameters. -/
+def envPathsFun (run : MapRun) : MetaM Expr := do
+  let f ← pathsFun run
+  withLocalDeclD `e (mkConst ``Tx.Env) fun e => do
+    withLocalDeclD `d (← mkAppM ``Option #[mkConst ``Cell]) fun d => do
+      withLocalDeclD `ps (← mkAppM ``Array #[mkConst ``Value]) fun ps => do
+        mkLambdaFVars #[e, d, ps] (mkApp f (← mkTuple (← run.params.mapM (inputOf e d ps))))
 
-/-- `pathsFun` compiled. -/
-@[implemented_by evalPathsUnsafe] opaque evalPaths (e : Expr) : MetaM (MsgIn → List (Nat × Out))
+unsafe def evalPathsUnsafe (e : Expr) : MetaM (Tx.Env → Option Cell → Array Value → List (Nat × Out)) := do
+  let out ← mkAppM ``List #[← mkAppM ``Prod #[mkConst ``Nat, mkConst ``Out]]
+  let ty ← mkArrow (mkConst ``Tx.Env) (← mkArrow (← mkAppM ``Option #[mkConst ``Cell]) (← mkArrow (← mkAppM ``Array #[mkConst ``Value]) out))
+  evalExpr (Tx.Env → Option Cell → Array Value → List (Nat × Out)) ty e (safety := .unsafe)
+
+/-- `envPathsFun` compiled. -/
+@[implemented_by evalPathsUnsafe] opaque evalPaths (e : Expr) : MetaM (Tx.Env → Option Cell → Array Value → List (Nat × Out))
 
 /-- The bytes of a hexadecimal string. -/
 def hexBytes (s : String) : ByteArray := Id.run do
@@ -449,18 +587,23 @@ def cellOfHex (s : String) : Except String Cell :=
   | .ok roots => match roots[0]? with | some c => .ok c | none => .error "an empty BOC"
   | .error _ => .error "not a BOC"
 
-/-- The opcodes the words of a map compare the body with: `x{...}` of 32 bits. -/
-def opsOf (j : Json) : Array Nat := Id.run do
-  let mut out : Array Nat := #[]
-  for p in ((j.getObjVal? "paths").toOption.bind (·.getArr?.toOption)).getD #[] do
-    for t in ((p.getObjVal? "trail").toOption.bind (·.getArr?.toOption)).getD #[] do
-      let s := ((t.getObjVal? "text").toOption.bind (·.getStr?.toOption)).getD ""
-      for q in (s.splitOn "x{").drop 1 do
-        let h := (q.splitOn "}").headD ""
-        if h.length == 8 then
-          let n := bitsToNat ((hexBytes h).toList.toArray.flatMap fun b => bitsOf b.toNat 8)
-          unless out.contains n do out := out.push n
-  return out
+/-- The opcodes the conditions of a map compare the body with: literals of 32 bits. -/
+def opsIn : (depth : Nat) → Json → Array Nat → Array Nat
+  | 0, _, out => out
+  | d + 1, .arr xs, out =>
+    match xs with
+    | #[.str "lit", .str s] =>
+      if s.length == 32 then
+        let n := s.foldl (fun a c => 2 * a + (if c == '1' then 1 else 0)) 0
+        if out.contains n then out else out.push n
+      else out
+    | #[.str "=", .arr #[.str "f", .str "body", .str "0", .str "u", _], .arr #[.str "n", n]] =>
+      match n.getNat?.toOption with
+      | some n => if out.contains n then out else out.push n
+      | none => out
+    | _ => xs.foldl (fun out x => opsIn d x out) out
+  | d + 1, .obj kvs, out => kvs.foldl (fun out k v => if k == "outcome" then out else opsIn d v out) out
+  | _, _, out => out
 
 /-- `#contract_map_check code "json"`: the maps of the module for messages against runs of `code`. The JSON: `n` cases of
 each map, `seed`, `data` (BOCs in hexadecimal: the data to run from), `messages` (external messages whose bodies are used,
@@ -474,6 +617,9 @@ elab "#contract_map_check " codeId:ident spec:str : command => liftTermElabM do
   let bodies ← (strs "messages").mapM fun s => do
     let some b := bodyOfExternal (← ofExcept (cellOfHex s)) | throwError "contract_map_check: a message it does not read"
     return b
+  let inBodies ← (strs "bodies").mapM fun s => ofExcept (cellOfHex s)
+  let addrs ← (strs "addresses").mapM fun s => do
+    return #[true, false, false] ++ bitsOf 0 8 ++ (← ofExcept (cellOfHex s)).bits.extract 0 256
   let nows := ((((j.getObjVal? "now").toOption.bind (·.getArr?.toOption)).getD #[]).filterMap (·.getNat?.toOption)).push 1700000000
   let code ← Exec.evalCell (mkConst (← resolveGlobalConstNoOverload codeId))
   for run in mapExt.getState (← getEnv) do
@@ -481,23 +627,24 @@ elab "#contract_map_check " codeId:ident spec:str : command => liftTermElabM do
     unless ["ext", "extOld", "int", "intOld"].contains kind do continue
     let ext := kind.startsWith "ext"
     let gvs := if kind.endsWith "Old" then #[0, 1, 2, 3] else #[4, 8, 9, 11, 12, 13, 14, 16]
-    let e ← instantiateMVars (← pathsFun run)
+    let e ← instantiateMVars (← envPathsFun run)
     let f ← evalPaths e
-    let ops := opsOf (← runJson run)
+    let ops := opsIn 200 (← runJson run) #[]
     let mut t : Tally := {}
     let mut s := nat "seed" 1
     for i in [0:nat "n" 100] do
-      let gen : Gen Case := do
+      let gen : Gen (Option Case) := do
         if ext then
           let b ← if bodies.isEmpty || (← next 8) == 0 then randBody ops #[] else pick bodies
           let b ← if (← next 3) == 0 then mutate b else pure b
-          externalCase b (← pick datas) (← pick nows) (← pick gvs)
-        else internalCase ops datas nows gvs
-      let (c, s') := gen.run s
+          externalCase code b (← pick datas) (← pick nows) (← pick gvs)
+        else internalCase code ops datas inBodies addrs nows gvs
+      let (c?, s') := gen.run s
       s := s'
-      t := t.add code ext { c with note := s!"(case {i})" } fun c => f (c.bal, c.val, c.msg, c.body, some c.data, c.c7, c.gv, ())
+      let some c := c? | throwError "contract_map_check: a message made here that the transaction does not read"
+      t := t.add code { c with note := s!"(case {i})" } fun c => f c.env (some c.data) c.params
     let m := m!"{kind}: {t.runs} runs, {t.committed} commit; by path: {(t.paths.toArray.qsort (·.1 < ·.1)).toList}; \
-      runs that do not commit but meet a path's conditions: {t.loose}; paths that could not tell: {t.unknown}"
+      runs that do not commit but meet a path's conditions: {t.loose}; runs whose path this check cannot decide: {t.unknown}"
     if t.bad.isEmpty then logInfo m
     else logError m!"{m}\n{t.bad.length} runs not as the map says:\n{"\n".intercalate (t.bad.take 10)}"
 
