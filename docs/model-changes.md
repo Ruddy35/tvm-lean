@@ -197,6 +197,19 @@ fuzz на нескольких версиях; новые случаи орак�
 |---|---|---|
 | `Semantics/Exec/Dict/Ext.lean` (`.mutGet … .del`) | **ошибка исходной модели:** `DICTIDELGET` и `DICTUDELGET` (без `REF`) с ключом NaN давали `range_chk`; C++ читает целый ключ `pop_int_finite` у всех четырёх форм, и NaN — `int_ov`. Ключ, не умещающийся в `n` бит, — `range_chk` из `integer_key` (`quiet` ложно), так что ветвь промаха C++ при неверном ключе не достигается (`f060320`) | `exec_dict_deleteget` (dictops.cpp:411-416), `DictionaryFixed::integer_key` (dict.h:207-208, dict.cpp:418-435) |
 
+### 1.13. Найдено чтением кода рядом с C++ (2026-12-22)
+
+Ветви, которых не было ни в одном случае оракула, fuzz и KLEE: продолжения с данными замыкания в
+`IFELSE`, сумма сообщения с лишним нулевым байтом, `c7`, изменённый контрактом. Каждое расхождение
+воспроизведено на C++ (`fift`, `libemulator.so` релиза v2026.08, `3d478cb`), исправлено и закрыто случаями.
+
+| Файл | Что изменено | Основание в C++ |
+|---|---|---|
+| `Exec/Flow/Ifelse.lean` | **ошибка исходной модели:** `IFELSE` вызывал продолжение без его данных замыкания (`VmState.callTo`): значения под `nargs` аргументами терялись, а не сохранялись в продолжении возврата; теперь `VM.call`, как у `IF`. Случаи — `Tests.Gen.Closures`: все инструкции, берущие продолжение со стека | `exec_if_else` (contops.cpp:389-400), `VmState::call` (vm.cpp:129-213) |
+| `Exec/Msg/SendMsg.lean` (`Slice.gramsAsInteger?`) | **ошибка:** сумма сообщения с нулевым старшим байтом принималась; в C++ это «invalid message» (11). Сбор пользователя, записанный так же, считается нулём (важно до версии 14, IHR — до 11). Случаи — `oracle/padded-grams/*` | `CurrencyCollection::unpack_special`, `VarUInteger::as_integer_skip` (block-parse.cpp:320-323, 635-644), `exec_send_message` (tonops.cpp:2165-2182) |
+| `Exec/Msg/SendMsg.lean` (`sendMsgStoredGramsLen`) | **ошибка:** при `BALANCE` или `INCOMINGVALUE`, которые контракт положил в `c7`: отрицательное число и NaN давали `range_chk`, а в C++ это числа, чей размер не помещается в корень (`init` и тело уходят в ссылки); пустой кортеж — `range_chk`, модель давала `type_chk`. Случаи — `oracle/c7-balance/*` | tonops.cpp:2229-2256, 2290-2293; `bit_size_any` (bigint.hpp:1758-1816) |
+| `VM/Ops/State.lean` (`VM.generateRandu256`), `Exec/Common.lean` (`VM.extractCc`) | **ошибка:** газ при его нехватке: `RAND` и `RANDU256` списывают кортеж параметров, затем `c7`; `CALLCCVARARGS` — отделённые значения, затем стек вызываемого. Каждое списание проверяется сразу. Видно в газе, который возвращает `RUNVM`. Случаи — `oracle/gas/two-charges/*`, `oracle/closures/gas/*` | tonops.cpp:564-566; `extract_cc` (vm.cpp:359) |
+
 ## 2. Тотальность (поведение не меняется)
 
 Цель — чтобы все определения модели были тотальными и вычислимыми ядром Lean, без `partial` и без
