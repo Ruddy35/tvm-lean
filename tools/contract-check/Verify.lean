@@ -15,9 +15,9 @@ in its place. For each theorem, `<params>` the number of the invariant's paramet
 * its statement is the one `contract-check` generates, whatever the names in the `Inv.lean` mean there
   (a definition or a parameter that hides one of the project's): `reachable` states what
   `Reachable.code_fixed`, `Reachable.code_self` or `ReachableWhile.good_codes` concludes, for the
-  constant `<namespace>.code` and one predicate of the data (of a contract with rules `Reachable.good_rule`, and
-  `obeys`, `obeys_tickTock` what `Reachable.emulate_obeys`, `Reachable.emulateTickTock_obeys` conclude, for one
-  rule); `runs_*` a `RunsKeep`/`RunsKeepActs` of `<namespace>.code` from the stack of its kind of transaction, or a
+  constant `<namespace>.code` and one predicate of the data (of a contract with rules `Reachable.good_rule` or
+  `ReachableWhile.good_rule`, and `obeys`, `obeys_tickTock` what the lemmas `emulate_obeys`, `emulateTickTock_obeys` of
+  the same namespace conclude, for one rule); `runs_*` a `RunsKeep`/`RunsKeepActs` of `<namespace>.code` from the stack of its kind of transaction, or a
   `RunsRule` in the environments of its kind;
 * `current_data`: the witnesses of its `∃` are printed (the values of the parameters).
 
@@ -54,7 +54,7 @@ def matchLemma (lemmaName code : Name) (ty : Expr) : MetaM (Option String) := do
         lem := b.instantiate1 (mkConst code)
       else if [`P, `K, `Spec, `R].contains n then
         lem := b.instantiate1 (← mkFreshExprMVar d)
-      else if [`hrun, `hkeep, `hset, `hself].contains n then
+      else if [`hrun, `hkeep, `hset, `hself, `hK].contains n then
         skipped := skipped.push n
         if b.hasLooseBVar 0 then return some s!"{lemmaName}: {n}"
         lem := b.lowerLooseBVars 1 1
@@ -73,16 +73,16 @@ def matchRuns (thm : String) (code : Name) (ty : Expr) : MetaM (Option String) :
     let c := concl.getAppFn.constName?.getD .anonymous
     let args := concl.getAppArgs
     -- a contract with rules: any environment of its kind of transaction, nothing else assumed
-    if c == `TvmLean.Check.RunsRule && args.size == 5 then
+    if c == `TvmLean.Check.RunsRule && args.size == 6 then
       unless args[0]! == mkConst code do return some s!"it is not about the code {code}"
       unless xs.isEmpty do return some "an extra hypothesis"
       let kind := if thm.startsWith "runs_ext" then `TvmLean.Tx.MsgKind.external else `TvmLean.Tx.MsgKind.internal
-      let ok : Bool := if thm.startsWith "runs_tt" then args[3]!.isConstOf `TvmLean.Check.TickTock else
-        match args[3]! with
+      let ok : Bool := if thm.startsWith "runs_tt" then args[4]!.isConstOf `TvmLean.Check.TickTock else
+        match args[4]! with
         | .lam _ _ b _ => b.isAppOfArity ``Eq 3 && b.getArg! 1 == .bvar 0 && (b.getArg! 2).isConstOf kind
         | _ => false
       unless ok do return some "not its kind of transaction"
-      return versions args[4]!
+      return versions args[5]!
     let some (iStack, iG) := (if c == `TvmLean.Check.RunsKeep && args.size == 4 then some (2, 3)
         else if c == `TvmLean.Check.RunsKeepActs && args.size == 5 then some (3, 4) else none)
       | return some "it does not state RunsKeep"
@@ -127,9 +127,10 @@ def checkStatement (thm : String) (ns : Name) (params : Nat) (ty : Expr) : MetaM
     unless xs.size == params do return some s!"it has {xs.size} parameters, not {params}"
     if thm.startsWith "runs_" then return ← matchRuns thm (ns ++ `code) body
     let lemmas := if thm == "reachable" then [`TvmLean.Tx.Reachable.code_fixed, `TvmLean.Tx.Reachable.code_self,
-        `TvmLean.Tx.ReachableWhile.good_codes, `TvmLean.Tx.Reachable.good_rule]
-      else if thm == "obeys" then [`TvmLean.Tx.Reachable.emulate_obeys]
-      else if thm == "obeys_tickTock" then [`TvmLean.Tx.Reachable.emulateTickTock_obeys] else []
+        `TvmLean.Tx.ReachableWhile.good_codes, `TvmLean.Tx.Reachable.good_rule, `TvmLean.Tx.ReachableWhile.good_rule]
+      else if thm == "obeys" then [`TvmLean.Tx.Reachable.emulate_obeys, `TvmLean.Tx.ReachableWhile.emulate_obeys]
+      else if thm == "obeys_tickTock" then
+        [`TvmLean.Tx.Reachable.emulateTickTock_obeys, `TvmLean.Tx.ReachableWhile.emulateTickTock_obeys] else []
     unless lemmas.isEmpty do
       let mut why := ""
       for l in lemmas do
