@@ -163,6 +163,13 @@ theorem VmState.WF.jumped {st : VmState} (h : st.WF) : (VmState.jumped st).state
   · exact ((VmState.countJump_WF st).mpr h).outOfGasHalt
   · exact (VmState.countJump_WF st).mpr h
 
+/-- `VmState.finishJump` changes the gas and the steps only. -/
+theorem VmState.WF.finishJump {st : VmState} (h : st.WF) : st.finishJump.WF := by
+  unfold VmState.finishJump
+  split
+  · exact h
+  · exact h.of_eq rfl rfl rfl rfl rfl
+
 theorem VmState.WF.withSteps {st : VmState} (h : st.WF) (n : Nat) :
     ({ st with steps := n } : VmState).WF :=
   h.of_eq rfl rfl rfl rfl rfl
@@ -395,7 +402,9 @@ theorem VmState.WF.stepOnceWith {exec : Instr → VM Unit} (hexec : ExecWF exec)
     split
     · exact h.raiseInChain _
     · split
-      · exact h'.outOfGasHalt
+      · have hj : ({ st' with cc := ext, chainJumps := st'.chainJumps + 1 } : VmState).WF :=
+          (h'.withCc he).of_eq rfl rfl rfl rfl rfl
+        exact hj.finishJump.outOfGasHalt
       · exact (h'.withCc he).jumped
   · -- ordinary
     rename_i code saved cregs cdata heq
@@ -438,7 +447,7 @@ theorem VmState.WF.stepOnceWith {exec : Instr → VM Unit} (hexec : ExecWF exec)
                 have h1 : st1.WF := VM.run_state_of_spec (VM.ret_spec _) (fun _ _ h => h) hret hm
                 split
                 · split
-                  · exact h1.outOfGasHalt
+                  · exact h1.finishJump.outOfGasHalt
                   · exact h1
                 · exact h1.raiseException _
             · -- implicit JMPREF
@@ -492,7 +501,7 @@ theorem VmState.WF.stepOnceWith {exec : Instr → VM Unit} (hexec : ExecWF exec)
                   have h1 : st1.WF := (hexec instr hi).run_state hg hm
                   split
                   · split
-                    · exact h1.outOfGasHalt
+                    · exact h1.finishJump.outOfGasHalt
                     · exact h1
                   · split
                     · exact h1.outOfGasHalt

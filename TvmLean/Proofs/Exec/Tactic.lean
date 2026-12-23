@@ -993,7 +993,7 @@ macro_rules
       VmState.enter_empty, VmState.applyCregsCdata_empty, VmState.countJump_of_lt, VmState.jumpRanOut_of_lt,
       VmState.consumeGas, GasLimits.consume, GasLimits.remaining, TvmLean.Exec.int64WrapEval, Int.reduceMod,
       instrGas, gasPerInstr, implicitRetGasPrice, implicitJmpRefGasPrice,
-      exceptionGasPrice, VmState.gasExhaustedNow, VmState.outOfGasHalt, VmState.raiseException,
+      exceptionGasPrice, VmState.gasExhaustedNow, ↓ VmState.outOfGasHalt_finishJump, VmState.outOfGasHalt, VmState.raiseException,
       VmState.raiseInChain,
       VmState.excHandlerNeedsMoreArgs, Option.isNone_none, Array.isEmpty_empty,
       Array.size_push, Array.pop_push, Array.size_pop, if_true,

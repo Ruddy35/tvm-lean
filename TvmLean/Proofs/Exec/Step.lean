@@ -35,13 +35,13 @@ def Slice.opcode24 (code : Slice) : Nat :=
 /-- How a step ends once its instruction `i` is decoded and `st` is the state with the code
 advanced and the instruction's gas charged (`VmState.stepOnceWith`): out of gas at once from version
 4 (C++ `consume_gas` in `OpcodeInstr*::dispatch`); else `exec i` runs; the `gas.check()` after it
-ends the VM out of gas, an exception is handled by `VmState.raiseException` (an out of gas raised
+ends the VM out of gas (`VmState.finishJump`: before version 4 after the jump it makes), an exception is handled by `VmState.raiseException` (an out of gas raised
 inside the instruction ends the VM). -/
 def VmState.instrStep (exec : Instr → VM Unit) (i : Instr) (st : VmState) : StepResult :=
   if st.gasExhaustedNow then st.outOfGasHalt else
   let (res, st1) := (exec i).run st
   match res with
-  | .ok _ => if decide (st1.gas.remaining < 0) then st1.outOfGasHalt else .continue st1
+  | .ok _ => if decide (st1.gas.remaining < 0) then st1.finishJump.outOfGasHalt else .continue st1
   | .error e => if e = .outOfGas then st1.outOfGasHalt else st1.raiseException e.toInt
 
 /-- The state of the step that enters an ordinary continuation with the saved registers `cregs`
@@ -63,7 +63,7 @@ def VmState.retStep (st : VmState) : StepResult :=
   if decide (st.gas.remaining < 0) then st.outOfGasHalt else
   let (res, st1) := (VM.ret).run st
   match res with
-  | .ok _ => if decide (st1.gas.remaining < 0) then st1.outOfGasHalt else .continue st1
+  | .ok _ => if decide (st1.gas.remaining < 0) then st1.finishJump.outOfGasHalt else .continue st1
   | .error e => st1.raiseException e.toInt
 
 /-- How the step of an implicit `JMPREF` to the first reference of `code` ends once its gas is
@@ -111,6 +111,15 @@ theorem VmState.ranOutEntering_self_gas (st st' : VmState) (h : st'.gas = st.gas
 
 theorem VmState.countJump_steps (st : VmState) : st.countJump.steps = st.steps := by
   simp only [VmState.countJump]; split <;> rfl
+
+/-- From version 4 the step that runs out of gas ends before its jump (`VmState.finishJump`). -/
+theorem VmState.finishJump_of_le (st : VmState) (h : 4 ≤ st.globalVersion) : st.finishJump = st := by
+  simp only [VmState.finishJump, ge_iff_le, h, if_true]
+
+/-- `VmState.finishJump` changes the gas and the steps only. -/
+theorem VmState.finishJump_eq (st : VmState) :
+    st.finishJump = { st with gas := st.finishJump.gas, steps := st.finishJump.steps } := by
+  unfold VmState.finishJump; split <;> rfl
 
 /-- The rest of a step of `VmState.stepOnceWith` once the ordinary continuation running `code` is
 entered (`st`): the implicit `RET` (no bits, no references left), the implicit `JMPREF` (no bits

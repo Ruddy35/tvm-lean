@@ -213,6 +213,13 @@ theorem outOfGasHalt_dead {st : VmState} (h : st.cstate.committed = false) :
     Dead (st.outOfGasHalt.mapState clearLibs) :=
   dead_halt (by decide) (by decide) h
 
+theorem finishJump_dead {st : VmState} (h : st.cstate.committed = false) :
+    Dead (st.finishJump.outOfGasHalt.mapState clearLibs) ∧
+      st.finishJump.outOfGasHalt.state.librariesRefused = st.librariesRefused ∧
+      st.finishJump.outOfGasHalt.state.librariesMissed = st.librariesMissed := by
+  rw [VmState.finishJump_eq]
+  exact ⟨outOfGasHalt_dead h, rfl, rfl⟩
+
 /-- What the counters after a framed instruction are: with `c = false`, those of `st`. -/
 def CountersOk (c : Bool) (st : VmState) (ec : Nat) (fg : Int) : Prop :=
   c = false → ec = st.getExtraBalanceCounter ∧ fg = st.freeGasConsumed
@@ -305,7 +312,8 @@ theorem instrEnd_good {c : Bool} {i : Instr} {Ok : Stack → Prop} {st : VmState
   | ok u =>
     simp only [VmState.instrEnd]
     split
-    · exact Or.inr ⟨outOfGasHalt_dead hcom', hR, hml⟩
+    · obtain ⟨d, h2, h3⟩ := finishJump_dead hcom'
+      exact Or.inr ⟨d, by rw [h2, hR], fun hn => by rw [h3, hml hn]⟩
     · exact Or.inl ⟨st2.stack, st2.gas, st2.loadedCells, st2.loadedLibraries, st2.getExtraBalanceCounter,
         st2.freeGasConsumed, st2.librariesMissed, hok rfl, hcnt, by rw [← e2], hml⟩
   | error e =>

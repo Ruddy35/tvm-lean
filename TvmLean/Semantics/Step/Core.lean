@@ -124,6 +124,52 @@ exception"), without `try_commit`. -/
 def VmState.raiseInChain (st : VmState) (e : Int) : StepResult :=
   if st.handlingExc then .halt (~~~ e) st else st.raiseException e
 
+/-- Before version 9: whether the chain of jumps starting at `k`, its closure data applied, raises an
+exception on the stack `s`. Only the conditions that `WhileCont` and `UntilCont` pop can (`pop_bool`:
+stk_und, type_chk, int_ov); the closure data of the continuations after the first are not applied
+(`VmState.enteredCdata`). -/
+def Continuation.chainRaises : Continuation → Stack → Bool
+  | .ordinary _ _ _ _, _ | .quit _, _ | .excQuit, _ => false
+  | .envelope ext _ _, s => ext.chainRaises s
+  | .whileCond _ body after, s =>
+      match s.back? with
+      | some (.int (.num n)) => if n ≠ 0 then body.chainRaises s.pop else after.chainRaises s.pop
+      | _ => true
+  | .whileBody cond _ _, s => cond.chainRaises s
+  | .untilBody body after, s =>
+      match s.back? with
+      | some (.int (.num n)) => if n ≠ 0 then after.chainRaises s.pop else body.chainRaises s.pop
+      | _ => true
+  | .repeatBody body after count, s => if count = 0 then after.chainRaises s else body.chainRaises s
+  | .againBody body, s => body.chainRaises s
+  | .pushInt n next, s => next.chainRaises (s.push (.int (.num n)))
+
+/-- The gas and the steps of `VmState.finishJump` before version 4: the closure data of the
+continuation jumped to is applied (`VmState.enteredCdata`; `adjust_jump_cont`, its stack gas charged);
+an exception raised there or in the chain of jumps is counted as a step and finds no gas for its price
+(`run_inner`, vm.cpp:495-498, `throw_exception`). -/
+def VmState.finishJumpGas (st : VmState) : GasLimits × Nat :=
+  let raised (g : GasLimits) : GasLimits × Nat := (g.consume exceptionGasPrice, st.steps + 1)
+  let enter (cdata : OrdCdata) (raises : Stack → Bool) : GasLimits × Nat :=
+    let cdata := st.enteredCdata cdata
+    if cdata.needsMoreArgs st.stack.size then raised st.gas else
+      let st1 := st.applyCregsCdata OrdCregs.empty cdata
+      if raises st1.stack then raised st1.gas else (st1.gas, st.steps)
+  match st.cc with
+  | .ordinary _ _ _ cdata => enter cdata fun _ => false
+  | .envelope ext _ cdata => enter cdata ext.chainRaises
+  | k => enter OrdCdata.empty k.chainRaises
+
+/-- The state in which the `gas.check()` ending a step of C++ (`run_inner`, vm.cpp:485) finds out of
+gas a step that `st` ends out of gas in the model: the instruction (or the implicit `RET`) done, the
+jump it makes to `st.cc` not made yet. From version 4 every charge checks the gas, so the step ends
+where the gas ran out, before the jump: `st`. Before version 4 a charge only subtracts (vm.h:203-209)
+and C++ makes the jump first, which may charge more gas or raise an exception
+(`VmState.finishJumpGas`). -/
+def VmState.finishJump (st : VmState) : VmState :=
+  if st.globalVersion ≥ 4 then st
+  else { st with gas := st.finishJumpGas.1, steps := st.finishJumpGas.2 }
+
 def cp0InvOpcodeGasBits (code : Slice) : Nat :=
   -- Approximate C++ opcode-table charging for invalid/too-short opcodes:
   -- decode the same prefix after zero-padding bits so short fixed/ext opcodes
@@ -234,7 +280,7 @@ def VmState.stepOnceWith (exec : Instr → VM Unit) (st : VmState) : StepResult 
       let st' := st.applyCregsCdata cregs cdata
       -- the stack gas of that jump is `consume_stack_gas` (adjust_jump_cont)
       if VmState.ranOutEntering st st' then
-        st'.outOfGasHalt
+        (VmState.finishJump { st' with cc := ext, chainJumps := st'.chainJumps + 1 }).outOfGasHalt
       else
         VmState.jumped { st' with cc := ext }
   | .ordinary code saved cregs cdata =>
@@ -266,7 +312,7 @@ def VmState.stepOnceWith (exec : Instr → VM Unit) (st : VmState) : StepResult 
               match res with
               | .ok _ =>
                   -- `gas.check()` ends the step (the stack gas of the jump to `c0`)
-                  if decide (st1.gas.remaining < 0) then st1.outOfGasHalt else .continue st1
+                  if decide (st1.gas.remaining < 0) then st1.finishJump.outOfGasHalt else .continue st1
               | .error e =>
                   st1.raiseException e.toInt
           else
@@ -335,7 +381,7 @@ def VmState.stepOnceWith (exec : Instr → VM Unit) (st : VmState) : StepResult 
                     if decide (st1.gas.remaining < 0) then
                       -- C++ gas.check() after step → VmNoGas → propagates to run(),
                       -- bypassing throw_exception.  No exception_gas charged.
-                      st1.outOfGasHalt
+                      st1.finishJump.outOfGasHalt
                     else
                       .continue st1
                 | .error e =>

@@ -11,6 +11,10 @@ Oracle cases for the differences found by reading the model next to C++ (`docs/a
   after its first continuation, and the VM ends with stk_und ("exception while handling exception",
   vm.cpp:495-501; from version 9 `jump_to` checks every continuation, vm.h:394-399). In every version:
   a chain of loops that pops more conditions than the exception leaves (`nestedConditions`).
+* `gas-before-v4`: before version 4 `consume_gas` only subtracts, and the `gas.check()` that ends the step
+  finds a negative gas after the jump of the instruction was made (vm.cpp:483-485): the stack gas of a
+  closure, or an exception the jump raises, is charged first. The limits sweep over the point where the
+  instruction itself runs out.
 -/
 
 namespace Tests.Gen.Reading
@@ -57,16 +61,32 @@ private def nestedConditions (suite : String) : Array OracleCase :=
 
 private def closure (body : Instr) (n : Int) : Array Instr := #[body, .setContArgs 0 n]
 
+/-- Before version 4 the gas is found negative only after the jump: the limits `lo ..< lo + cnt`. -/
+private def sweep (suite name : String) (prog : Array Instr) (lo cnt : Nat) : Array OracleCase :=
+  (Array.range cnt).map fun j => mk suite s!"gas-before-v4/{name}/limit{lo + j}" prog (Int.ofNat (lo + j))
+
+private def deep (n : Nat) : Array Instr := Array.replicate n (pi 7)
+
 /-- The cases of the suite named `suite`. -/
 def casesFor (suite : String) : Array OracleCase :=
   match suite with
   | "REPEAT" => excChain suite fun f n => closure (selfHandler f) n ++ #[.contExt (.repeat false)]
   | "AGAIN" => excChain suite fun f n => closure (selfHandler f) n ++ #[.contExt (.again false)]
-  | "UNTIL" => excChain suite (fun f n => closure (selfHandler f) n ++ #[.until]) ++ nestedConditions suite
+  | "UNTIL" => excChain suite (fun f n => closure (selfHandler f) n ++ #[.until]) ++ nestedConditions suite ++
+      sweep suite "nargs" (#[pi 1] ++ closure (k #[pi 0]) 3 ++ #[.until]) 60 60 ++
+      sweep suite "deep" (deep 40 ++ #[k #[pi 0], .setContArgs 15 (-1), .until]) 760 70 ++
+      -- the implicit `RET` of the body to the loop, with no condition or a wrong one
+      sweep suite "ret-no-condition" #[k #[], .until] 30 60 ++
+      sweep suite "ret-null-condition" #[k #[.pushNull], .until] 40 70
   | "WHILE" =>
       excChain suite (fun f n => closure (selfHandler f) n ++ #[k #[pi (-1)], .while_]) ++
       (excChain suite fun f n => #[k #[pi (-1)]] ++ closure (selfHandler f) n ++ #[.while_]).map
-        (fun c => { c with name := c.name ++ "/body" })
+        (fun c => { c with name := c.name ++ "/body" }) ++
+      sweep suite "nargs" (#[pi 1] ++ closure (k #[pi 0]) 3 ++ #[k #[], .while_]) 70 60 ++
+      sweep suite "ret-no-condition" #[k #[], k #[], .while_] 40 70
+  | "TRY" => sweep suite "nargs" (#[pi 1] ++ closure (k #[pi 0]) 3 ++ #[k #[], .try_]) 70 60
+  | "IFNOTJMP" => sweep suite "nargs" (#[pi 0] ++ closure (k #[pi 0]) 3 ++ #[.ifnotjmp]) 60 60
+  | "JMPX" => sweep suite "nargs" (closure (k #[pi 0]) 3 ++ #[.jmpx]) 40 70
   | _ => #[]
 
 end Tests.Gen.Reading
