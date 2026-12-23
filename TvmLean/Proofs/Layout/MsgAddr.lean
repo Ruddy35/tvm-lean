@@ -246,6 +246,23 @@ theorem MsgAddrOk.of_valid {a : BitString} (ha : MsgAddr.Valid a) (gv : Nat) : M
   intro c p r h hn
   exact skipMessageAddr_of_valid (s := ⟨c, p, r⟩) gv ha h hn
 
+/-- `LDMSGADDR` of a slice whose position is past the end of its cell fails. -/
+theorem skipMsg_le (c : Cell) (p r gv : Nat) :
+    p ≤ c.bits.size ∨ ∃ e, Slice.skipMessageAddr ⟨c, p, r⟩ gv = .error e := by
+  by_cases h : p + 2 ≤ c.bits.size
+  · exact Or.inl (by omega)
+  · refine Or.inr ⟨.cellUnd, ?_⟩
+    rw [skipMessageAddr_eq]
+    simp only [Slice.takeBitsAsNatCellUnd, Slice.haveBits, h, decide_false, Bool.false_eq_true, if_false]
+    rfl
+
+/-- The bits of a cell cut at a position inside it (the slice of a message at its first read). -/
+theorem view_at {b : BitString} {p : Nat} (h : p ≤ b.size) : ∃ A b' : BitString, b = A ++ b' ∧ A.size = p :=
+  split_raw b p h
+
+/-- `addr_none$00` is read at each. -/
+theorem MsgAddrOk.none (gv : Nat) : MsgAddrOk gv #[false, false] := .of_valid (by decide) gv
+
 /-- A standard address is valid at every version. -/
 theorem Addr.valid (a : Addr) : MsgAddr.Valid a.bits := by
   unfold MsgAddr.Valid

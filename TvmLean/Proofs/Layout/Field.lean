@@ -179,6 +179,16 @@ theorem size_append_eq {α : Type} {A B : Array α} {a b : Nat} (ha : A.size = a
     (A ++ B).size = a + b := by
   rw [Array.size_append, ha, hb]
 
+/-- The length of a cut inside the bits. -/
+theorem size_extract_eq {α : Type} {b : Array α} {i j n m : Nat} (hb : b.size = n) (hj : j ≤ n) (hm : m + i = j) :
+    (b.extract i j).size = m := by
+  rw [Array.size_extract, hb]; omega
+
+/-- The length of any cut. -/
+theorem size_extract_min {α : Type} {b : Array α} {i j n : Nat} (hb : b.size = n) :
+    (b.extract i j).size = min j n - i := by
+  rw [Array.size_extract, hb]
+
 /-! ## Bits cut out of a concatenation -/
 
 /-- The cut starts after the first part. -/
