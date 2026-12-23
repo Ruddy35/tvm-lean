@@ -177,6 +177,44 @@ else a closer may not match the goal with the hypothesis). Its two runs of inter
 messages take nearly all the time; `--split` checks the six runs at once, in processes of their own
 (in one module Lean checks them one after another).
 
+## The behaviour map of a contract from its bytecode
+
+```sh
+tools/contract-map/contract-map code.boc --name MyContract --out map/
+tools/contract-map/contract-map list:tools/txoracle/contracts.txt#wallet3.code --name Wallet3 \
+  --check 200 --state list:tools/txoracle/contracts.txt#wallet3.data \
+  --message list:tools/txoracle/contracts.txt#wallet3.msg.ok
+```
+
+Every path of a run of the code, for each kind of transaction, with no invariant: the conditions of the
+path, the exit code, the new data and the output actions as terms of the old data and the message. Writes
+`<name>.md` (a table per kind, a row per path, and flags), `<name>.json` (the same for tools, each part in words
+and as its Lean term) and `<name>.lean`, the module it checks: the command `contract_map`
+(TvmLean/Proofs/Check/Map.lean) runs the code symbolically as contract-check does and collects the ends of
+the paths into an inductive predicate `<kind>.Path`, a constructor per path, with the theorem
+`<kind>.complete`: whatever a run commits, from any message, `c7`, gas and libraries, is an instance of a
+constructor. `complete` says it of every committed run of the compute phase of a transaction (`Tx.Ran`,
+TvmLean/Proofs/Check/MapTx.lean). So a path cannot be missing: a path the exploration loses is a
+hole in the proof. In detail:
+
+* the data is any ordinary cell unless `--data` gives what is known of it (a file as contract-check's
+  `Inv.lean`; an account without data runs as one with the empty cell); its fields are named by the bits the code reads (`data.field0`, ...), or by a Tolk ABI (`--abi`,
+  for the words only);
+* a loop is a predicate of its own that refers to itself: one case per way around it ("again, from this
+  state") and per way out, whatever the number of rounds; no loop invariant is needed. The theorem holds
+  by induction on the steps left;
+* a place the exploration does not go on from (an instruction without a specification, a loop inside a
+  loop, a step over `--step-heartbeats`, the steps of `--max-steps` used up) is a path too, `unmapped`: "the
+  run commits what it commits from this state". The page and the last lines of the output say where;
+* conditions on the gas and on the limit of library loads are not kept (a run that commits had enough of it; a
+  run that reads its gas says `GASCONSUMED`), nor facts true of every value;
+* the runs that commit nothing are listed, but the theorem is not about them;
+* the flags are heuristics on the words of the map, not proofs: data changed or actions sent on a path
+  with no condition on the sender or a signature, `ACCEPT` before any such condition, send modes with 128 or 32
+  or chosen by the message, `SETCODE` and library changes, failures after `ACCEPT`;
+* `--check N`: N concrete runs of the model per kind of message against the map: each run that commits must
+  be on exactly one path, with its exit code, data and actions.
+
 ## What symbolic execution covers: instructions, patterns, a contract's code
 
 ```sh
