@@ -90,7 +90,8 @@ def main():
                     else:
                         what = "%s %s / C++ %s" % (m["model"], m.get("why", ""), c.get("cpp_error", c["cpp"]))
                     classes["the model and C++", era, what].append(c)
-        rows.append((era, n, t0, t1))
+        if n["cases"]:
+            rows.append((era, n, t0, t1))
     import datetime
 
     def day(t):
