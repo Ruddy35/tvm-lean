@@ -321,15 +321,18 @@ def Tx.creditPhaseRun (t : Tx) : Except String (Option Tx) :=
 
 /-! ## The inbound message (`Transaction::unpack_input_msg`) -/
 
-/-- `StateInitWithLibs` validated: a `StateInit` whose library is a dictionary of
-`simple_lib$_ public:Bool root:^Cell`. -/
+/-- `block::gen::t_StateInitWithLibs.validate_skip(ops, cs)` to the end of `c` (block.tlb:149-153): a
+`StateInit` whose library is a dictionary of `simple_lib$_ public:Bool root:^Cell`. Only the nodes of the
+dictionary are paid for: the code, the data and the root of a library are skipped (`^Cell`;
+`SimpleLib::validate_skip` is `advance_ext(0x10001)`). -/
+def validateStateInitWithLibs (c : Cell) (ops : Nat) : Option Nat := do
+  let si ← Reader.runExact Account.Reader.stateInit c
+  validateDictE (fun v ops => if v.bitsRemaining == 1 && v.refsRemaining == 1 then some ops else none) 256 si.library ops
+
+/-- `block::gen::t_StateInitWithLibs.validate_ref(c)` with the default budget of 1024 cells
+(tlblib.hpp:35, 184-186), the cell `c` one of them: at most 512 libraries. -/
 def validStateInitWithLibs (c : Cell) : Bool :=
-  match Reader.runExact Account.Reader.stateInit c with
-  | none => false
-  | some si =>
-      match dictEntries si.library 256 with
-      | none => false
-      | some es => es.all fun (_, v) => v.bitsRemaining == 1 && v.refsRemaining == 1
+  ((validateCell c validateMaxCells).bind (validateStateInitWithLibs c)).isSome
 
 /-- The extent of a `StateInit` stored inline (`t_StateInit.fetch_to`), as a cell. -/
 def Reader.stateInitCell : Reader Cell := do
@@ -380,7 +383,8 @@ def Tx.unpackInputMsg (t : Tx) (sl : SizeLimits) (fwdPrices : MsgPrices) : Optio
   match t with
   | .error e => return .error e
   | .ok t =>
-  -- init:(Maybe (Either StateInit ^StateInit))
+  -- init:(Maybe (Either StateInit ^StateInit)); `t_StateInitWithLibs.validate_ref(in_msg_state)` of the
+  -- cell made of an inline one (transaction.cpp:1001) and of the one referenced (1009)
   let (state, s) ←
     if s.haveBits 2 && bitsToNat (s.readBits 2) == 2 then do
       let (c, s) ← Reader.stateInitCell (s.advanceBits 2)
@@ -757,7 +761,7 @@ the storage statistics `VarUInteger 7` (below 2^48). The other stores cannot fai
 keeps the low bits of a value (the logical time, the fixed prefix length, the last paid time), and the
 account has at most 1023 bits (an `addr_std` address with an anycast prefix of 30 bits and every other
 field at its largest; an anycast account in workchain 127 has a longer `addr_var` address, which fails
-`accountAddrValid`) and 4 references; the balance of an account written as `account_none` is zero. -/
+`accountValid`) and 4 references; the balance of an account written as `account_none` is zero. -/
 def Tx.computeState (t : Tx) (sl : SizeLimits) : Option (Tx × Cell) := do
   let zero := t.balance = 0 && t.balanceExtra.isNone
   let t := if t.accStatus == .uninit && !t.wasActivated && zero then { t with accStatus := .nonexist, wasCreated := false } else t

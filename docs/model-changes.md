@@ -131,7 +131,7 @@ fuzz на нескольких версиях; новые случаи орак�
 | `Transaction/Action.lean` (`actionSendMsg`) | `fwd_fee` и `extra_flags` исходящего сообщения с ведущим нулевым байтом (`block::tlb::t_Grams`): до версии 8 действие неверно, с версии 12 — код 45 | transaction.cpp:2766-2783 |
 | `Transaction/Action.lean` (`actionSendMsg`) | заголовок исходящего сообщения больше 1023 бит (после переписывания сумм и адресов) — фаза действий не удаётся, эмулятор отказывает (раньше модель давала 39) | `csr_pack` под `ERRCODE_FAIL_ACTION_PHASE` (3026), 2229-2230 |
 | `Transaction/Run.lean` (`Tx.msgBalanceValid`), `Action.lean`, `Emulate.lean` | у tick-tock `msg_balance_remaining` не задан: режим 64 до версии 10 — 37 со штрафом; с версии 10 и с режимом 65 C++ разыменовывает пустое число (модель: «не поддержано»); режимы 128 и 64 его обнуляют, с версии 14 он восстанавливается при неудаче фазы | transaction.h:388; transaction.cpp:2839-2841, 2948-2974, 3049-3055, 2247, 2276 |
-| `Transaction/Account.lean` (`mkAddr`, `withMyAddr`, `unpackAddress`), `Emulate.lean` (`accountAddrValid`) | `compute_my_addr` строит `addr_std` только для воркчейнов -128..126: anycast-счёт воркчейна 127 получает `addr_var`, и новый счёт не проходит `block::tlb::t_Account` — эмулятор отказывает; счёт без anycast сохраняет свой адрес | transaction.cpp:341-372, 3713, 3733; block-parse.cpp:83-99 |
+| `Transaction/Account.lean` (`mkAddr`, `withMyAddr`, `unpackAddress`), `Emulate.lean` (`accountValid`) | `compute_my_addr` строит `addr_std` только для воркчейнов -128..126: anycast-счёт воркчейна 127 получает `addr_var`, и новый счёт не проходит `block::tlb::t_Account` — эмулятор отказывает; счёт без anycast сохраняет свой адрес | transaction.cpp:341-372, 3713, 3733; block-parse.cpp:83-99 |
 | `Transaction/Config.lean` (`mcGasPricesValid`, `createFeesValid`), `Emulate.lean` | параметр 20 нужен счёту любого воркчейна (`get_gas_limits_prices(true)`: не до конца ячейки, `gas_prices#dd` после `gas_flat_pfx` не принимается); параметр 14, если есть, читается точно с суммами `block::tlb` | transaction.cpp:4297-4299, 4358-4368; mc-config.cpp:776-807 |
 | `Transaction/Run.lean` (`computePhaseRun`, `payGas`) | счёт без кода (активный или `StateInit` без кода): VM не исполняется, код выхода -13 (`~fatal`), ни шагов, ни газа, `exit_arg` — верх начального стека; принятое сообщение активирует счёт и платит за газ (раньше — «не поддержано») | transaction.cpp:1934, 1995-2072; vm.cpp:84-88, 513-516 |
 | `Transaction/Action.lean` (`parseRelaxedMsg`) | тело-ссылка и `^StateInit` предложенного сообщения — экзотические ячейки: проверка списка действий их не принимает (34, с версии 8 режим 2 пропускает), раньше модель отправляла сообщение | `TLB::validate_ref_internal` (tlblib.cpp:128-148), `RefT` (tlblib.hpp:1071-1083), block-auto.cpp:4490-4494 |
@@ -209,6 +209,23 @@ fuzz на нескольких версиях; новые случаи орак�
 | `Exec/Msg/SendMsg.lean` (`Slice.gramsAsInteger?`) | **ошибка:** сумма сообщения с нулевым старшим байтом принималась; в C++ это «invalid message» (11). Сбор пользователя, записанный так же, считается нулём (важно до версии 14, IHR — до 11). Случаи — `oracle/padded-grams/*` | `CurrencyCollection::unpack_special`, `VarUInteger::as_integer_skip` (block-parse.cpp:320-323, 635-644), `exec_send_message` (tonops.cpp:2165-2182) |
 | `Exec/Msg/SendMsg.lean` (`sendMsgStoredGramsLen`) | **ошибка:** при `BALANCE` или `INCOMINGVALUE`, которые контракт положил в `c7`: отрицательное число и NaN давали `range_chk`, а в C++ это числа, чей размер не помещается в корень (`init` и тело уходят в ссылки); пустой кортеж — `range_chk`, модель давала `type_chk`. Случаи — `oracle/c7-balance/*` | tonops.cpp:2229-2256, 2290-2293; `bit_size_any` (bigint.hpp:1758-1816) |
 | `VM/Ops/State.lean` (`VM.generateRandu256`), `Exec/Common.lean` (`VM.extractCc`) | **ошибка:** газ при его нехватке: `RAND` и `RANDU256` списывают кортеж параметров, затем `c7`; `CALLCCVARARGS` — отделённые значения, затем стек вызываемого. Каждое списание проверяется сразу. Видно в газе, который возвращает `RUNVM`. Случаи — `oracle/gas/two-charges/*`, `oracle/closures/gas/*` | tonops.cpp:564-566; `extract_cc` (vm.cpp:359) |
+
+### 1.14. Бюджет проверок TL-B (2026-12-23)
+
+`TLB::validate_ref` и `validate_csr` без явного бюджета обходят не больше 1024 ячеек
+(`default_validate_max_cells`), проверки транзакции — 4096: каждая ссылка, в которую проверка входит,
+стоит единицу (общее поддерево — каждый раз; `^Cell` пропускается даром), и без остатка проверка не
+проходит. Модель проверяла без бюджета. Правила и места — в `Transaction/Extra.lean` («TL-B validation
+and its budget»); случаи на обеих сторонах каждой границы — `budgetCases` в `Tests/Tx/Coverage.lean`.
+
+| Файл | Что изменено | Основание в C++ |
+|---|---|---|
+| `Transaction/Extra.lean` (`validateCell`, `validateDict`, `validateExtra`, `validateExtraGen`, `Currencies.validate`) | проверка берёт бюджет и возвращает остаток; словарь из `n` записей — `2n − 1` узлов. Развилка с битами или ссылками после двух ветвей — не `Hashmap` и для сгенерированного кода (раньше значение сообщения, резерв и библиотеки `StateInit` модель читала по записям и такую развилку принимала) | tlblib.hpp:35, 61-66, 184-186; tlblib.cpp:128-148; block-parse.cpp:495-528 |
+| `Transaction/Account.lean` (`unpack`), `Emulate.lean` (`accountValid`) | счёт — ячейка счёта и его валюты: больше 512 валют — «не удалось разобрать счёт»; новый счёт (валюты счёта и сообщения вместе) — отказ `compute_state` | transaction.cpp:474, 3733 |
+| `Transaction/Run.lean` (`validStateInitWithLibs`) | `StateInit` входящего сообщения — его ячейка и узлы словаря библиотек: больше 512 — сообщение не разбирается | transaction.cpp:1001, 1009 |
+| `Transaction/Action.lean` (`parseRelaxedMsg`, `parseOutAction`) | действие — узел списка, ячейка сообщения, его валюты, `^StateInit` и тело-ссылка (или валюты резерва): 34 (с версии 8 режим 2 пропускает); раньше с версии 10 — 44 или отправка. Библиотеки `StateInit` исходящего сообщения — со своим бюджетом (2704) | transaction.cpp:2169, 2704, 2763, 3178 |
+| `Transaction/Action.lean` (`actionSendMsg`) | построенное сообщение проверяется дважды (`block::tlb` и сгенерированный код; второй платит и за тело-ссылку): до версии 10 режимы 64 и 128 берут в него валюты входящего сообщения и баланса — -1 (34) в любом режиме, граммы и остаток входящего сообщения уже списаны | transaction.cpp:3107-3120 |
+| `Transaction/Message.lean` (`validateMessage`), `Emulate.lean` (`validateTransaction`, `transactionValid`) | транзакция проверяется целиком, дважды, с бюджетом 4096: возврат сообщения больше чем с 682 валютами (он несёт их трижды) или несколько сообщений с сотнями валют — отказ `serialize` | transaction.cpp:3834, 3843 |
 
 ## 2. Тотальность (поведение не меняется)
 
@@ -294,7 +311,7 @@ VM фазы исполнения строится функциями `computePha
 хранения и долге, валюты баланса больше нуля; входящее сообщение — граммы значения
 (`msg_balance_remaining.unpack`) и `extra_flags` (`t_Grams.as_integer`) так же; новая транзакция
 проходит `block::tlb::t_Transaction.validate_ref`, и входящее сообщение в ней — единственная часть,
-которую строит не транзакция (`messageValid`: `fwd_fee`, `import_fee`, валюты значения, адреса
+которую строит не транзакция (`validateMessage`, `validateTransaction`: `fwd_fee`, `import_fee`, валюты значения, адреса
 `addr_var`). Сгенерированный код TL-B (`block-auto.cpp`) ведущий нулевой байт принимает: такие входы
 модель раньше принимала, C++ — нет. Пути по версиям: до 10 валюты идут вместе с граммами (режим 128 — все валюты баланса, режим 64 —
 валюты входящего сообщения, резерв их берёт, `original_balance` с валютами, удаление счёта — только без

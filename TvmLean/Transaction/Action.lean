@@ -22,21 +22,13 @@ def liftDict (x : DictM α) : Except String α :=
   | .error _ => .error "malformed extra currencies"
 
 
-/-- `HashmapE 32 (VarUInteger 32)` (`ExtraCurrencyCollection`). -/
-def validExtraCurrencies (root : Option Cell) : Bool :=
-  match dictEntries root 32 with
-  | none => false
-  | some es => es.all fun (_, v) =>
-      match (Reader.varUInt 32) v with
-      | some (_, r) => r.bitsRemaining == 0 && r.refsRemaining == 0
-      | none => false
-
 /-- `MsgAddress`: `MsgAddressExt` or `MsgAddressInt`. -/
 def Reader.msgAddress : Reader BitString := do
   let s ← Reader.peek
   if s.haveBits 1 && (s.readBits 1)[0]! then Reader.msgAddressInt else Reader.msgAddressExt
 
-/-- `CommonMsgInfoRelaxed` of an outbound message, validated. -/
+/-- `CommonMsgInfoRelaxed` of an outbound message, validated but for its extra currencies
+(`parseRelaxedMsg`). -/
 inductive RelaxedInfo where
   | int (ihrDisabled bounce bounced : Bool) (src dest : BitString) (value : Currencies) (extraFlags fwdFee : Nat)
       (extraFlagsCanonical fwdFeeCanonical : Bool)
@@ -50,7 +42,6 @@ def Reader.relaxedInfo : Reader RelaxedInfo := do
     let src ← Reader.msgAddress
     let dest ← Reader.msgAddressInt
     let value ← Reader.currencies
-    if !validExtraCurrencies value.extra then Reader.fail
     let (extraFlags, extraFlagsCanonical) ← Reader.gramsC
     let (fwdFee, fwdFeeCanonical) ← Reader.gramsC
     let _ ← Reader.uint 64
@@ -80,36 +71,47 @@ structure RelaxedMsg where
 def _root_.TvmLean.Slice.upTo (s t : Slice) : Slice :=
   Slice.ofCell (Cell.mkOrdinary (s.cell.bits.extract s.bitPos t.bitPos) (s.cell.refs.extract s.refPos t.refPos))
 
-/-- `MessageRelaxed Any`, validated as the generated TL-B code does (`StateInit` with
-`library:(Maybe ^Cell)`); whether the library is a valid dictionary is recorded, not required. The
-`^StateInit` and the body's `^X` are read by `validate_ref`, which refuses an exotic cell
-(`TLB::validate_ref_internal`, tlblib.cpp:139-147; a `^Cell` field of the `StateInit` takes any). -/
-def parseRelaxedMsg (c : Cell) : Option RelaxedMsg := do
-  if c.special then none
+/-- `MessageRelaxed Any`, validated as the generated TL-B code does (`t_MessageRelaxed_Any.validate_ref(ops,
+c)`, `StateInit` with `library:(Maybe ^Cell)`); whether the library is a valid dictionary is recorded, not
+required. The budget `ops` pays for the message's cell, the nodes of its extra currencies, the
+`^StateInit` and the body's `^X`; these two are read by `validate_ref`, which refuses an exotic cell
+(`TLB::validate_ref_internal`, tlblib.cpp:128-148; a `^Cell` field of the `StateInit` takes any and costs
+nothing). `validate_message_relaxed_libs` (block-parse.cpp:2476-2490) has its own budgets, the default
+ones: of the `^StateInit` with its cell (`validate_ref`, 2486), of an inline one without
+(`validate_csr`, 2488). -/
+def parseRelaxedMsg (c : Cell) (ops : Nat) : Option RelaxedMsg := do
+  let ops ← validateCell c ops
   let s := Slice.ofCell c
   let (info, s1) ← Reader.relaxedInfo s
+  -- value:CurrencyCollection
+  let ops ← match info with
+    | .int _ _ _ _ _ value _ _ _ _ => validateExtraGen value.extra ops
+    | .ext _ _ => some ops
   -- init
-  let (s2, initLibsValid) ←
+  let (s2, initLibsValid, ops) ←
     if !s1.haveBits 1 then none
-    else if !(s1.readBits 1)[0]! then some (s1.advanceBits 1, true)
+    else if !(s1.readBits 1)[0]! then some (s1.advanceBits 1, true, ops)
     else if !s1.haveBits 2 then none
     else if !(s1.readBits 2)[1]! then
       let (si, r) ← Reader.stateInitCell (s1.advanceBits 2)
-      some (r, validStateInitWithLibs si)
+      some (r, (validateStateInitWithLibs si validateMaxCells).isSome, ops)
     else
       let r := s1.advanceBits 2
       if !r.haveRefs 1 then none
       let si := r.cell.refs[r.refPos]!
-      if si.special || (Reader.runExact Account.Reader.stateInit si).isNone then none
-      some ({ r with refPos := r.refPos + 1 }, validStateInitWithLibs si)
+      let ops ← validateCell si ops
+      if (Reader.runExact Account.Reader.stateInit si).isNone then none
+      some ({ r with refPos := r.refPos + 1 }, validStateInitWithLibs si, ops)
   -- body: left (the rest) or right (one reference, nothing else)
   if !s2.haveBits 1 then none
   if (s2.readBits 1)[0]! then
-    if s2.bitsRemaining != 1 || s2.refsRemaining != 1 || s2.cell.refs[s2.refPos]!.special then none
+    if s2.bitsRemaining != 1 || s2.refsRemaining != 1 || (validateCell s2.cell.refs[s2.refPos]! ops).isNone then none
   return { info, init := s1.upTo s2, body := s2, initLibsValid }
 
 /-- `OutAction` of an `OutListNode` (`prev:^Cell action:OutAction`), validated as
-`t_OutListNode.validate_ref`. -/
+`t_OutListNode.validate_ref` (transaction.cpp:2169). Its budget of 1024 cells (tlblib.hpp:35) pays for the
+node, then for the message sent (`parseRelaxedMsg`) or the extra currencies reserved; the list before, a
+code and a library are skipped (`advance_refs`). -/
 inductive OutAction where
   | sendMsg (mode : Nat) (msg : Cell)
   | setCode (code : Cell)
@@ -126,7 +128,7 @@ def parseOutAction (node : Cell) : Option OutAction := do
   if tag == 0x0ec3c86d then
     let ((mode, msg), r) ← (do return (← Reader.uint 8, ← Reader.ref)) s
     if !end? r then none
-    let _ ← parseRelaxedMsg msg
+    let _ ← parseRelaxedMsg msg (validateMaxCells - 1)
     return .sendMsg mode msg
   else if tag == 0xad4de08e then
     let (code, r) ← Reader.ref s
@@ -134,7 +136,7 @@ def parseOutAction (node : Cell) : Option OutAction := do
     return .setCode code
   else if tag == 0x36e6b809 then
     let ((mode, value), r) ← (do return (← Reader.uint 8, ← Reader.currencies)) s
-    if !end? r || !validExtraCurrencies value.extra then none
+    if !end? r || (validateExtraGen value.extra (validateMaxCells - 1)).isNone then none
     return .reserve mode value
   else if tag == 0x26fa1dd4 then
     let ((mode, lib), r) ← (do
@@ -287,7 +289,8 @@ def Tx.actionReserve (t : Tx) (ap : ActionPhase) (mode0 : Nat) (value : Currenci
     mode := mode - (mode &&& 16)
     ap := { ap with needBounceOnFail := true }
   if mode >>> 4 != 0 then return (-1, ap)
-  -- `reserve.validate_unpack`: `block::tlb` amounts (the generated code of the action list is laxer)
+  -- `reserve.validate_unpack` (transaction.cpp:3178; block.cpp:1446-1450, `max_cells` 1024, block.h:412):
+  -- `block::tlb` amounts (the generated code of the action list is laxer; its budget was smaller)
   if !value.valid then return (-1, ap)
   if t.gv ≥ 10 && value.extra.isSome then return (-1, ap)
   let mut reserve : Int := value.grams
@@ -358,7 +361,10 @@ def Tx.actionSendMsg (t : Tx) (ap : ActionPhase) (sl : SizeLimits) (mode0 : Nat)
     else (code, t, ap)
   if mode &&& 0x1c != 0 || mode &&& 0xc0 == 0xc0 then
     return if t.gv ≥ 13 then skip ap (-1) else (-1, t, ap)
-  let some msg := parseRelaxedMsg msgCell | return (-1, t, ap)
+  -- `type_unpack_cell(act_rec.out_msg, t_MessageRelaxed_Any)` (transaction.cpp:2701-2703) reads the
+  -- message without a budget; the action list passed `t_OutListNode.validate_ref` with less than the
+  -- default one left for the message (`parseOutAction`), so this cannot fail for want of it
+  let some msg := parseRelaxedMsg msgCell validateMaxCells | return (-1, t, ap)
   -- `validate_message_relaxed_libs` (transaction.cpp:2704-2707): the action list passed validation
   -- with any library cell in the `StateInit`; here it must be a dictionary of `SimpleLib`
   if !msg.initLibsValid then return if t.gv ≥ 13 then skip ap (-1) else (-1, t, ap)
@@ -377,7 +383,11 @@ def Tx.actionSendMsg (t : Tx) (ap : ActionPhase) (sl : SizeLimits) (mode0 : Nat)
     | .int ihr b _ src dest v ef ff efOk ffOk => (false, ihr, b, src, dest, v, ef, ff, efOk, ffOk)
     | .ext src dest => (true, true, false, src, dest, ({ grams := 0 } : Currencies), 0, 0, true, true)
   if ext && mode >>> 2 != 0 then return (-1, t, ap)
-  -- `t_CurrencyCollection.validate_csr(info.value)`: `block::tlb` amounts, positive extra currencies
+  -- `t_CurrencyCollection.validate_csr(info.value)` (transaction.cpp:2763): `block::tlb` amounts, positive
+  -- extra currencies. Its budget, 1024 nodes of their dictionary, is more than the action list's
+  -- validation left for them; the same validation again before the fine is computed (2830) and before the
+  -- value is taken (2926) sees the same currencies (`remove_zero_extra_currencies` finds none to remove)
+  -- and cannot fail
   if !ext && !value.valid then return (-1, t, ap)
   let mut fwdFee : Nat := 0
   let mut ihrFee : Nat := 0
@@ -505,8 +515,7 @@ def Tx.actionSendMsg (t : Tx) (ap : ActionPhase) (sl : SizeLimits) (mode0 : Nat)
           return skip (collectFine ap) 47
       if mode &&& 0xc0 != 0 then
         t := { t with msgBalanceRemaining := 0, msgExtra := if t.gv ≥ 10 then t.msgExtra else none, msgBalanceValid := true }
-      ap := { ap with remainingBalance := ap.remainingBalance - brutto.toNat, remainingExtra := newExtra,
-                      totMsgBits := ap.totMsgBits + bits + newBits }
+      ap := { ap with remainingBalance := ap.remainingBalance - brutto.toNat, remainingExtra := newExtra }
       feesTotal := fwdFee + ihrFee
       feesCollected := fwdMine
       pure w.cell
@@ -520,14 +529,22 @@ def Tx.actionSendMsg (t : Tx) (ap : ActionPhase) (sl : SizeLimits) (mode0 : Nat)
       if t.gv ≥ 15 then
         if ap.totMsgBits + bits + newBits > sl.maxTotalMsgBits || ap.totMsgCells + cells + 1 > sl.maxTotalMsgCells then
           return skip (collectFine ap) 47
-      ap := { ap with remainingBalance := ap.remainingBalance - fwdFee, totMsgBits := ap.totMsgBits + bits + newBits }
+      ap := { ap with remainingBalance := ap.remainingBalance - fwdFee }
       feesTotal := fwdFee
       feesCollected := fwdFee
       pure w.cell
+  -- `block::tlb::t_Message.validate_ref(new_msg)` (transaction.cpp:3107) and
+  -- `block::gen::t_Message_Any.validate_ref(new_msg)` (3112), each with 1024 cells: the message, the nodes
+  -- of its extra currencies (before version 10 those of the balance too, modes 64 and 128), a `^StateInit`
+  -- and, for the second, a `^` body. The action is then invalid whatever its mode (-1, 3110, 3119), the
+  -- balance and the inbound message's value taken above
+  if (validateMessage false newMsg validateMaxCells).isNone || (validateMessage true newMsg validateMaxCells).isNone then
+    return (-1, t, collectFine ap)
   -- `ap.end_lt++` (transaction.cpp:3129), `td::uint64`
   ap := { ap with msgsCreated := ap.msgsCreated + 1, endLt := (ap.endLt + 1) % 2 ^ 64, outMsgs := ap.outMsgs.push newMsg,
                   totalActionFees := ap.totalActionFees + feesCollected, totalFwdFees := ap.totalFwdFees + feesTotal,
-                  totMsgCells := ap.totMsgCells + cells + 1 }
+                  -- `tot_msg_bits`, `tot_msg_cells` (transaction.cpp:3145-3146)
+                  totMsgBits := ap.totMsgBits + bits + newMsg.bits.size, totMsgCells := ap.totMsgCells + cells + 1 }
   if mode &&& 0xa0 == 0xa0 then
     -- before version 10 the extra currencies must be gone too
     let v1 := t.gv < 10

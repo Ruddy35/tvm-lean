@@ -5,12 +5,160 @@ namespace TvmLean.Tx
 /-! ## The emulator (`transaction_emulator_emulate_transaction`) -/
 
 /-- `compute_state` ends with `FAIL_UNLESS(block::tlb::t_Account.validate_ref(new_total_state))`
-(transaction.cpp:3733): the address of the new account must pass `block::tlb::MsgAddressInt` (the rest
-of the account C++ builds from parts already validated). It does not for an anycast account in
-workchain 127, whose address `compute_my_addr` makes `addr_var` of 256 bits. -/
-def accountAddrValid (acc : Cell) : Bool :=
+(transaction.cpp:3733; `account_none` returns before, 3564-3570): `Account::validate_skip`
+(block-parse.cpp:1064-1075) of the whole cell. Two parts can fail, the rest C++ builds from parts already
+validated: the address must pass `block::tlb::MsgAddressInt`, and does not for an anycast account in
+workchain 127, whose address `compute_my_addr` makes `addr_var` of 256 bits; the extra currencies, those
+of the account and of the message together, must be valid and within the budget of 1024 cells
+(tlblib.hpp:35), of which the account takes one: at most 512. The code, the data and the library cost
+nothing (`Maybe<RefAnything>`, 752-758). -/
+def accountValid (acc : Cell) : Bool :=
   let s := Slice.ofCell acc
-  !(s.haveBits 1 && (s.readBits 1)[0]!) || (Reader.run Reader.msgAddressIntValid (s.advanceBits 1).toCellRemaining).isSome
+  !(s.haveBits 1 && (s.readBits 1)[0]!) || ((validateCell acc validateMaxCells).bind fun ops =>
+    Reader.runExact (do
+      -- account$1 addr:MsgAddressInt storage_stat:StorageInfo
+      let _ ← Reader.bool
+      Reader.msgAddressIntValid
+      let _ ← Account.Reader.storageInfo
+      -- storage:AccountStorage (1044-1047): last_trans_lt:uint64 balance:CurrencyCollection
+      let _ ← Reader.uint 64
+      let balance ← Reader.currencies
+      let _ ← Reader.ofOption (balance.validate ops)
+      -- state:AccountState (1014-1024): account_active$1 _:StateInit, account_frozen$01 state_hash:bits256,
+      -- account_uninit$00
+      if ← Reader.bool then Reader.stateInitValid
+      else if ← Reader.bool then
+        let _ ← Reader.bits 256) acc).isSome
+
+/-- `^X` read by `validate_ref`: the reference pays for its cell, then `r` reads all of it. -/
+def Reader.refOps (r : Nat → Reader Nat) (ops : Nat) : Reader Nat := do
+  let c ← Reader.ref
+  let ops ← Reader.ofOption (validateCell c ops)
+  Reader.ofOption (Reader.runExact (r ops) c)
+
+/-- `Maybe X` for a type that takes from the budget. -/
+def Reader.maybeOps (r : Nat → Reader Nat) (ops : Nat) : Reader Nat := do
+  if ← Reader.bool then r ops else pure ops
+
+/-- `CurrencyCollection` of `block::gen` (with `gen`) or `block::tlb`, the nodes of its extra currencies
+paid for. -/
+def Reader.currenciesOps (gen : Bool) (ops : Nat) : Reader Nat := do
+  let c ← Reader.currencies
+  Reader.ofOption (if gen then validateExtraGen c.extra ops else c.validate ops)
+
+/-- `TransactionDescr::validate_skip` (block-parse.cpp:1518-1537, block.tlb:356-369) for `trans_ord` and
+`trans_tick_tock`: only the credit's extra currencies, `^[ gas_used ... ]` of a compute phase that ran the
+VM and `^TrActionPhase` take from the budget. `block::tlb` takes no amount with a leading zero byte. -/
+def Reader.transactionDescr (gen : Bool) (ops : Nat) : Reader Nat := do
+  let varU (n : Nat) : Reader Nat := if gen then Reader.varUInt n else Reader.varUIntStrict n
+  let grams : Reader Nat := varU 16
+  -- acst_unchanged$0 acst_frozen$10 acst_deleted$11 = AccStatusChange
+  let statusChange : Reader Unit := do if ← Reader.bool then let _ ← Reader.bool
+  let used : Reader Unit := do let _ ← varU 7; let _ ← varU 7
+  -- TrStoragePhase (1286-1290)
+  let storage : Reader Unit := do
+    let _ ← grams
+    let _ ← Reader.maybe grams
+    statusChange
+  -- TrCreditPhase (1313-1316)
+  let credit (ops : Nat) : Reader Nat := do
+    let _ ← Reader.maybe grams
+    Reader.currenciesOps gen ops
+  -- TrComputePhase (1357-1368), TrComputeInternal1 (1331-1343), ComputeSkipReason (block.tlb:337-340)
+  let compute (ops : Nat) : Reader Nat := do
+    if ← Reader.bool then
+      let _ ← Reader.bits 3
+      let _ ← grams
+      Reader.refOps (fun ops => do
+        used
+        let _ ← Reader.maybe (varU 3)
+        let _ ← Reader.bits (8 + 32)
+        let _ ← Reader.maybe (Reader.bits 32)
+        let _ ← Reader.bits (32 + 256 + 256)
+        pure ops) ops
+    else
+      if (← Reader.uint 2) == 3 then
+        if ← Reader.bool then Reader.fail
+      pure ops
+  -- action:(Maybe ^TrActionPhase) (1384-1397)
+  let action : Nat → Reader Nat := Reader.maybeOps (Reader.refOps fun ops => do
+    let _ ← Reader.bits 3
+    statusChange
+    let _ ← Reader.maybe grams
+    let _ ← Reader.maybe grams
+    let _ ← Reader.bits 32
+    let _ ← Reader.maybe (Reader.bits 32)
+    let _ ← Reader.bits (16 * 4 + 256)
+    used
+    pure ops)
+  -- TrBouncePhase (1416-1431): tr_phase_bounce_ok$1, tr_phase_bounce_nofunds$01, tr_phase_bounce_negfunds$00
+  let bounce : Reader Unit := do
+    if ← Reader.bool then
+      used
+      let _ ← grams
+      let _ ← grams
+    else if ← Reader.bool then
+      used
+      let _ ← grams
+  let tag ← Reader.uint 3
+  if tag == 1 then
+    -- trans_tick_tock$001 is_tock:Bool
+    let _ ← Reader.bool
+    storage
+    let ops ← compute ops
+    let ops ← action ops
+    let _ ← Reader.bits 2
+    pure ops
+  else
+    -- trans_ord$0000 credit_first:Bool
+    if tag != 0 || (← Reader.bool) then Reader.fail
+    let _ ← Reader.bool
+    let _ ← Reader.maybe storage
+    let ops ← Reader.maybeOps credit ops
+    let ops ← compute ops
+    let ops ← action ops
+    let _ ← Reader.bool
+    let _ ← Reader.maybe bounce
+    let _ ← Reader.bool
+    pure ops
+
+/-- `block::gen::t_Transaction.validate_ref(4096, root)` (`gen`, transaction.cpp:3834) or
+`block::tlb::t_Transaction.validate_ref(4096, root)` (3843; block-parse.cpp:1627-1630, 1646-1660), with which
+`Transaction::serialize` ends; what is left of the budget. It pays for the transaction, `^[ in_msg out_msgs ]`,
+the messages (`validateMessage`) and the nodes of the dictionary of the outbound ones, `state_update` and
+`description` (`Reader.transactionDescr`). The inbound message is the only part the transaction does not
+build (its `fwd_fee`, `import_fee`, extra currencies and addresses fail here if `block::tlb` does not take
+them); the outbound ones have passed the same validation alone, but for a bounced one. -/
+def validateTransaction (gen : Bool) (tx : Cell) : Option Nat := do
+  let ops ← validateCell tx 4096
+  Reader.runExact (do
+    -- transaction$0111 account_addr:bits256 lt:uint64 prev_trans_hash:bits256 prev_trans_lt:uint64 now:uint32
+    -- outmsg_cnt:uint15 orig_status:AccountStatus end_status:AccountStatus
+    if (← Reader.uint 4) != 7 then Reader.fail
+    let _ ← Reader.bits (256 + 64 + 256 + 64 + 32 + 15 + 2 + 2)
+    -- ^[ in_msg:(Maybe ^(Message Any)) out_msgs:(HashmapE 15 ^(Message Any)) ]
+    let ops ← Reader.refOps (fun ops => do
+      let ops ← match ← Reader.maybe Reader.ref with
+        | some m => Reader.ofOption (validateMessage gen m ops)
+        | none => pure ops
+      let out ← Reader.hashmapE
+      Reader.ofOption (validateDictE (fun v ops =>
+        if v.bitsRemaining == 0 && v.refsRemaining == 1 then validateMessage gen v.cell.refs[v.refPos]! ops else none)
+        15 out ops)) ops
+    -- total_fees:CurrencyCollection
+    let ops ← Reader.currenciesOps gen ops
+    -- state_update:^(HASH_UPDATE Account), update_hashes#72
+    let ops ← Reader.refOps (fun ops => do
+      if (← Reader.uint 8) != 0x72 then Reader.fail
+      let _ ← Reader.bits 512
+      pure ops) ops
+    -- description:^TransactionDescr
+    Reader.refOps (Reader.transactionDescr gen) ops) tx
+
+/-- The new transaction passes both validations of `serialize` (transaction.cpp:3834, 3843); else it returns
+false and the emulator fails (transaction-emulator.cpp:70-73). -/
+def transactionValid (tx : Cell) : Bool :=
+  (validateTransaction true tx).isSome && (validateTransaction false tx).isSome
 
 /-- `Transaction::commit` (transaction.cpp:4071): `FAIL_UNLESS(account.last_trans_end_lt_ <= start_lt &&
 start_lt < end_lt)`, the emulator fails after `serialize` (transaction-emulator.cpp:75-78). The logical
@@ -143,14 +291,12 @@ def emulate (configRoot shardAccount inMsg : Cell) (now lt : Nat) (randSeed : Bi
     else pure t
   if !t.computePhase.accepted && t.inMsgExtern then
     return .externalNotAccepted t.computePhase.exitCode
-  -- `serialize` validates the transaction with `block::tlb`: the inbound message must pass (a
-  -- `fwd_fee` or an extra currency C++ reads differently fails here, whatever happened before)
-  if !messageValid inMsg then return .failed "the transaction fails block::tlb validation"
   -- `serialize` returns false when `compute_state` does (transaction-emulator.cpp:70-73)
   let some (t, newState) := t.computeState sl
     | return .failed "cannot serialize new transaction: compute_state fails"
-  if !accountAddrValid newState then return .failed "compute_state: the new account fails block::tlb validation"
+  if !accountValid newState then return .failed "compute_state: the new account fails block::tlb validation"
   let some tx := t.serialize newState | return .failed "serialize"
+  if !transactionValid tx then return .failed "serialize: the transaction fails TL-B validation"
   if !t.commitLtValid then return .failed "cannot commit new transaction"
   return .ok tx newState
 
@@ -191,8 +337,9 @@ def emulateTickTock (configRoot shardAccount : Cell) (isTock : Bool) (now lt : N
     else pure t
   let some (t, newState) := t.computeState sl
     | return .failed "cannot serialize new transaction: compute_state fails"
-  if !accountAddrValid newState then return .failed "compute_state: the new account fails block::tlb validation"
+  if !accountValid newState then return .failed "compute_state: the new account fails block::tlb validation"
   let some tx := t.serialize newState | return .failed "serialize"
+  if !transactionValid tx then return .failed "serialize: the transaction fails TL-B validation"
   if !t.commitLtValid then return .failed "cannot commit new transaction"
   return .ok tx newState
 

@@ -75,11 +75,11 @@ def Reader.extInMsgInfo : Reader (BitString × BitString × Nat) := do
   if (← Reader.uint 2) != 2 then Reader.fail
   return (← Reader.msgAddressExt, ← Reader.msgAddressInt, ← Reader.grams)
 
-/-! ## `block::tlb` validation of a message (`block-parse.cpp`)
+/-! ## Validation of a message
 
-`Transaction::serialize` validates the new transaction with the hand-written TL-B code
-(`block::tlb::t_Transaction.validate_ref`); the inbound message in it is the only part the
-transaction does not build. -/
+The hand-written TL-B code (`block::tlb`, `block-parse.cpp`) and the code tlbc generates (`block::gen`)
+validate every message a contract sends (transaction.cpp:3107-3120) and the messages of the new
+transaction (3834, 3843), where the inbound message is the only part the transaction does not build. -/
 
 /-- `block::tlb::MsgAddressInt::validate_skip`: `addr_std` or `addr_var` (not in workchain 0 or -1, and
 not of 256 bits in a workchain that fits 8 bits), an anycast of depth 1..30. -/
@@ -105,43 +105,60 @@ def Reader.stateInitValid : Reader Unit := do
   for _ in [0:3] do
     let _ ← Reader.maybe Reader.ref
 
-/-- `block::tlb::t_Message.validate_ref`: the header with `block::tlb` amounts (no leading zero byte,
-positive extra currencies), `init:(Maybe (Either StateInit ^StateInit))`, `body:(Either X ^X)`, the
-cell read to its end. -/
-def messageValid (msg : Cell) : Bool :=
-  let r : Reader Unit := do
-    if ← Reader.bool then
-      if !(← Reader.bool) then
-        -- ext_in_msg_info$10 src:MsgAddressExt dest:MsgAddressInt import_fee:Grams
-        let _ ← Reader.msgAddressExt
-        Reader.msgAddressIntValid
-        let _ ← Reader.gramsStrict
+/-- An `Option` in a `Reader`: the read fails where it is `none`. -/
+def Reader.ofOption (x : Option α) : Reader α := fun s => x.map (·, s)
+
+/-- `block::tlb::t_Message.validate_ref(ops, msg)` (block-parse.cpp:769-775) or, with `gen`,
+`block::gen::t_Message_Any.validate_ref(ops, msg)` (`Message Any`, block.tlb:155-157): the message's cell, the
+header, `init:(Maybe (Either StateInit ^StateInit))`, `body:(Either X ^X)`, the cell read to its end. What
+is left of the budget. `block::tlb` takes no amount with a leading zero byte, only positive extra
+currencies, no `addr_var` of workchain 0 or -1; the generated code takes them. Both pay for the nodes of
+the extra currencies and for `^StateInit` (whose `^Cell`s are skipped); for the body's `^X` only the
+generated code does, which reads it as `Any` (`RefT{X_}`): it refuses an exotic one, `block::tlb`
+(`Either<Anything, RefAnything>`) skips it. -/
+def validateMessage (gen : Bool) (msg : Cell) (ops : Nat) : Option Nat := do
+  let ops ← validateCell msg ops
+  let addrInt : Reader Unit := if gen then (do let _ ← Reader.msgAddressInt) else Reader.msgAddressIntValid
+  let grams : Reader Nat := if gen then Reader.grams else Reader.gramsStrict
+  Reader.runExact (do
+    let ops ← if ← Reader.bool then
+        if !(← Reader.bool) then
+          -- ext_in_msg_info$10 src:MsgAddressExt dest:MsgAddressInt import_fee:Grams
+          let _ ← Reader.msgAddressExt
+          addrInt
+          let _ ← grams
+        else
+          -- ext_out_msg_info$11 src:MsgAddressInt dest:MsgAddressExt created_lt created_at
+          addrInt
+          let _ ← Reader.msgAddressExt
+          let _ ← Reader.bits 96
+        pure ops
       else
-        -- ext_out_msg_info$11 src:MsgAddressInt dest:MsgAddressExt created_lt created_at
-        Reader.msgAddressIntValid
-        let _ ← Reader.msgAddressExt
+        let _ ← Reader.bits 3
+        addrInt
+        addrInt
+        let value ← Reader.currencies
+        let ops ← Reader.ofOption (if gen then validateExtraGen value.extra ops else value.validate ops)
+        let _ ← grams
+        let _ ← grams
         let _ ← Reader.bits 96
-    else
-      let _ ← Reader.bits 3
-      Reader.msgAddressIntValid
-      Reader.msgAddressIntValid
-      let value ← Reader.currencies
-      if !value.valid then Reader.fail
-      let _ ← Reader.gramsStrict
-      let _ ← Reader.gramsStrict
-      let _ ← Reader.bits 96
+        pure ops
+    let ops ← if ← Reader.bool then
+        if ← Reader.bool then
+          let c ← Reader.ref
+          let ops ← Reader.ofOption (validateCell c ops)
+          let _ ← Reader.ofOption (Reader.runExact Reader.stateInitValid c)
+          pure ops
+        else
+          Reader.stateInitValid
+          pure ops
+      else pure ops
     if ← Reader.bool then
-      if ← Reader.bool then
-        let c ← Reader.ref
-        if c.special || (Reader.runExact Reader.stateInitValid c).isNone then Reader.fail
-      else Reader.stateInitValid
-    if ← Reader.bool then
-      let _ ← Reader.ref
-      let rest ← Reader.peek
-      if rest.bitsRemaining != 0 || rest.refsRemaining != 0 then Reader.fail
+      let c ← Reader.ref
+      if gen then Reader.ofOption (validateCell c ops) else pure ops
     else
       let _ ← Reader.rest
-  !msg.special && (Reader.runExact r msg).isSome
+      pure ops) msg
 
 /-- The destination of an inbound message as `(wc, addr)` (C++ `t_MsgAddressInt.extract_std_address`
 with the anycast rewrite applied). -/
