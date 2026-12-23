@@ -99,7 +99,7 @@ theorem keeps_of_not_committed {P : Option Cell → Prop} (r : StepResult) (h : 
   cases h'
 
 /-- `keeps_of_not_committed` for `KeepsActs`. -/
-theorem keepsActs_of_not_committed {P : Option Cell → Prop} {A : Cell → Prop} (r : StepResult)
+theorem keepsActs_of_not_committed {P : Option Cell → Prop} {A : Cell → Cell → Prop} (r : StepResult)
     (h : r.state.cstate.committed = false) : KeepsActs P A r := by
   intro h'
   rw [h] at h'
