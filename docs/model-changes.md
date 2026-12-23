@@ -249,6 +249,26 @@ and its budget»); случаи на обеих сторонах каждой г
 | `Exec/Crypto/Ext.lean` | `while 2^(l+1) ≤ n` в `blsMultiexpL` → `countWhile n` | **доказано**: граница `l < n` следует из условия, исходное уравнение без неё (`blsMultiexpL_loop`) |
 | `Exec/Msg/SendMsg.lean` | обход ячеек сообщения | не рефакторинг: переписан по C++ (`VmStorageStat::add_storage`, раздел 1.2), вполне обоснованная рекурсия `VM.countMsgCells` с доказанным завершением (`termination_by`) |
 
+### 2.1. Быстрый скомпилированный код с доказанным равенством (`@[csimp]`, 2026-12-23)
+
+Определения модели и всё, что видят ядро и доказательства, не изменились. Рядом с медленным определением стоит его
+быстрый двойник и теорема `@[csimp] медленное = быстрое`, проверенная ядром: компилятор подставляет двойника во всех
+модулях, которые импортируют теорему. Ни `implemented_by`, ни `extern`, ни `partial` в модели нет.
+
+| Где | Что | Теорема |
+|---|---|---|
+| `Basics/Sha256.lean` | `sha256Digest` на `UInt32` в полях структур, по 16 раундов подряд | `Sha256C.sha256Digest_eq_digest` |
+| `Basics/Bits.lean` | `bitsToNat`, `natToBits` кусками по 60 бит, без больших чисел на каждый бит | `Compiled.bitsToNat_eq_compiled`, `natToBits_eq_compiled` |
+| `Cell/Cell.lean`, `Cell/LevelInfo.lean` | `bitsToByte`, `bitsToPaddedLastByte`, `bitStringToBytesBE`; `Cell.levelInfoFromChildren` для обычной ячейки уровня 0 | `Compiled.*_eq` |
+| `Cell/LevelInfo.lean` | `Cell.computeLevelInfo?`, `hashBytes`, `depth`: таблица уже виденных объектов-ячеек, каждая хэшируется один раз за вызов | `Cell.computeLevelInfo?_eq_compiled` |
+| `Transaction/StorageStat.lean`, `Action.lean`, `Run.lean` | `collectCells`, `sliceStorage`, `refsStorage`, `checkStateLimits`, `storageStat`, `storageDictHash`: одна таблица на вызов, сортировка ключей по байтам | `Tx.Compiled.*_eq` |
+| `Boc.lean` | чтение BoC: одна таблица на весь BoC (это не двойник, а само определение: значение то же по типу `Cell.LevelInfo`), биты ячейки по байтам | `Compiled.dataBits_eq` |
+
+Таблица ищет ячейку по адресу объекта. Адрес даёт стандартная библиотека Lean (`withPtrAddr`, `withPtrEqDecEq`), которая
+требует доказательства, что результат от адреса не зависит; здесь это следует из типов: `Cell.LevelInfo c` — значения, равные
+`c.computeLevelInfo?`, а `LevelMemo` — фактор-тип с одним элементом. Доверие к компилятору Lean и его библиотеке
+времени выполнения то же, что и раньше.
+
 ## 3. Инфраструктура
 
 - `Semantics/Contract.lean` — фаза исполнения (`computePhase`): начальное состояние, фиксация `c4/c5`, откат. Используется дифференциальным тестированием.
@@ -256,7 +276,7 @@ and its budget»); случаи на обеих сторонах каждой г
   `RET` или `JMPREF`, обработанное исключение, нехватка газа, шаги дочерней VM (`vm.cpp:458, 496,
   527, 778`); сверяется эмулятором транзакций.
 - `Proofs/ModelEquiv.lean` — доказательства из раздела 2.
-- `Proofs/DecEq.lean` — разрешимое равенство для ячеек и инструкций.
+- `Proofs/DecEq.lean` — разрешимое равенство для ячеек (`cellDecEq` в `Cell/LevelInfo.lean`) и инструкций.
 - `Apps/TestsSubset.lean` — прогон тестов изменённых инструкций.
 - `Validation/{Diff,Oracle}/Runner.lean`, `oracle/fif/ton_oracle_runvm_lib.fif` — выбор глобальной версии в сверке.
 
