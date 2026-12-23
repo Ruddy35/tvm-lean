@@ -9,9 +9,11 @@ masterchain block gives, an account state the hash of the transaction's own `sta
 configuration comes from its key block.
 
 `plan.json`: [{"era": name, "from": seqno, "to": seqno, "points": n, "accounts": k, "mc_every": j,
-"elections": e}]: `n` masterchain blocks of [from, to) at random; at each, a shard block with
+"elections": e, "rare": r, "scan": b}]: `n` masterchain blocks of [from, to) at random; at each, a shard block with
 transactions, `k` of its accounts (different operations first) and all their transactions in the block; at
-every `j`-th, the masterchain block itself (tick-tock); `e` more blocks with messages to the elector.
+every `j`-th, the masterchain block itself (tick-tock); `e` more blocks with messages to the elector. `r` more points look at `b`
+consecutive shard blocks each and take the accounts whose transactions end in a way seen less than three times
+in the era (`outcome`: statuses, exit and action codes, bounce), so that the rare ones come in.
 
 DIR/records/<era>.jsonl: one record per account and block,
   {"era", "block": [wc, shard, seqno, root, file], "mc": seqno of the masterchain block referred to, "gv",
@@ -21,6 +23,7 @@ where config, libs and prev_blocks are hashes of cells in DIR/cells/<hash>.boc (
 null)."""
 import argparse
 import base64
+import collections
 import json
 import os
 import random
@@ -33,7 +36,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from blocks import (MC, MC_SHARD, Block, Transaction, config_param, global_version, message_op,  # noqa: E402
+from blocks import (MC, MC_SHARD, Block, Transaction, config_param, describe, global_version, message_op,  # noqa: E402
                     shard_account, shards_of, vm_stack_entry_prev_blocks)
 from cells import LIBRARY, Builder, dict_build, parse, serialize  # noqa: E402
 from lite import Lite, LsError  # noqa: E402
@@ -52,6 +55,16 @@ def library_refs(root, out):
         if c.special and c.kind == LIBRARY:
             out.add(c.data[1:33])
         stack += c.refs
+
+
+def outcome(tx):
+    """What a transaction did, as far as it is told without its state: the key of the search for rare ones."""
+    d = describe(tx.cell)
+    code = d.get("compute.exit_code")
+    return (d["kind"], d["orig_status"], d["end_status"], d.get("storage.status", 0), d.get("credit.due") is not None,
+            d.get("compute.skipped"), code if code is None or -32 < code < 100 else "own", d.get("compute.msg_state", 0),
+            d.get("action.code"), d.get("action.status", 0), d.get("action.skipped", 0) > 0,
+            d.get("action.special", 0) > 0, d.get("bounce"), d["destroyed"])
 
 
 class Tonapi:
@@ -93,7 +106,7 @@ class Collector:
         self.servers, self.out, self.interval = servers, out, interval
         self.local, self.lock = threading.local(), threading.Lock()
         self.next, self.ids, self.cfg, self.prev, self.keyinfo = 0, {}, {}, {}, {}
-        self.clients, self.tonapi = [], Tonapi()
+        self.clients, self.tonapi, self.seen = [], Tonapi(), collections.Counter()
         os.makedirs(out + "/cells", exist_ok=True)
         os.makedirs(out + "/records", exist_ok=True)
 
@@ -252,6 +265,26 @@ class Collector:
             id_ = rng.choice(blk.prev_ids())
         return []
 
+    def rare_point(self, era, rng, mc, scan):
+        """Accounts of `scan` shard blocks before the masterchain block `mc` with outcomes seen less than three times."""
+        out = []
+        id_ = rng.choice([s for s in shards_of(self.ls().shards(self.mc_id(mc))) if s[0] == 0])
+        for _ in range(scan):
+            if id_[2] == 0:
+                break
+            blk = self.load(id_)
+            picked = []
+            for a in self.transactions(blk):
+                keys = [(era,) + outcome(t) for t in a[1]]
+                with self.lock:
+                    if len(a[1]) <= 12 and any(self.seen[k] < 3 for k in keys):
+                        self.seen.update(keys)
+                        picked.append(a)
+            if picked:
+                out += self.records(era, blk, picked)
+            id_ = rng.choice(blk.prev_ids())
+        return out
+
     def mc_point(self, era, mc):
         blk = self.load(self.mc_id(mc))
         return self.records(era, blk, [a for a in self.transactions(blk) if len(a[1]) <= 12])
@@ -296,6 +329,8 @@ def main():
             jobs.append((e["era"], "shard", mc, e.get("accounts", 4)))
             if e.get("mc_every") and i % e["mc_every"] == 0:
                 jobs.append((e["era"], "mc", mc, 0))
+        for _ in range(e.get("rare", 0)):
+            jobs.append((e["era"], "rare", rng.randrange(e["from"], e["to"]), e.get("scan", 50)))
         for _ in range(e.get("elections", 0)):
             jobs.append((e["era"], "elections", rng.randrange(e["from"], e["to"]), 0))
     wlock, count = threading.Lock(), [0, 0, 0]
@@ -305,7 +340,7 @@ def main():
         rng = random.Random("%s %s" % (a.seed, job))
         try:
             recs = (col.shard_point(era, rng, mc, k) if what == "shard" else col.mc_point(era, mc) if what == "mc"
-                    else col.election_point(era, rng, mc))
+                    else col.rare_point(era, rng, mc, k) if what == "rare" else col.election_point(era, rng, mc))
         except (LsError, ConnectionError, ValueError, IndexError, AttributeError) as e:
             with wlock:
                 count[2] += 1
