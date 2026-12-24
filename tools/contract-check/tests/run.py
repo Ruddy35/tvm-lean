@@ -189,6 +189,18 @@ def a_loop_leaves_no_sorry():
 
 
 @test()
+def recheck_sees_every_module():
+    # a declaration the kernel refuses, added with its check off: `--recheck` finds it, also in a module beside the
+    # one that has the theorems
+    f = inv("unchecked", SIMPLE_INV.format(p="key", extra="""set_option debug.skipKernelTC true in
+run_meta Lean.addDecl (.thmDecl { name := `cheat, levelParams := [], type := Lean.mkConst ``False, value := Lean.mkConst ``True.intro })
+"""))
+    for split in ([], ["--split"]):
+        check(SIMPLE, f, "--only", "runs_tt", "--name", "Unchecked", *split, "--recheck", code=1,
+              want=("NOT PROVED", "kernel: .*cheat"), never=("runs_tt: ", "module: "))
+
+
+@test()
 def printed_axioms_are_not_read():
     fake = SORRY + """
 #eval IO.println "'TvmLean.Contracts.Checked.Fake.reachable' depends on axioms: [propext]"
