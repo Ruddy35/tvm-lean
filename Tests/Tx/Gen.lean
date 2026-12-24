@@ -781,6 +781,9 @@ def cases (cfg0 : Cell) (versions : List Nat) : Array TxCase := Id.run do
       (extraOf [(7, natToBits 2 5 ++ natToBits 5 16)])) (intMsg 0 a 100000000 false none #[]))
     out := out.push (mk "padded-msg-extra-zero" (mkAccount 0 a (.active code data) 1000000000 1700000000 0 1000)
       (intMsg 0 a 100000000 false none #[] (extra := extraOf [(7, amt 0)])))
+    -- the currency is the account's too: `prepare_credit_phase` fails
+    out := out.push (mk "padded-msg-extra-zero-own" (mkAccount 0 a (.active code data) 1000000000 1700000000 0 1000 extra2)
+      (intMsg 0 a 100000000 false none #[] (extra := extraOf [(7, amt 0)])))
     for k in [1, 2, 3] do
       out := out.push (mk s!"padded-msg{k}" (mkAccount 0 a (.active code data) 1000000000 1700000000 0 1000)
         (intMsg 0 a 100000000 true none #[] (padded := k)))

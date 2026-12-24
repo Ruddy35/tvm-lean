@@ -643,12 +643,14 @@ precompiled code runs the VM with the gas limits of the configuration, its gas u
 `Except.error` for a path not modelled, `.ok none` where C++ fails (a precompiled contract out of gas). -/
 def Tx.computePhaseRun (t : Tx) (gas : GasPrices) (sl : SizeLimits) (blockSeed : BitString) :
     Except String (Option Tx) := do
-  -- `original_balance`: from version 9 the balance less the message's value, before it the account's
-  -- balance less the fees so far (invalid below zero)
+  -- `original_balance`: from version 9 the balance less the message's value (invalid if the extra currencies do
+  -- not subtract: an amount of the message that `block::tlb` does not take, zero or with a leading zero byte, for
+  -- which `serialize` fails in the end), before it the account's balance less the fees so far (invalid below zero)
   let t ← if t.gv ≥ 9 then
       match extraSub t.balanceExtra t.msgExtra with
       | .ok (some e) => pure { t with originalBalance := t.balance - t.msgBalanceRemaining, originalExtra := e }
-      | _ => throw "original balance"
+      | .ok none => pure { t with originalInvalid := true }
+      | .error _ => throw "malformed extra currencies (C++ aborts)"
     else pure { t with originalBalance := t.originalBalance - t.totalFees,
                        originalInvalid := t.originalBalance < t.totalFees }
   let skip (t : Tx) (reason : Nat) : Except String (Option Tx) :=

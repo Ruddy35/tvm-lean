@@ -21,7 +21,9 @@ called after throwing an instance of 'vm::VmError'`, exit by SIGABRT, for a libr
 proof as the message, to an account or to none). The cases: a library cell and a Merkle proof of
 level 0 as the message, to an active account and to none (the address then comes from the message);
 an internal message flagged special (no cell C++ holds is like it: C++ refuses the root for its flag,
-`is_special`, whatever its bits). Each must be `unsupported` with the reason of `emulate`. -/
+`is_special`, whatever its bits). The shard account and the account in it are read the same way (124, 131; of a
+tick-tock transaction 236, 243): a library cell or a Merkle proof there. Each must be `unsupported` with the reason of
+`emulate`. So must a reserve from the original balance after a message with an amount of a currency that is not one. -/
 def abortCases (cfg0 : Cell) (versions : List Nat) : Array TxCase := Id.run do
   let mut out : Array TxCase := #[]
   for v in versions do
@@ -41,6 +43,14 @@ def abortCases (cfg0 : Cell) (versions : List Nat) : Array TxCase := Id.run do
         let msg := Cov.intMsgX (Cov.stdA 0 Cov.a1) 100000000
         out := out.push { x.case "" a msg with name := s!"v{v}/abort/special-{aname}/{mname}" }
         out := out.push { x.tt "" a with name := s!"v{v}/abort/special-{aname}/{mname}/tick" }
+    -- from version 10 a reserve with mode 4 reads the grams of `original_balance`, null if the message has an amount of a
+    -- currency that `block::tlb` does not take: zero, or with a leading zero byte (transaction.cpp:3191, 3197)
+    if v ≥ 10 then
+      for (aname, raw) in [("zero", amt 0), ("padded", natToBits 2 5 ++ natToBits 5 16)] do
+        for m in [4, 5, 6, 12, 13, 14] do
+          let acc := mkAccount 0 Cov.a1 (.active (asm ([.tonEnvOp .accept] ++ setC5 (Cov.actReserve m 1000))) Cov.data0) 1000000000 1700000000 0 1000
+          let msg := intMsg 0 Cov.a1 100000000 false none #[] (extra := extraOf [(7, amt 5), (9, raw)])
+          out := out.push { x.case "" acc msg with name := s!"v{v}/abort/reserve-{aname}/mode{m}" }
   return out
 
 /-- The answer of the model to a case the emulator aborts on: `unsupported`, with a reason that says

@@ -278,6 +278,8 @@ def Tx.actionReserve (t : Tx) (ap : ActionPhase) (mode0 : Nat) (value : Currenci
   let mut resExtra := value.extra
   if mode &&& 4 != 0 then
     if t.gv ≥ 10 then
+      -- `original_balance.grams` of an invalid balance is null (transaction.cpp:3191, 3197)
+      if t.originalInvalid then throw "a reserve from an invalid original balance (C++ aborts)"
       reserve := if mode &&& 8 != 0 then Int.ofNat t.originalBalance - reserve else reserve + t.originalBalance
     else
       -- `original_balance - reserve` or `reserve + original_balance` as `CurrencyCollection`s
