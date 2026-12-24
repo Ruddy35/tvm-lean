@@ -84,6 +84,14 @@ outcomes, what it made a variable of which the run keeps what it is.
 What the bits of the code say at a place comes from the theorem of
 their first byte (TvmLean/Proofs/Fast/Decode.lean): some 10 ms of the kernel, where the whole decoder takes 150.
 
+`--engine` runs the code by the engine (TvmLean/Proofs/Engine/): a run of the VM from a symbolic state is a
+proposition (what is left to show of it) that the kernel computes, some milliseconds for an instruction, and one theorem
+(`run_sound`, TvmLean/Proofs/Engine/Run.lean) says that it implies the statement of the run. The search
+(TvmLean/Proofs/Engine/Search.lean) follows the forks and proves the loops by induction; the ends of the paths are closed as
+without it. A state whose next instruction the engine has no rule for goes on by the steps above, and a kind of transaction
+the engine leaves something of is run again without it, so that the verdict is never less than without `--engine`; with
+`--engine-only` what is left is reported. It is not available with the line `rule` nor with `--single`.
+
 `lake build checkNative` compiles the tactics of the runs into a shared library (lakefile.lean; two minutes on 4
 cores once the modules are built, seconds after a change), which `contract-check` loads if it is built of the sources
 as they are (`--no-native`: not). Without it `lean` interprets them; the steps then take about 15% longer. The kernel

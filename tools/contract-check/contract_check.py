@@ -409,6 +409,11 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
         header_imports.append("import TvmLean.Proofs.Check.AutoLoop")
     # rules on the transactions (`rule R`): the runs in the environment of the transaction
     rules = d.get("rules", [])
+    if args.engine:
+        # the runs evaluated by the kernel, what has no rule there by the steps of `ran_case`
+        header_imports.append("import TvmLean.Proofs.Engine.Case")
+        if rules or args.single:
+            die("--engine is not available with the line `rule` or with --single")
     if rules:
         header_imports.append("import TvmLean.Proofs.Check.Rules")
         if args.only:
@@ -440,6 +445,8 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
         extra.append(f"--cut {args.cut}")
     if args.single:
         extra.append("--single")
+    if args.engine:
+        extra.append("--engine-only" if args.engine_only else "--engine")
     cmd = " \\\n      ".join([f"tools/contract-check/contract-check {source}",
                                 f"{inv_rel} --name {name}", " ".join(extra + [f"--out {out_rel}"])])
     out = []
@@ -533,6 +540,8 @@ theorem preserves{pbind} : {prem} →
             cut_opt += "\nset_option check.progress true in"
         if args.no_fast:
             cut_opt += "\nset_option check.fastStep false in"
+        if args.engine_only:
+            cut_opt += "\nset_option engine.fallback false in"
         if args.max_steps is not None:
             cut_opt += f"\nset_option check.maxSteps {args.max_steps} in"
         if args.step_heartbeats is not None:
@@ -543,7 +552,7 @@ theorem preserves{pbind} : {prem} →
                 continue
             # the runs of any global version once, for both theorems of a kind of transaction
             every, given = all_versions(thm), not args.by_version
-            ran = "ran_rule" if rules else "ran_case"
+            ran = "ran_rule" if rules else "engine_case" if args.engine else "ran_case"
             opened = "" if rules else N("«bal» «val» «msg» «body» «h»" if "msg" in binders else "«bal» «addr» «tock»")
             if "msg" in binders:
                 binders += " msg.special = false →"
@@ -1247,6 +1256,11 @@ def main() -> None:
                     "longer step ends its path, reported where it stands")
     ap.add_argument("--max-steps", type=int, help="at most this many steps of each run (`check.maxSteps`): "
                     "the paths not ended then are reported where they stand")
+    ap.add_argument("--engine", action="store_true", help="the runs by the engine (TvmLean/Proofs/Engine/): the "
+                    "kernel evaluates them, some milliseconds for an instruction; what it does not finish goes on by "
+                    "the steps used without this")
+    ap.add_argument("--engine-only", action="store_true", help="as --engine, and what the engine does not finish is "
+                    "reported, not gone on with")
     ap.add_argument("--no-fast", action="store_true", help="every step by `simp` over the goal "
                     "(`check.fastStep false`: slower by an order; to compare the two)")
     ap.add_argument("--no-native", action="store_true", help="interpret the tactics though they are compiled "
@@ -1261,6 +1275,7 @@ def main() -> None:
     ap.add_argument("--precheck", action="store_true", help="only print what of the code symbolic execution "
                     "does not cover (tools/spec-coverage), before a proof")
     args = ap.parse_args()
+    args.engine = args.engine or args.engine_only
     die_with_children()
 
     if args.verdict:

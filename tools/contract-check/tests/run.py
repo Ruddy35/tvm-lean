@@ -296,6 +296,32 @@ def warned_without_data():
     check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_tt", code=0, want=("PROVED", "WARNING: no data"))
 
 
+# ---- the engine
+
+@test()
+def engine_alone():
+    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_tt", "--engine-only", code=0, want=("PROVED",))
+
+
+@test()
+def engine_not_with_single():
+    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--engine", "--single", "--no-check", code=2, want=("--engine is not available",))
+
+
+@test(full=True)
+def engine_wallet3():
+    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--engine-only", code=0, want=("PROVED",))
+
+
+@test(full=True)
+def engine_false_invariant():
+    """A false invariant fails at the end of a path run to its end, by the engine alone and with what follows it."""
+    for flag in ("--engine-only", "--engine"):
+        check(WALLET3, str(EXAMPLES / "wallet3-seqno-zero.lean"), "--only", "runs_ext", flag, code=1,
+              want=("NOT PROVED", "the invariant is not shown at the end of this path: a normal exit"),
+              never=("no rule takes the next step", "stopped by a budget"))
+
+
 # ---- budgets
 
 @test()
