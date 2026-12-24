@@ -80,7 +80,7 @@ lean_lib TvmLeanProofs where
     `TvmLean.Proofs.Exec.Dict.Lookup,
     `TvmLean.Proofs.Exec.Dict.Set,
     `TvmLean.Proofs.Exec.Dict.Delete,
-    `TvmLean.Proofs.Exec.Dict.Map,
+    `TvmLean.Proofs.Exec.Dict.Map, `TvmLean.Proofs.Exec.Dict.Check,
     `TvmLean.Proofs.Exec.Dict.Gas,
     `TvmLean.Proofs.Exec.Dict.Loaded,
     `TvmLean.Proofs.Exec.Spec.DictSet,
