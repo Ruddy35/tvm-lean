@@ -166,6 +166,20 @@ times are `td::uint64`: only a time that wraps around fails (`end_lt` 0 after 2^
 def Tx.commitLtValid (t : Tx) : Bool :=
   t.account.lastTransEndLt ≤ t.startLt && t.startLt < t.endLt
 
+/-- `CellBuilder::finalize` throws `CellWriteError`, which nothing catches, on a cell deeper than 1024. The new account is made
+first (`compute_state`, transaction.cpp:3620, 3726), then `^[ in_msg:(Maybe ^Message) out_msgs:(HashmapE 15 ^Message) ]`
+(3764, 3772) before anything else of `serialize`, then the transaction (3795, 3818) and the new `ShardAccount`
+(emulator-extern.cpp:203-207, 282-286). Here: whether the dictionary of the outbound messages or the second is too deep. A
+message of the network is at most 1022 deep, for it lies in a transaction. -/
+def Tx.messagesTooDeep (t : Tx) : Bool :=
+  let dict : Option (Option Cell) := (List.range t.outMsgs.size).foldlM (init := none) fun root i =>
+    match dictSetRefWithCells root (natToBits i 15) t.outMsgs[i]! .add with
+    | .ok (root, _, _, _) => some root
+    | .error _ => none
+  match dict with
+  | none => true
+  | some d => !((({} : W).maybeRef (if t.kind == .ord then some t.inMsg else none)).maybeRef d).cell.depthLe Cell.maxDepth
+
 /-- The account at `(wc, addr)` (`Account.load`), `fetch_config_params` and the `Transaction`
 constructor (`block_lt` is `lt` rounded down to the block). -/
 def newTx (cfg : Config) (shardAccount inMsg : Cell) (kind : TxKind) (wc : Int) (addr addrBits : BitString)
@@ -303,10 +317,15 @@ def emulate (configRoot shardAccount inMsg : Cell) (now lt : Nat) (randSeed : Bi
   -- `serialize` returns false when `compute_state` does (transaction-emulator.cpp:70-73)
   let some (t, newState) := t.computeState sl
     | return .failed "cannot serialize new transaction: compute_state fails"
+  if !newState.depthLe Cell.maxDepth then return .unsupported "the new account is too deep: CellBuilder::finalize throws (C++ aborts)"
   if !accountValid newState then return .failed "compute_state: the new account fails block::tlb validation"
+  if t.messagesTooDeep then return .unsupported "the transaction is too deep: CellBuilder::finalize throws (C++ aborts)"
   let some tx := t.serialize newState | return .failed "serialize"
+  if !tx.depthLe Cell.maxDepth then return .unsupported "the transaction is too deep: CellBuilder::finalize throws (C++ aborts)"
   if !transactionValid tx then return .failed "serialize: the transaction fails TL-B validation"
   if !t.commitLtValid then return .failed "cannot commit new transaction"
+  if !newState.depthLe (Cell.maxDepth - 1) then
+    return .unsupported "the new shard account is too deep: CellBuilder::finalize throws (C++ aborts)"
   return .ok tx newState
 
 /-! ## Tick-tock (`transaction_emulator_emulate_tick_tock_transaction`) -/
@@ -353,10 +372,15 @@ def emulateTickTock (configRoot shardAccount : Cell) (isTock : Bool) (now lt : N
     else pure t
   let some (t, newState) := t.computeState sl
     | return .failed "cannot serialize new transaction: compute_state fails"
+  if !newState.depthLe Cell.maxDepth then return .unsupported "the new account is too deep: CellBuilder::finalize throws (C++ aborts)"
   if !accountValid newState then return .failed "compute_state: the new account fails block::tlb validation"
+  if t.messagesTooDeep then return .unsupported "the transaction is too deep: CellBuilder::finalize throws (C++ aborts)"
   let some tx := t.serialize newState | return .failed "serialize"
+  if !tx.depthLe Cell.maxDepth then return .unsupported "the transaction is too deep: CellBuilder::finalize throws (C++ aborts)"
   if !transactionValid tx then return .failed "serialize: the transaction fails TL-B validation"
   if !t.commitLtValid then return .failed "cannot commit new transaction"
+  if !newState.depthLe (Cell.maxDepth - 1) then
+    return .unsupported "the new shard account is too deep: CellBuilder::finalize throws (C++ aborts)"
   return .ok tx newState
 
 end TvmLean.Tx

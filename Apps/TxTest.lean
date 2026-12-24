@@ -53,9 +53,9 @@ def main (args : List String) : IO UInt32 := do
     let run := if reversioning then runReversioned else runMutated
     if let dir :: file :: _ := baseFile then
       return ← run (← Replay.loadCases dir file) fuzzCount fuzzSeed
-    let base := cases cfg versions ++ real ++ coverageCases cfg versions
+    let base := cases cfg versions ++ real ++ coverageCases cfg versions ++ deepBelow cfg versions
     return ← run (base.filter fun c => filter.isEmpty || (c.name.splitOn filter).length > 1) fuzzCount fuzzSeed
-  let base := if fuzzCount > 0 then fuzzCases cfg fuzzCount fuzzSeed else cases cfg versions ++ real ++ coverageCases cfg versions
+  let base := if fuzzCount > 0 then fuzzCases cfg fuzzCount fuzzSeed else cases cfg versions ++ real ++ coverageCases cfg versions ++ deepBelow cfg versions
   let all := base.filter (fun c => filter.isEmpty || (c.name.splitOn filter).length > 1)
   -- a cell that does not serialize (more than 1023 bits, ...) is a broken case, not a result
   let broken := all.filter fun c => cellB64 c.account == "" || cellB64 c.msg == ""

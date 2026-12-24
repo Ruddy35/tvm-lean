@@ -481,7 +481,7 @@ def Tx.actionSendMsg (t : Tx) (ap : ActionPhase) (sl : SizeLimits) (mode0 : Nat)
         -- the value, which then fails (transaction.cpp:2953-2965); from version 10 (2951), and with
         -- mode 1 (2974), C++ dereferences the null grams and aborts
         if !t.msgBalanceValid then
-          if t.gv ≥ 10 || mode &&& 1 != 0 then throw "mode 64 without an inbound message: C++ aborts"
+          if t.gv ≥ 10 || mode &&& 1 != 0 then throw "mode 64 without an inbound message (C++ aborts)"
           return skip (collectFine ap) 37
         req := req + t.msgBalanceRemaining
         -- before version 10 `req += msg_balance_remaining` adds the extra currencies too (an invalid sum

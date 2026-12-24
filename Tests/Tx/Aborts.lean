@@ -11,6 +11,33 @@ namespace Tests.Tx
 
 open TvmLean TvmLean.Tx
 
+/-- Transactions at the limit of 1024 on the depth of a cell: (name, whether C++ aborts, the case). The transaction holds the
+message two cells down, the shard account the account one down; `CellBuilder::finalize` throws `CellWriteError` on a cell
+deeper than 1024 (transaction.cpp:3620, 3772, 3818; emulator-extern.cpp:207). The data and the outbound messages of a
+contract are at most `max_vm_data_depth` deep (parameter 43), 1024 here. -/
+def deepCases (x : Cov.Ctx) : Array (Bool × TxCase) := Id.run do
+  let mut out : Array (Bool × TxCase) := #[]
+  let dest := Cov.stdA 0 Cov.a1
+  for d in [1021, 1022, 1023, 1024] do
+    let msg (bounce : Bool) := Cov.intMsgX dest 100000000 (bounce := bounce) (bodyRef := some (Cov.chain (d - 1)))
+    out := out.push (d > 1022, x.case s!"deep/msg{d}" (Cov.active Cov.accept) (msg false))
+    out := out.push (d > 1022, x.case s!"deep/msg{d}/bounce" (Cov.active (asm [.throw 5])) (msg true))
+    out := out.push (d > 1022, x.case s!"deep/msg{d}/none" (mkAccount 0 Cov.a1 .none 0 0 0 0) (msg false))
+  let cfg := withParam x.cfg 43 (Configs.limitsV1 (({} : W).uint 1 8) (2 ^ 21) (2 ^ 13) 1000 1024 65535 512).cell
+  let grow (n : Nat) : List Instr :=
+    [.tonEnvOp .accept, .pushCtr 4, .pushInt (.num (Int.ofNat n)), .pushRefCont (asm [.newc, .stref, .endc]), .contExt (.repeat false)]
+  let acc (code : List Instr) := mkAccount 0 Cov.a1 (.active (asm code) (Cov.chain 1000)) 5000000000 1700000000 0 1000
+  let msg := Cov.intMsgX dest 1000000000
+  for n in [20, 21, 22, 23] do
+    -- data of depth 1000 + n: the account is one deeper
+    out := out.push (n > 22, x.case s!"deep/data{1000 + n}" (acc (grow n ++ [.popCtr 4])) msg cfg)
+    -- an outbound message of depth 1001 + n, under the dictionary's leaf, the messages' cell and the transaction
+    let send : List Instr := [.pushRefSlice (Cell.mkOrdinary ((relaxedInt 0 other 1000).bits.pop ++ #[true]) #[]), .newc,
+      .stSlice false false, .stref, .endc, .pushInt (.num 1), .tonEnvOp .sendRawMsg]
+    -- (n = 23: `c5` is too deep, the VM ends with cell_ov)
+    out := out.push (n = 21 || n = 22, x.case s!"deep/out{1001 + n}" (acc (grow n ++ send)) msg cfg)
+  return out
+
 /-- A message whose root is a special cell. `transaction_emulator_emulate_transaction` reads it with
 `vm::load_cell_slice` (emulator/emulator-extern.cpp:117), outside any `try`, and that throws
 `vm::VmError` on a special cell (crypto/vm/cells/CellSlice.cpp:1099-1139: a library cell without a
@@ -42,6 +69,8 @@ def abortCases (cfg0 : Cell) (versions : List Nat) : Array TxCase := Id.run do
         let msg := Cov.intMsgX (Cov.stdA 0 Cov.a1) 100000000
         out := out.push { x.case "" a msg with name := s!"v{v}/abort/special-{aname}/{mname}" }
         out := out.push { x.tt "" a with name := s!"v{v}/abort/special-{aname}/{mname}/tick" }
+    for (aborts, c) in deepCases x do
+      if aborts then out := out.push { c with name := s!"v{v}/abort/{(c.name.splitOn "cov/")[1]!}" }
     -- from version 10 a reserve with mode 4 reads the grams of `original_balance`, null if the message has an amount of a
     -- currency that `block::tlb` does not take: zero, or with a leading zero byte (transaction.cpp:3191, 3197)
     if v ≥ 10 then
@@ -51,6 +80,11 @@ def abortCases (cfg0 : Cell) (versions : List Nat) : Array TxCase := Id.run do
           let msg := intMsg 0 Cov.a1 100000000 false none #[] (extra := extraOf [(7, amt 5), (9, raw)])
           out := out.push { x.case "" acc msg with name := s!"v{v}/abort/reserve-{aname}/mode{m}" }
   return out
+
+/-- The cases of `deepCases` C++ runs. -/
+def deepBelow (cfg0 : Cell) (versions : List Nat) : Array TxCase :=
+  versions.toArray.flatMap fun v =>
+    (deepCases { v, cfg := withVersion cfg0 v 46, cfgAddr := Cov.a1 }).filterMap fun (aborts, c) => if aborts then none else some c
 
 /-- The answer of the model to a case the emulator aborts on: `unsupported`, with a reason that says
 so. -/
