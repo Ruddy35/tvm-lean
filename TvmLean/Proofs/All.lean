@@ -172,6 +172,9 @@ import TvmLean.Proofs.Exec.Framed
 import TvmLean.Proofs.Exec.FramedDict
 import TvmLean.Proofs.Exec.FramedConfig
 import TvmLean.Proofs.Exec.FramedAddr
+import TvmLean.Proofs.Exec.FramedFees
+import TvmLean.Proofs.Exec.FramedDictGetRef
+import TvmLean.Proofs.Exec.FramedDictDel
 import TvmLean.Proofs.Exec.Spec.MsgAddr
 import TvmLean.Proofs.Exec.Spec.MsgExt
 import TvmLean.Proofs.Contracts.StorageCode
@@ -245,6 +248,7 @@ import TvmLean.Proofs.Exec.FramedDictSlice
 import TvmLean.Proofs.Exec.Spec.InMsgAny
 import TvmLean.Proofs.Exec.Spec.ParamAny
 import TvmLean.Proofs.Exec.Spec.TypeErrors
+import TvmLean.Proofs.Exec.Spec.DictEmpty
 import TvmLean.Proofs.Check.DataHolds
 import TvmLean.Proofs.Exec.FineStep
 import TvmLean.Proofs.Exec.JoinFuel
