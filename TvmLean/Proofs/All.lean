@@ -122,7 +122,11 @@ import TvmLean.Proofs.Exec.LoopInv
 import TvmLean.Proofs.Exec.Pilot.LoopInv
 import TvmLean.Proofs.Tx.NoSetCode
 import TvmLean.Proofs.Tx.InMsg
+import TvmLean.Proofs.Tx.Libs
+import TvmLean.Proofs.Tx.CodeCell
+import TvmLean.Proofs.Tx.MsgState
 import TvmLean.Proofs.Check.InMsg
+import TvmLean.Proofs.Check.CodeCell
 import TvmLean.Proofs.Exec.FramedStdAddr
 import TvmLean.Proofs.Exec.FramedDictMinMax
 import TvmLean.Proofs.Exec.FramedDictNear
