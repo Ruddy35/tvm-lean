@@ -386,7 +386,7 @@ def engine_alone():
 
 @test()
 def engine_not_with_single():
-    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--engine", "--single", "--no-check", code=2, want=("--engine is not available",))
+    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--engine", "--single", "--no-check", code=2, want=("--engine is not available with --single",))
 
 
 @test(full=True)
@@ -401,6 +401,23 @@ def engine_false_invariant():
         check(WALLET3, str(EXAMPLES / "wallet3-seqno-zero.lean"), "--only", "runs_ext", flag, code=1,
               want=("NOT PROVED", "the invariant is not shown at the end of this path: a normal exit"),
               never=("no rule takes the next step", "stopped by a budget"))
+
+
+def corpus(rank: int) -> list[str]:
+    """A code of tools/corpus as an argument of contract-check (that of the library, if it is one)."""
+    root = REPO / "tools" / "corpus"
+    c = next(r for r in map(json.loads, (root / "corpus.jsonl").open()) if r["rank"] == rank)
+    libs = {r["hash"]: r["boc"] for r in map(json.loads, (root / "libs.jsonl").open())}
+    return ["b64:" + (libs[c["impl"]] if c["library"] else c["code"])]
+
+
+@test(full=True)
+def engine_any_data():
+    """Codes whose paths come together again: every path of an internal message to its end, for any data. A jetton wallet with a `TRY`,
+    an NFT item (909 states searched, of which 92 are met again)."""
+    for rank in (13, 7):
+        check(*corpus(rank), str(HERE / "any.lean"), "--only", "runs_int", "--engine-only", code=0, want=("PROVED",),
+              never=("no rule takes the next step",))
 
 
 # ---- budgets

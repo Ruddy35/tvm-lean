@@ -90,7 +90,12 @@ proposition (what is left to show of it) that the kernel computes, some millisec
 (TvmLean/Proofs/Engine/Search.lean) follows the forks and proves the loops by induction; the ends of the paths are closed as
 without it. A state whose next instruction the engine has no rule for goes on by the steps above, and a kind of transaction
 the engine leaves something of is run again without it, so that the verdict is never less than without `--engine`; with
-`--engine-only` what is left is reported. It is not available with the line `rule` nor with `--single`.
+`--engine-only` what is left is reported. It is not available with `--single`.
+Where paths come together again the engine does not go on once for each: a state whose shape (the code about to run, the
+continuations, the kinds of the values) it has met before is proved for any values of that shape, one theorem of which both are
+instances (TvmLean/Proofs/Engine/General.lean). What the invariant speaks of stays: values made of the fields of the data, what
+the path knows of them. If the general state fails, for a fact it has lost, the state is proved as it is: nothing is lost but
+the time (`engine.general`: 0 never, 1 as described, 2 at once).
 
 `lake build checkNative` compiles the tactics of the runs into a shared library (lakefile.lean; two minutes on 4
 cores once the modules are built, seconds after a change), which `contract-check` loads if it is built of the sources

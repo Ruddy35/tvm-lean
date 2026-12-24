@@ -386,15 +386,17 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
     i = extra.index("--timeout") if "--timeout" in extra else None
     budget = int(extra[i + 1]) if i is not None else 14400
     extra = extra if i is None else extra[:i] + extra[i + 2:]
+    # the probe finds the fields of the data by what the steps know of them: the engine is for the runs of the rules
+    steps = [x for x in extra if x not in ("--engine", "--engine-only")]
     left = lambda: max(60, int(budget - (time.time() - t0)))
     # every path by itself first: a path that meets a proved one (`check.cut`) is not asked
     asked = (given or ANY_INV) + any_code + "-- contract-check: rule Tx.Probe\n"
     base = ["--only", "runs_ext,runs_int", "--progress"]
-    ok, printed, log = run_check(code, asked, work, name + "Probe", [*base, *extra, "--timeout", str(budget // 2), "--cut", "0"])
+    ok, printed, log = run_check(code, asked, work, name + "Probe", [*base, *steps, "--timeout", str(budget // 2), "--cut", "0"])
     merged = False
     if not ok and "stopped by a budget" in printed and "stopped where no rule" not in printed:
         first = log
-        ok, printed, log = run_check(code, asked, work, name + "Probe", [*base, *extra, "--timeout", str(left())])
+        ok, printed, log = run_check(code, asked, work, name + "Probe", [*base, *steps, "--timeout", str(left())])
         merged = True
         if not ok and len(probe_paths(first)) > len(probe_paths(log)):
             log = first
@@ -421,7 +423,7 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
             x.kind == "internal" and not x.who() and not (x.quiet and x.kept_all) for x in paths):
         dicts = {bits[0]: sizes.pop()}
         ok2, _, log2 = run_check(code, form_inv(fields, dicts) + any_code + "-- contract-check: rule Tx.Probe\n", work, name + "Probe2",
-                                 ["--only", "runs_int", "--progress", *extra, "--timeout", str(left()), "--cut", "0"])
+                                 ["--only", "runs_int", "--progress", *steps, "--timeout", str(left()), "--cut", "0"])
         again = probe_paths(log2)
         if ok2 and any(x.lists for x in again):
             paths = [x for x in paths if x.kind == "external"] + [x for x in again if x.kind == "internal"]
