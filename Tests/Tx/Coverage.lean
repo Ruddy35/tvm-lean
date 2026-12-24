@@ -217,6 +217,12 @@ def configCases (x : Ctx) : Array TxCase := Id.run do
   let msg := intMsg 0 a1 100000000 false none #[]
   let mcAcc := mkAccount (-1) a1 (.active accept data0) 1000000000 1700000000 0 1000
   let mcMsg := intMsg (-1) a1 100000000 false none #[]
+  -- the global version is an `int` (mc-config.h:594): negative from 2^31 on
+  for v in [17, 2 ^ 31 - 1, 2 ^ 31, 2 ^ 31 + 16, 2 ^ 32 - 1] do
+    -- `SETGASLIMIT` below the gas consumed (by version 4), a failed contract's bounce (4), `GETPARAM 13` (4)
+    for (name, code) in [("gaslimit", asm [.pushInt (.num 1), .tonEnvOp .setGasLimit]), ("param", asm [.tonEnvOp (.getParam 13)]),
+        ("throw", asm [.tonEnvOp .accept, .throw 42])] do
+      out := out.push (x.case s!"config/p8-version{v}/{name}" (active code) (intMsg 0 a1 100000000 true none #[]) (withVersion x.cfg v 46))
   -- parameter 0 with a reference (only its size in bits is checked), of 255 and 257 bits, absent
   out := out.push (x.case "config/p0-ref" mcAcc mcMsg (withParam x.cfg 0 (Cell.mkOrdinary x.cfgAddr #[bad])))
   out := out.push (x.case "config/p0-short" mcAcc mcMsg (withParam x.cfg 0 (Cell.mkOrdinary x.cfgAddr.pop)))

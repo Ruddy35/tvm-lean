@@ -194,7 +194,10 @@ def decode (root : Cell) : Option Config := do
     | some c =>
         Reader.runExact (do
           if (← Reader.uint 8) != 0xc4 then Reader.fail
-          return (← Reader.uint 32, ← Reader.uint 64)) c
+          -- C++ keeps the version in an `int` (mc-config.h:594): from 2^31 on it is negative, below every
+          -- version it is compared with, as 0 is
+          let v ← Reader.uint 32
+          return (if v < 2 ^ 31 then v else 0, ← Reader.uint 64)) c
   let special := (base.param 31).bind fun c =>
     -- `vm::Dictionary(load_cell_slice_ref(param), 256)`: the HashmapE in the parameter's cell
     Reader.run Reader.hashmapE c |>.join
