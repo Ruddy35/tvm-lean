@@ -13,6 +13,7 @@ name contains one. Needs the library built (`lake build TvmLean.Proofs.Check.Dat
 from __future__ import annotations
 
 import base64
+import json
 import re
 import subprocess
 import sys
@@ -281,13 +282,13 @@ def data_of_a_layout():
         check(str(tolk / f"{name}.boc"), str(tolk / f"{name}.lean"), "--only", "runs_ttOld", "--timeout", "1", "--data",
               boc(bits), code=code, want=want)
     addr = "100" + field(0xff, 8) + field(KEY, 256)  # workchain -1
-    # (the runs are cut short: only the data is looked at)
-    run("counter", addr + field(5, 64), 1, (r"satisfies the invariant \(proved\), with owner = .*-1",))
-    run("counter", "0" + addr[1:] + field(5, 64), 1, ("NOT SHOWN to satisfy", "no standard address at bit 0"))
+    # (the runs are cut short, STOPPED: only the data is looked at)
+    run("counter", addr + field(5, 64), 3, (r"satisfies the invariant \(proved\), with owner = .*-1",))
+    run("counter", "0" + addr[1:] + field(5, 64), 3, ("NOT SHOWN to satisfy", "no standard address at bit 0"))
     coins = lambda x: field((x.bit_length() + 7) // 8, 4) + (field(x, (x.bit_length() + 7) // 8 * 8) if x else "")
-    run("cap", "00" + coins(5) + coins(10 ** 9), 1, (r"satisfies the invariant \(proved\), with cap = 1000000000",))
-    run("cap", "00" + coins(7) + coins(6), 1, ("NOT SHOWN to satisfy", "7 ≤ 6"))
-    run("settings", addr + "1" + field(1000, 16) + "0", 1, ("NOT SHOWN to satisfy", "285 bits"))
+    run("cap", "00" + coins(5) + coins(10 ** 9), 3, (r"satisfies the invariant \(proved\), with cap = 1000000000",))
+    run("cap", "00" + coins(7) + coins(6), 3, ("NOT SHOWN to satisfy", "7 ≤ 6"))
+    run("settings", addr + "1" + field(1000, 16) + "0", 3, ("NOT SHOWN to satisfy", "285 bits"))
 
 
 @test()
@@ -299,23 +300,39 @@ def warned_without_data():
 
 @test()
 def step_budget():
-    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_ext", "--step-heartbeats", "20", code=1,
-          want=("NOT PROVED", "stopped by a budget: the step took more than 20 thousand heartbeats",
+    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_ext", "--step-heartbeats", "20", code=3,
+          want=("STOPPED", "stopped by a budget: the step took more than 20 thousand heartbeats",
                 r"last step at: cell .*code.*, bit \d+: "), never=("the invariant is not shown",))
 
 
 @test()
 def step_count():
-    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_ext", "--max-steps", "5", code=1,
+    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_ext", "--max-steps", "5", code=3,
           want=("stopped by a budget: the 5 steps",), never=("the invariant is not shown",))
 
 
 @test()
 def time_budget():
     t0 = time.time()
-    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_ext", "--timeout", "15", code=1,
-          want=("NOT PROVED", "stopped by a budget: the time of the check is over"))
+    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_ext", "--timeout", "15", code=3,
+          want=("STOPPED", "stopped by a budget: the time of the check is over"))
     assert time.time() - t0 < 120, "it did not stop in time"
+
+
+@test()
+def verdict_for_programs():
+    f = WORK / "verdict.json"
+    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_ext", "--max-steps", "5", "--verdict", str(f), code=3)
+    v = json.loads(f.read_text())
+    assert v["verdict"] == "STOPPED" and v["cause"]["kind"] == "max-steps" and v["only"] == ["runs_ext"], v
+    assert v["paths"] and all(p["end"] == "budget" and p["run"] == "runs_extAll" for p in v["paths"]), v
+    assert all(p["instr"] and p["bit"] is not None and p["cell"] for p in v["paths"]), v
+    bad = inv("bad.lean", "-- contract-check: invariant Inv\ndef Inv (data : Option Cell) : Prop := nonsense data\n")
+    check(SIMPLE, bad, "--only", "runs_tt", "--verdict", str(f), code=2, want=("ERROR",))
+    v = json.loads(f.read_text())
+    assert v["verdict"] == "ERROR" and v["cause"]["kind"] == "inv" and "nonsense" in v["cause"]["text"], v
+    check(SIMPLE, bad, "--only", "runs_bogus", "--verdict", str(f), code=2)
+    assert json.loads(f.read_text())["cause"]["kind"] == "usage"
 
 
 # ---- whole proofs
