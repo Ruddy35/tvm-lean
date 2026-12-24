@@ -10,7 +10,7 @@ behind every code.
 `tasks` prints a queue for `scripts/server/dispatch.py`, a task per code and kind of run (`ext`, `int`: messages at a global version from
 4 on; `tt`: tick and tock, for codes that have such runs), the most used first; `--tree`: the built tree on the servers, `--home`: where `tools/corpus` and
 the corpus are there. `--after`: only what these earlier results do not have complete, `--only`: only those stopped by a cause that matches.
-A code whose cell is a reference to a library is run as the code it stands for (the reference says nothing more).
+A code whose cell is a reference to a library is run as the code it stands for; `contract-check` says so (`--as-library`).
 
 `static` adds to the corpus what a look at the code alone tells (`tools/spec-coverage`), `--bocs` writes the codes for it.
 
@@ -92,6 +92,7 @@ def run_one(a):
     else:
         cmd = ["tools/contract-check/contract-check", path, "--standard", "--name", name, "--timeout", str(a.timeout), "--out",
                os.path.join(os.path.abspath(a.out), name + ".lean")]
+        cmd += ["--as-library"] if e["library"] and e["impl"] in libs else []
         log = os.path.join(os.path.abspath(a.out), name + "Probe.log")
     if os.path.exists(log):
         os.remove(log)

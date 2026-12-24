@@ -136,6 +136,7 @@ def brief(r: dict) -> str:
     out = [f"PROVED: every rule marked `shown` ({', '.join(p['module'] for p in good)})" +
            ("" if good[0]["scope"] == "all" else ", of the kinds of message named only") if good else
            "NOT PROVED: no rule was shown" + ("" if r["probe"]["complete"] else " (the tool could not follow every path)")]
+    out += [f"  assumed: {what}" for what in r.get("assumed", []) if good]
     for part in r["parts"]:
         if part["scope"] != "all":
             out.append({"ext": "  an external message:", "int": "  an internal message:"}[part["scope"]])
@@ -203,6 +204,11 @@ def page(r: dict, lang: str) -> str:
                  f"Только по байткоду (`{r['code']}`, хэш кода `{r['hash'][:16]}…`): без исходника и описаний автора."))
     out.append("")
     good = [p for p in r["parts"] if p["proved"]]
+    if r.get("library") and good:
+        out += [T(f"The code of the account is the library cell of this code. **Assumed, not proved:** in the libraries of every transaction the hash "
+                  f"`{r['hash']}` is that of this code or absent (anything else is a SHA-256 collision); the global version is 9 or later.",
+                  f"Код счёта — библиотечная ячейка этого кода. **Принято без доказательства:** в библиотеках каждой транзакции под хэшем "
+                  f"`{r['hash']}` лежит сам этот код или ничего (иное было бы коллизией SHA-256); глобальная версия не ниже 9."), ""]
     if not r["probe"]["complete"]:
         out += [T("**The tool could not follow every path of this code: nothing is said of the contract as a whole.** " if good else
                   "**The tool could not follow every path of this code: nothing is proved.** What it saw is below, as a hint only.",

@@ -94,13 +94,23 @@ The verdict for programs is one JSON object in `<out>.json` (`--verdict FILE`), 
 
 | status | `verdict` | what it says | read |
 |---|---|---|---|
-| 0 | `PROVED` | the theorems are in the compiled module, on the standard axioms | `theorems`, `data` |
+| 0 | `PROVED` | the theorems are in the compiled module, on the standard axioms | `theorems`, `data`, `assumed` (what is to be shown beside the verdict) |
 | 1 | `NOT PROVED` | a path ran to its end and the invariant (a rule) was not shown there | `paths` with `end` = `invariant` |
 | 3 | `STOPPED` | no such path, but some path was not followed to its end: nothing is said of the invariant | `cause` = `{"kind", "text"}`: `no-rule`, `step-budget`, `max-steps`, `timeout`, `memory`, `checker` |
 | 2 | `ERROR` | the question is wrong: usage, an Inv file that does not compile, no BOC | `cause`: `usage`, `inv` |
 
 Each of `paths` has the kind of transaction (`run`), how it ended (`end`: `invariant`, `budget`, `no-rule`, `joined`),
 the place in the code (`cell`, `bit`, `instr`), the exit code, the path condition and the goal left.
+
+`--as-library`: the code of the account is not CODE but its library cell (exotic, `02` and the hash of CODE: 23 of the 200
+codes the mainnet runs most), and the VM runs what the libraries of the transaction have under this hash. Nothing in the
+model says what that is, so the theorem assumes it, and the verdict says so beside `PROVED` (`assumed` in the JSON): *in the
+libraries of every transaction the hash ... is that of this code or absent (anything else is a SHA-256 collision)*. In the
+statement it is `TvmLean.Tx.LibHolds code` (in `keptInLibrary code`) of each collection the VM may be given (`LibsOf`: the masterchain's public
+libraries, the account's own, those of the message's `StateInit`), a premise of every step of `ReachableWith`; a lookup gives
+a cell only under its own hash (`lookupLibraryIn?_hash`), so only a second cell with the hash of the code violates it. That
+the library is there is not assumed: where it is absent the run fails and commits nothing, which is proved. The global
+version is 9 or later (assumed and said too): before it the VM started in a cell with a reference to the library cell.
 
 `--data BOC` gives the account's data: that it satisfies the invariant is proved first and the values
 of the parameters are printed. Without it the tool warns: of an account whose data does not satisfy

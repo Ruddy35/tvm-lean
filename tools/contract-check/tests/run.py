@@ -13,6 +13,7 @@ name contains one. Needs the library built (`lake build TvmLean.Proofs.Check.Dat
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import subprocess
@@ -333,6 +334,68 @@ def verdict_for_programs():
     assert v["verdict"] == "ERROR" and v["cause"]["kind"] == "inv" and "nonsense" in v["cause"]["text"], v
     check(SIMPLE, bad, "--only", "runs_bogus", "--verdict", str(f), code=2)
     assert json.loads(f.read_text())["cause"]["kind"] == "usage"
+
+
+# ---- a code kept in a library
+
+def cell_hash(bits: str, refs: tuple = (), special: bool = False) -> tuple[bytes, int]:
+    """The representation hash and the depth of a cell of level 0; `refs`: those of its references."""
+    full = bits + ("1" + "0" * (-(len(bits) + 1) % 8) if len(bits) % 8 else "")
+    data = bytes(int(full[i:i + 8], 2) for i in range(0, len(full), 8))
+    text = bytes([len(refs) + 8 * special, len(bits) // 8 + (len(bits) + 7) // 8]) + data
+    text += b"".join(d.to_bytes(2, "big") for _, d in refs) + b"".join(h for h, _ in refs)
+    return hashlib.sha256(text).digest(), max([d + 1 for _, d in refs], default=0)
+
+
+@test()
+def as_library_generated():
+    out = WORK / "lib.lean"
+    check(SIMPLE, str(EXAMPLES / "simple-wallet.lean"), "--as-library", "--no-check", "--out", str(out), code=0)
+    text = out.read_text()
+    assert "TvmLean.Tx.ReachableWith (TvmLean.Tx.keptInLibrary code)" in text and "code' = some codeCell" in text
+    assert "Assumed: in the libraries of every transaction the hash" in " ".join(text.split())
+    check(SIMPLE, str(EXAMPLES / "simple-wallet.lean"), "--as-library", "--single", code=2)
+
+
+@test()
+def as_library_false_invariant():
+    """A false invariant of an account whose code is a library cell is not proved."""
+    f = WORK / "lib-false.json"
+    check(WALLET3, str(EXAMPLES / "wallet3-seqno-zero.lean"), "--as-library", "--only", "runs_ext", "--verdict", str(f), code=1,
+          want=("NOT PROVED",), never=("\nPROVED",))
+    assert json.loads(f.read_text())["verdict"] == "NOT PROVED"
+
+
+@test()
+def as_library_assumption_used():
+    """The theorem applied to one transaction with the library and one without it (library.lean): the assumption is of
+    collections that occur, and no more is needed."""
+    out = WORK / "library-used.lean"
+    f = WORK / "library-used.json"
+    tolk = HERE.parent / "tolk"
+    got = check(str(tolk / "counter.boc"), str(tolk / "counter.lean"), "--name", "LibraryUsed", "--as-library",
+                "--out", str(out), "--verdict", str(f), code=0, want=("PROVED", "  assumed: in the libraries of every transaction"))
+    v = json.loads(f.read_text())
+    assert v["verdict"] == "PROVED" and v["assumed"] and v["code"] in v["assumed"][0] and v["assumed"][0] in got, v
+    # the address of the account: the hash of its `StateInit`
+    code = cell_hash(field(2, 8) + format(int(v["code"], 16), "0256b"), (), True)
+    data = cell_hash("100" + field(0, 8) + field(0x1111, 256) + field(5, 64))
+    init, _ = cell_hash("00110", (code, data))
+    # a configuration of the mainnet, version 15 (fixtures/replay)
+    config = REPO / "fixtures" / "replay" / "cells" / "99fbe9086d88a4a5828aecbc2373987087c8ee8540c9fb8e72b1209ee1f0e0a0.boc"
+    text = out.read_text() + (HERE / "library.lean").read_text().replace("ADDRESS", str(int.from_bytes(init, "big"))).replace(
+        "CONFIG", str(config))
+    mods = ["TvmLean.Proofs.Tx.MsgState", "TvmLean.Proofs.Tx.Example"]
+    subprocess.run(["lake", "build", *mods], cwd=REPO, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    head = "import TvmLean.Transaction.Emulate\nimport TvmLean.Proofs.Tx.MsgState\nimport TvmLean.Proofs.Tx.Example\nimport TvmLean.Proofs.Check.DataHolds\n"
+    src = WORK / "library-used-all.lean"
+    src.write_text(head + text)
+    r = subprocess.run(["lake", "env", "lean", "--tstack=65536", str(src)], cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    lines = r.stdout
+    assert r.returncode == 0, lines[-3000:]
+    assert "with the library: active true, the counter (some 12)" in lines, lines[-2000:]
+    assert "without it: active true, the counter (some 5)" in lines or "without it: active false" in lines, lines[-2000:]
+    assert "sorryAx" not in lines and lines.count("depends on axioms: [propext, Classical.choice, Quot.sound]") >= 3, lines[-2000:]
 
 
 # ---- whole proofs

@@ -94,6 +94,12 @@ values are printed: the theorem speaks of accounts whose data satisfies the inva
 nothing, however true, of one whose data does not (an invariant that cannot hold is kept by any
 code). Without `--data` a warning says so; with data not shown to satisfy it the exit status is 1.
 
+`--as-library`: the account's code is the library cell of CODE. The theorem is of accounts whose code is `codeCell`
+(`TvmLean.Tx.libraryCell code`) and of the transactions, of a global version from 9 on, whose library collections have CODE
+itself or nothing under its hash (`TvmLean.Tx.ReachableWith (TvmLean.Tx.keptInLibrary code)`, TvmLean/Proofs/Tx/Libs.lean);
+the verdict says what is assumed. The runs are those of CODE: the VM loads it before it starts, or commits nothing
+(TvmLean/Proofs/Check/CodeCell.lean).
+
 The runs of a message are stated for an ordinary message cell (`msg.special = false →`, which the
 run's `CTOS` of the message needs): `Ran` records it of every compute phase of a transaction of the
 model (TvmLean/Proofs/Tx/InMsg.lean: C++ refuses a special message cell before any phase), and
@@ -198,7 +204,7 @@ VERIFY = HERE / "Verify.lean"
 # names a parameter of the invariant may not have: `code`, `some`, `none` occur in the generated
 # statements; the tactics tell the gas of a run by the names `gl`, `gm`, `gc`
 RESERVED = {
-    "code": "the code of the contract", "some": "of `Option`", "none": "of `Option`",
+    "code": "the code of the contract", "codeCell": "the code cell of the account", "some": "of `Option`", "none": "of `Option`",
     "TvmLean": "the project's namespace", "gl": "the gas limit of a run", "gm": "the maximal gas of a run",
     "gc": "the gas credit of a run"}
 
@@ -208,14 +214,16 @@ BINDERS = ("bal", "val", "msg", "body", "addr", "tock", "data", "c4", "c5", "c",
            # of a contract with rules
            "e", "old", "inMsg", "isTock", "now", "lt", "seed", "libs", "prevBlocks", "tx", "acc", "he", "hdep", "tf",
            "sl", "cfg", "wc", "t₀", "t'", "h1", "hdep1", "hdep2", "hash", "hh", "hg", "lt'", "lt2", "sa'", "now'", "seed'",
-           "libs'", "prevBlocks'", "acc'")
+           "libs'", "prevBlocks'", "acc'", "hlib")
 
 # the constants in the statements of a contract with rules (`rule_tail`), with their namespaces: a definition of the
 # Inv file may have the short name
 RULE_NAMES = {n: "TvmLean.Tx." for n in (
     "Good", "Reader", "Account", "Reachable", "KeepsRule", "emulate", "emulateTickTock", "EmulateFinal", "DeployOK",
     "msgEnv", "tickTockEnv", "configOf", "StartsFrom", "EmulateRun", "TickTockRun", "Obeys", "ReachableWhile",
-    "CodeOrInstalled", "Accepts", "NoDeploy", "shardAccountCell")}
+    "CodeOrInstalled", "LibsOf", "keptInLibrary", "ReachableWith", "ReachableWhileWith", "KeepsRuleWith", "TickTockFinal",
+    "RunsCode.library", "RunsCode.self",
+    "Accepts", "AcceptsWith", "NoDeploy", "shardAccountCell")}
 RULE_NAMES |= {n: "TvmLean." for n in ("Cell", "Value", "BitString")}
 RULE_NAMES |= {n: "TvmLean.Check." for n in ("keepsRule_of", "noCode_of", "keepsRuleFor_of")}
 
@@ -357,10 +365,13 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
     name = args.name or re.sub(r"[^A-Za-z0-9]", "", Path(args.inv).stem.title()) or "Contract"
     ns = f"TvmLean.Contracts.Checked.{name}"
     lit, source, code_hash = cell_literal(args.code, "code", "code")
+    library = args.as_library
+    # the account's code cell, and what is assumed of what the VM is given (`keptInLibrary`)
+    cell, lib_with = ("codeCell", " (TvmLean.Tx.keptInLibrary code)") if library else ("code", "")
     params = d.get("params", "")
     pnames = binder_names(params)
     for n in pnames:
-        if n in RESERVED or n in {k[0] for k in KINDS} | {all_versions(k[0]) for k in KINDS} | {"preserves", "reachable", "codeBoc", "codeHash"}:
+        if n in RESERVED or n in {k[0] for k in KINDS} | {all_versions(k[0]) for k in KINDS} | {"preserves", "reachable", "codeBoc", "codeHash", "codeCell"}:
             die(f"a parameter of the invariant may not be named `{n}`"
                 f" ({RESERVED.get(n, 'a name of the generated module')}): rename it in the Inv file")
     P = d["invariant"]
@@ -425,6 +436,9 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
         header_imports.append("import TvmLean.Proofs.Check.Upgrade")
         if args.single:
             die("--single is not available with the line `code`")
+    if library:
+        # a code kept in a library
+        header_imports.append("import TvmLean.Proofs.Tx.CodeCell")
     for imp in imports:
         if imp not in header_imports:
             header_imports.append(imp)
@@ -440,9 +454,12 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
         extra.append(f"--cut {args.cut}")
     if args.single:
         extra.append("--single")
+    if library:
+        extra.append("--as-library")
     cmd = " \\\n      ".join([f"tools/contract-check/contract-check {source}",
                                 f"{inv_rel} --name {name}", " ".join(extra + [f"--out {out_rel}"])])
-    out = []
+    out: list[str] = []
+    joined = lambda first=0: "\n".join(map(library_docs, out[first:]) if library else out[first:])
     out.append("\n".join(header_imports) + "\n")
     fill = lambda t: textwrap.fill(t, 100, break_on_hyphens=False, break_long_words=False)
     gen = fill(f"Generated by `tools/contract-check` from `{source}` and `{inv_rel}`; do not edit, run again:")
@@ -485,6 +502,13 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
             what += "\n\n" + fill(f"The code may change: every `SETCODE` of a committed run installs a code satisfying `{code_k}` "
                                   "for the body of the message, and both are of the transactions followed while the code is "
                                   "`code` (`TvmLean.Tx.ReachableWhile`).")
+    if library:
+        what += "\n\n" + fill("The code of the account is not `code` but its library cell `codeCell` (`0x02` and the hash of `code`), "
+                              "and the VM runs what the libraries of the transaction have under this hash. Assumed: "
+                              f"{'; '.join(assumed_libraries(code_hash))}: `TvmLean.Tx.keptInLibrary code` of what the VM is given "
+                              "(`TvmLean.Tx.LibsOf`: the version, the masterchain's public libraries, the account's own, those of "
+                              "the message's `StateInit`), a premise of each step of `TvmLean.Tx.ReachableWith`. Where it is absent the "
+                              "run fails and commits nothing, which is proved.")
     out.append(f"""/-!
 # {name}: an invariant of the data over all transactions
 
@@ -498,6 +522,13 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
     out.append(f"namespace {ns}\n\nopen TvmLean\n")
     out.append("/-! ## The code -/\n")
     out.append(lit)
+    if library:
+        out.append("""-- the hash the library cell below holds is that of the BOC
+#guard code.hashBytes == codeHash
+
+/-- **The code cell of the account**: the library cell of `code`, `0x02` and its representation hash. -/
+def codeCell : Cell := TvmLean.Tx.libraryCell code
+""")
     out.append(f"/-! ## The invariant (`{inv_rel}`) -/\n")
     out.append(inv_body)
     out.append(f"end {ns}\n")
@@ -512,10 +543,11 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
     Pfull = f"({P})"
     # the premises of the obligation, and of a conclusion about the account (the constants by their
     # full names: a definition of the Inv file may have the short one)
-    prem = N(f"∀ «data» «c4» «c5», {Pfull} «data» → TvmLean.Tx.Ran code «data» «c4» «c5»")
+    ran_of = f"TvmLean.Tx.RanWith{lib_with}" if library else "TvmLean.Tx.Ran"
+    prem = N(f"∀ «data» «c4» «c5», {Pfull} «data» → {ran_of} {cell} «data» «c4» «c5»")
     hdeploy = N(f"""(«hdeploy» : ∀ «c» «si», «Init» «c» →
       TvmLean.Tx.Reader.runExact TvmLean.Tx.Account.Reader.stateInit «c» = some «si» →
-      «si».code = some code ∧ {Pfull} «si».data)""")
+      «si».code = some {cell} ∧ {Pfull} «si».data)""")
     states = N("{«configRoot» : TvmLean.Cell} {«Init» «Start» : TvmLean.Cell → Prop}")
     if args.single:
         out.append(f"""set_option maxHeartbeats 0 in
@@ -551,14 +583,15 @@ theorem preserves{pbind} : {prem} →
             stack = "TvmLean." + stack if stack.startswith("compute") else "TvmLean.Check." + stack
             if rules:
                 binders = ""
-                stmt = (f"TvmLean.Check.RunsRule code {Pfull} {N(rule_acts(code_k))}\n      {rule_fun}\n"
+                of = "TvmLean.Check.RunsRuleOf codeCell code" if library else "TvmLean.Check.RunsRule code"
+                stmt = (f"{of} {Pfull} {N(rule_acts(code_k, cell))}\n      {rule_fun}\n"
                         f"      {RULE_KINDS[thm]} {g}")
                 doc = (f"The runs of {desc}: a run that commits keeps the invariant and satisfies the rules.")
             elif code_k is None:
                 stmt = f"TvmLean.Check.RunsKeep code {Pfull} ({stack}) {g}"
                 doc = f"The runs of {desc}: a run that commits keeps the invariant."
             else:
-                acts = ("TvmLean.Acts (· = code)" if code_k == "self" else
+                acts = (f"TvmLean.Acts (· = {cell})" if code_k == "self" else
                         N(f"TvmLean.Acts (({code_k}) {'none' if thm.startswith('runs_tt') else '(some «body»)'})"))
                 stmt = f"TvmLean.Check.RunsKeepActs code {Pfull} ({acts}) ({stack}) {g}"
                 doc = (f"The runs of {desc}: a run that commits keeps the invariant, and every `SETCODE` "
@@ -597,30 +630,32 @@ theorem {thm}{pbind} : {binders}
             # of a contract with rules, what the runs of one kind give at every version (`obeys_ext`, `obeys_int`)
             kinds = [k for k in ("ext", "int") if rules and {f"runs_{k}", f"runs_{k}Old"} <= only]
             for k in kinds:
-                out.append(kind_tail(k, N, pbind, args_app, Pfull, rule_fun, code_k))
+                out.append(kind_tail(k, N, pbind, args_app, Pfull, rule_fun, code_k, library))
             out.append(f"end {ns}\n")
             out += [f"#print axioms {ns}.obeys_{k}" for k in kinds]
             parts["kinds"] = [f"obeys_{k}" for k in kinds]
-            return "\n".join(out) + "\n", ns, parts
+            return joined() + "\n", ns, parts
         tail_start = len(out)
         runs = (f"(runs_ext{args_app}) (runs_extOld{args_app}) (runs_int{args_app})\n"
                 f"    (runs_intOld{args_app}) (runs_tt{args_app}) (runs_ttOld{args_app})")
+        # the obligation from the runs of the code: the account's code cell is the code, or its library cell
+        by = lambda lemma: f"TvmLean.Check.{lemma}_ord_of (TvmLean.Tx.RunsCode.{'library (by rfl) rfl' if library else 'self (by rfl)'})"
         if rules:
-            out.append(rule_tail(ns, N, pbind, args_app, Pfull, rule_fun, runs, code_k, counter_rule(rules)))
-            parts["tail"] = "\n".join(out[tail_start:])
-            return "\n".join(out), ns, parts
+            out.append(rule_tail(ns, N, pbind, args_app, Pfull, rule_fun, runs, code_k, counter_rule(rules), library))
+            parts["tail"] = joined(tail_start)
+            return joined(), ns, parts
         if code_k is None:
             out.append(f"""/-- **Every committed run keeps the invariant** (the obligation of `Reachable.code_fixed`). -/
 theorem preserves{pbind} : {prem} →
     {Pfull} (some {N("«c4»")}) ∧ ∀ {N("«c»")}, ¬TvmLean.Tx.ActionIn {N("«c5»")} (.setCode {N("«c»")}) :=
-  TvmLean.Check.ran_preserves_ord_of (by rfl) {runs}
+  {by("ran_preserves")} {runs}
 """)
         elif code_k == "self":
             out.append(f"""/-- **Every committed run keeps the invariant and installs no other code** (the obligation of
 `Reachable.code_self`). -/
 theorem preserves{pbind} : {prem} →
-    {Pfull} (some {N("«c4»")}) ∧ ∀ {N("«c»")}, TvmLean.Tx.ActionIn {N("«c5»")} (.setCode {N("«c»")}) → {N("«c»")} = code :=
-  TvmLean.Check.ran_self_ord_of (by rfl) {runs}
+    {Pfull} (some {N("«c4»")}) ∧ ∀ {N("«c»")}, TvmLean.Tx.ActionIn {N("«c5»")} (.setCode {N("«c»")}) → {N("«c»")} = {cell} :=
+  {by("ran_self")} {runs}
 """)
         else:
             out.append(f"""/-- **Every committed run keeps the invariant**, and every `SETCODE` it commits installs a code
@@ -629,12 +664,13 @@ that the condition admits for the body of some message (`ran_installs_of`, the o
 theorem preserves{pbind} : {prem} →
     {Pfull} (some {N("«c4»")}) ∧ ∀ {N("«c»")}, TvmLean.Tx.ActionIn {N("«c5»")} (.setCode {N("«c»")}) →
       TvmLean.Check.Installable ({code_k}) {N("«c»")} :=
-  TvmLean.Check.ran_installs_ord_of (by rfl) {runs}
+  {by("ran_installs")} {runs}
 """)
     args_app = (" " + papp) if papp else ""
     if code_k is not None and code_k != "self":
-        good = N(f"""TvmLean.Tx.Good (fun «code'» «data» => («code'» = some code → {Pfull} «data») ∧
-      ∀ «c», «code'» = some «c» → «c» = code ∨ TvmLean.Check.Installable ({code_k}) «c»)""")
+        reached = f"TvmLean.Tx.ReachableWhileWith{lib_with}" if library else "TvmLean.Tx.ReachableWhile"
+        good = N(f"""TvmLean.Tx.Good (fun «code'» «data» => («code'» = some {cell} → {Pfull} «data») ∧
+      ∀ «c», «code'» = some «c» → «c» = {cell} ∨ TvmLean.Check.Installable ({code_k}) «c»)""")
         out.append(f"""/-- **The invariant while the code is `code`, and the codes it installs.** Under any configuration,
 if every start state has an active account with data satisfying the invariant when its code is
 `code`, and with the code `code` or one the condition admits, and every `StateInit` the account may
@@ -645,19 +681,20 @@ condition admits for the body of some message (`Installable`). -/
 theorem reachable{pbind} {states}
     ({N("«hstart»")} : ∀ {N("«sa», «Start» «sa»")} → {good} {N("«sa»")})
     {hdeploy}
-    {N("{«sa» : TvmLean.Cell} («h» : TvmLean.Tx.ReachableWhile «configRoot» «Init» «Start» code «sa»)")} :
+    {N("{«sa» : TvmLean.Cell} («h» : " + reached + " «configRoot» «Init» «Start» " + cell + " «sa»)")} :
     {good} {N("«sa»")} :=
-  TvmLean.Tx.ReachableWhile.good_codes {N("«hstart» «hdeploy»")} (preserves{args_app}) {N("«h»")}
+  TvmLean.Tx.ReachableWhile{"With" if library else ""}.good_codes {N("«hstart» «hdeploy»")} (preserves{args_app}) {N("«h»")}
 
 end {ns}
 
 #print axioms {ns}.reachable
 """)
         if not args.single:
-            parts["tail"] = "\n".join(out[tail_start:])
-        return "\n".join(out), ns, parts
-    good = N(f"TvmLean.Tx.Good (fun «code'» «data» => «code'» = some code ∧ {Pfull} «data»)")
-    fixed = "Reachable.code_self" if code_k == "self" else "Reachable.code_fixed"
+            parts["tail"] = joined(tail_start)
+        return joined(), ns, parts
+    reached = f"TvmLean.Tx.ReachableWith{lib_with}" if library else "TvmLean.Tx.Reachable"
+    good = N(f"TvmLean.Tx.Good (fun «code'» «data» => «code'» = some {cell} ∧ {Pfull} «data»)")
+    fixed = ("ReachableWith" if library else "Reachable") + (".code_self" if code_k == "self" else ".code_fixed")
     out.append(f"""/-- **The invariant over all transactions.** Under any configuration, if every start state has
 an active account only with the code `code` and data satisfying the invariant, and every `StateInit`
 the account may be deployed with has that code and such data, then every shard account reachable by
@@ -665,7 +702,7 @@ transactions has an active account only with the code `code` and data satisfying
 theorem reachable{pbind} {states}
     ({N("«hstart»")} : ∀ {N("«sa», «Start» «sa»")} → {good} {N("«sa»")})
     {hdeploy}
-    {N("{«sa» : TvmLean.Cell} («h» : TvmLean.Tx.Reachable «configRoot» «Init» «Start» «sa»)")} :
+    {N("{«sa» : TvmLean.Cell} («h» : " + reached + " «configRoot» «Init» «Start» «sa»)")} :
     {good} {N("«sa»")} :=
   TvmLean.Tx.{fixed} {N("«hstart» «hdeploy»")} (preserves{args_app}) {N("«h»")}
 
@@ -674,17 +711,35 @@ end {ns}
 #print axioms {ns}.reachable
 """)
     if not args.single:
-        parts["tail"] = "\n".join(out[tail_start:])
-    return "\n".join(out), ns, parts
+        parts["tail"] = joined(tail_start)
+    return joined(), ns, parts
 
 
-def rule_acts(code_k: str | None) -> str:
+def assumed_libraries(h: bytes) -> list[str]:
+    """What the theorem of a code kept in a library assumes, for its reader."""
+    return [f"in the libraries of every transaction the hash {h.hex()} is that of this code or absent "
+            "(anything else is a SHA-256 collision)",
+            "the global version is 9 or later (the network has it; before it the VM loaded such a code in another way)"]
+
+
+def library_docs(text: str) -> str:
+    """The comments of a theorem on the code `code`, for an account whose code cell is its library cell `codeCell`."""
+    def doc(m: re.Match) -> str:
+        s = re.sub(r"(the (?:account's )?code (?:is )?)`code`", r"\1`codeCell`", m.group(0))
+        if s == m.group(0):
+            return s
+        return s[:-3].rstrip() + (" The library collections of every transaction\nand its global version are those of `keptInLibrary code`: "
+                                  "under the hash of `code` they have `code` or nothing, the version is 9 or later. -/")
+    return re.sub(r"/--.*?-/", doc, text, flags=re.S)
+
+
+def rule_acts(code_k: str | None, cell: str = "code") -> str:
     """The action lists the runs of a contract with rules may commit (`RunsRule`), by the line `code`; `«e»`: the
-    environment's name (`Names`)."""
+    environment's name (`Names`); `cell`: the account's code cell."""
     if code_k is None:
         return "(fun _ => TvmLean.SafeActs)"
     if code_k == "self":
-        return "(fun _ => TvmLean.Acts (· = code))"
+        return f"(fun _ => TvmLean.Acts (· = {cell}))"
     return f"(fun «e» => TvmLean.Acts (({code_k}) «e».msgBody))"
 
 
@@ -695,15 +750,16 @@ def counter_rule(rules: list[str]) -> str | None:
 
 
 def rule_tail(ns: str, N: Names, pbind: str, args_app: str, P: str, rules: str, runs: str, code_k: str | None,
-              counter: str | None = None) -> str:
+              counter: str | None = None, library: bool = False) -> str:
     """The theorems of a contract with rules, from its runs: `keepsRule`, `reachable`, `obeys`,
-    `obeys_tickTock`, and their axioms: the binders by `N`, the constants by their full names. The codes the runs
+    `obeys_tickTock`, and their axioms: the binders by `N`, the constants by their full names. `library`: the account's
+    code is the library cell of the code, and every transaction satisfies `keptInLibrary code`. The codes the runs
     install (`KeepsRule`): none, the code itself, or those of the line `code K`; with the last the theorems are of the
     transactions while the code is `code`. With the rule `Tx.CounterGuard` (its projection `counter`) also
     `no_replay`. `Verify.lean` knows the lemmas they come from."""
     keeps = """/-- **Every committed run keeps the invariant and satisfies the rules**, in every environment. -/
-theorem keepsRule⟪B⟫ : KeepsRule code ⟪P⟫ ⟪K⟫ ⟪R⟫ :=
-  keepsRule_of (by rfl) ⟪ACTS⟫ ⟪S⟫
+theorem keepsRule⟪B⟫ : KeepsRule⟪WITH⟫ ⟪CELL⟫ ⟪P⟫ ⟪K⟫ ⟪R⟫ :=
+  keepsRule_of ⟪RUNSCODE⟫ ⟪ACTS⟫ ⟪S⟫
 
 """
     if code_k is None or code_k == "self":
@@ -714,11 +770,11 @@ transactions has an active account only with the code `code` and data satisfying
 theorem reachable⟪B⟫ {configRoot : Cell} {Init Start : Cell → Prop}
     ⟪HYPS⟫ :
     Good ⟪GOOD⟫ sa :=
-  Reachable.good_rule hstart hdeploy (keepsRule⟪A⟫) ⟪SAME⟫ h
+  ⟪OVER⟫.good_rule hstart hdeploy (keepsRule⟪A⟫) ⟪SAME⟫ h
 
 """
-        good, over = "(fun code' data => code' = some code ∧ ⟪P⟫ data)", "Reachable"
-        reached, hcode, given = "Reachable configRoot Init Start sa", "", "⟪SAME⟫ h"
+        good, over = "(fun code' data => code' = some ⟪CELL⟫ ∧ ⟪P⟫ data)", "Reachable"
+        reached, hcode, given = "Reachable⟪WITH⟫ configRoot Init Start sa", "", "⟪SAME⟫ h"
         where = "from a reachable shard account,"
     else:
         reach = """/-- **The invariant while the code is `code`.** Under any configuration, if every start state has an
@@ -729,12 +785,12 @@ installed satisfies the condition of the line `code` in the environment of that 
 theorem reachable⟪B⟫ {configRoot : Cell} {Init Start : Cell → Prop}
     ⟪HYPS⟫ :
     Good ⟪GOOD⟫ sa :=
-  ReachableWhile.good_rule hstart hdeploy (keepsRule⟪A⟫) h
+  ⟪OVER⟫.good_rule hstart hdeploy (keepsRule⟪A⟫) h
 
 """
-        good, over = "(CodeOrInstalled code ⟪P⟫ ⟪K⟫)", "ReachableWhile"
-        reached, given = "ReachableWhile configRoot Init Start code sa", "h hcode"
-        hcode = "\n    (hcode : Good (fun code' _ => code' = some code) sa)"
+        good, over = "(CodeOrInstalled ⟪CELL⟫ ⟪P⟫ ⟪K⟫)", "ReachableWhile"
+        reached, given = "ReachableWhile⟪WITH⟫ configRoot Init Start ⟪CELL⟫ sa", "h hcode"
+        hcode = "\n    (hcode : Good (fun code' _ => code' = some ⟪CELL⟫) sa)"
         where = "from a shard account reachable while its code is `code`, and which has it still,"
     obeys = """/-- **The rules over all transactions.** Under the same hypotheses, every ordinary transaction the model runs
 ⟪WHERE⟫
@@ -746,45 +802,45 @@ theorem obeys⟪B⟫ {configRoot : Cell} {Init Start : Cell → Prop}
     ⟪HYPS⟫⟪HCODE⟫
     {inMsg : Cell} {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {tx acc : Cell}
     (he : emulate configRoot sa inMsg now lt seed libs prevBlocks = .ok tx acc)
-    (hdep : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK Init tf) :
+    (hdep : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK Init tf)⟪HLIB⟫ :
     ∃ e cfg wc addr t₀ tf sl t', msgEnv configRoot sa inMsg now lt prevBlocks = some e ∧
       configOf configRoot prevBlocks = some cfg ∧ StartsFrom sa cfg wc addr .ord t₀ ∧
       EmulateRun cfg sa inMsg now lt seed libs tf sl ∧ tf.computeState sl = some (t', acc) ∧
-      Obeys code ⟪P⟫ ⟪K⟫ ⟪R⟫ e t₀ tf :=
-  ⟪OVER⟫.emulate_obeys hstart hdeploy (keepsRule⟪A⟫) ⟪GIVEN⟫ he hdep
+      Obeys ⟪CELL⟫ ⟪P⟫ ⟪K⟫ ⟪R⟫ e t₀ tf :=
+  ⟪OVER⟫.emulate_obeys hstart hdeploy (keepsRule⟪A⟫) ⟪GIVEN⟫ he hdep ⟪LIB⟫
 
 /-- The rules over all transactions, for tick-tock (`obeys`), in the environment `tickTockEnv`. -/
 theorem obeys_tickTock⟪B⟫ {configRoot : Cell} {Init Start : Cell → Prop}
     ⟪HYPS⟫⟪HCODE⟫
     {isTock : Bool} {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {tx acc : Cell}
-    (he : emulateTickTock configRoot sa isTock now lt seed libs prevBlocks = .ok tx acc) :
+    (he : emulateTickTock configRoot sa isTock now lt seed libs prevBlocks = .ok tx acc)⟪HLIBT⟫ :
     ∃ e cfg wc addr t₀ tf sl t', tickTockEnv configRoot sa isTock now lt prevBlocks = some e ∧
       configOf configRoot prevBlocks = some cfg ∧ StartsFrom sa cfg wc addr (if isTock then .tock else .tick) t₀ ∧
       TickTockRun cfg sa isTock now lt seed libs tf sl ∧ tf.computeState sl = some (t', acc) ∧
-      Obeys code ⟪P⟫ ⟪K⟫ ⟪R⟫ e t₀ tf :=
-  ⟪OVER⟫.emulateTickTock_obeys hstart hdeploy (keepsRule⟪A⟫) ⟪GIVEN⟫ he
+      Obeys ⟪CELL⟫ ⟪P⟫ ⟪K⟫ ⟪R⟫ e t₀ tf :=
+  ⟪OVER⟫.emulateTickTock_obeys hstart hdeploy (keepsRule⟪A⟫) ⟪GIVEN⟫ he ⟪LIB⟫
 
 """
     replay = """/-- **An external message that took effect once never does again** (`TvmLean.Tx.no_replay`): from a shard account where the
 invariant holds, after a transaction in which `inMsg` took effect, in no shard account reachable by transactions without a
 deployment⟪WHILE⟫ does it take effect again, unless it deploys the account anew itself. -/
-theorem no_replay⟪B⟫ {configRoot sa inMsg : Cell} (hg : Good (fun code' data => code' = some code ∧ ⟪P⟫ data) sa)
+theorem no_replay⟪B⟫ {configRoot sa inMsg : Cell} (hg : Good (fun code' data => code' = some ⟪CELL⟫ ∧ ⟪P⟫ data) sa)
     {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {acc : Cell}
-    (h1 : Accepts configRoot sa inMsg now lt seed libs prevBlocks acc)
+    (h1 : Accepts⟪WITH⟫ configRoot sa inMsg now lt seed libs prevBlocks acc)
     (hdep1 : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK NoDeploy tf)
     {hash : BitString} (hh : hash.size = 256) {lt' : Nat} {sa' : Cell}
     (h : ⟪AGAIN⟫)⟪HCODE2⟫
     {now' lt2 : Nat} {seed' : BitString} {libs' : Option Cell} {prevBlocks' : Value} {acc' : Cell}
     (hdep2 : ∀ tf sl, EmulateFinal configRoot sa' inMsg now' lt2 seed' libs' tf sl → DeployOK NoDeploy tf) :
-    ¬Accepts configRoot sa' inMsg now' lt2 seed' libs' prevBlocks' acc' :=
+    ¬Accepts⟪WITH⟫ configRoot sa' inMsg now' lt2 seed' libs' prevBlocks' acc' :=
   ⟪LEMMA⟫ (keepsRule⟪A⟫) (fun _ _ _ _ h => h⟪COUNTER⟫) hg h1 hdep1 hh h⟪GIVEN2⟫ hdep2
 
 """ if counter is not None else ""
-    again = "ReachableWhile configRoot NoDeploy (· = shardAccountCell acc hash lt') code sa'"
-    never = {"WHILE": "", "AGAIN": "Reachable configRoot NoDeploy (· = shardAccountCell acc hash lt') sa'", "HCODE2": "",
+    again = "ReachableWhile⟪WITH⟫ configRoot NoDeploy (· = shardAccountCell acc hash lt') ⟪CELL⟫ sa'"
+    never = {"WHILE": "", "AGAIN": "Reachable⟪WITH⟫ configRoot NoDeploy (· = shardAccountCell acc hash lt') sa'", "HCODE2": "",
              "LEMMA": "TvmLean.Tx.no_replay", "GIVEN2": ""} if code_k is None else {
         "WHILE": ", followed while its code is `code`, and which has it still,", "AGAIN": again,
-        "HCODE2": "\n    (hcode : Good (fun code' _ => code' = some code) sa')", "LEMMA": "TvmLean.Tx.no_replay_while", "GIVEN2": " hcode"}
+        "HCODE2": "\n    (hcode : Good (fun code' _ => code' = some ⟪CELL⟫) sa')", "LEMMA": "TvmLean.Tx.no_replay_while", "GIVEN2": " hcode"}
     end = """end ⟪NS⟫
 
 #print axioms ⟪NS⟫.reachable
@@ -793,20 +849,27 @@ theorem no_replay⟪B⟫ {configRoot sa inMsg : Cell} (hg : Good (fun code' data
 """ + ("#print axioms ⟪NS⟫.no_replay\n" if replay else "")
     hyps = """(hstart : ∀ sa, Start sa → Good ⟪GOOD⟫ sa)
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si →
-      si.code = some code ∧ ⟪P⟫ si.data)
+      si.code = some ⟪CELL⟫ ∧ ⟪P⟫ si.data)
     {sa : Cell} (h : ⟪REACHED⟫)"""
-    return rule_text(keeps + reach + obeys + replay + end, N, code_k,
-                     never | {"HYPS": hyps, "GOOD": good, "REACHED": reached, "HCODE": hcode, "OVER": over, "GIVEN": given, "WHERE": where,
+    return rule_text(keeps + reach + obeys + replay + end, N, code_k, library,
+                     never | {"HYPS": hyps, "GOOD": good, "REACHED": reached, "HCODE": hcode, "OVER": over + "With" if library else over, "GIVEN": given, "WHERE": where,
                       "SAME": "(fun _ _ h => h.elim)" if code_k is None else "(fun _ _ h => h)"},
                      {"P": P, "R": rules, "B": pbind, "A": args_app, "S": runs, "NS": ns, "COUNTER": counter})
 
 
-def rule_text(text: str, N: Names, code_k: str | None, own: dict, fields: dict) -> str:
+def rule_text(text: str, N: Names, code_k: str | None, library: bool, own: dict, fields: dict) -> str:
     """The template `text` of the theorems of a contract with rules filled in: the parts `own` first, then the binders renamed by
-    `N` and the constants given their full names, then `fields`, what comes from the Inv file, as it is."""
-    own = own | {"K": {None: "(fun _ _ => False)", "self": "(fun _ c => c = code)"}.get(code_k, "(fun e c => (⟪COND⟫) e.msgBody c)"),
+    `N` and the constants given their full names, then `fields`, what comes from the Inv file, as it is. `library`: the account's
+    code is the library cell of the code, and every transaction satisfies `keptInLibrary code`."""
+    libs_of = "\n    (hlib : ∀ tf sl, ⟪FINAL⟫ configRoot sa ⟪INPUT⟫ now lt seed libs tf sl → LibsOf (keptInLibrary code) configRoot sa libs tf)"
+    own = own | {"CELL": "codeCell" if library else "code", "WITH": "With (keptInLibrary code)" if library else "",
+                 "RUNSCODE": "(RunsCode.library (by rfl) rfl)" if library else "(RunsCode.self (by rfl))",
+                 "HLIB": libs_of.replace("⟪FINAL⟫", "EmulateFinal").replace("⟪INPUT⟫", "inMsg") if library else "",
+                 "HLIBT": libs_of.replace("⟪FINAL⟫", "TickTockFinal").replace("⟪INPUT⟫", "isTock") if library else "",
+                 "LIB": "hlib" if library else "(fun _ _ _ => TvmLean.Tx.LibsOf.trivial _ _ _ _)",
+                 "K": {None: "(fun _ _ => False)", "self": "(fun _ c => c = ⟪CELL⟫)"}.get(code_k, "(fun e c => (⟪COND⟫) e.msgBody c)"),
                  "ACTS": "(fun _ _ h => noCode_of h)" if code_k is None else "(fun _ _ h _ hc => h.setCode_of_actionIn hc)"}
-    for _ in range(3):
+    for _ in range(5):
         text = re.sub(r"⟪(\w+)⟫", lambda m: own.get(m.group(1), m.group(0)), text)
     # (not in the comments)
     parts = re.split(r"(/--.*?-/)", text, flags=re.S)
@@ -819,7 +882,8 @@ def rule_text(text: str, N: Names, code_k: str | None, own: dict, fields: dict) 
     return re.sub(r"⟪(\w+)⟫", lambda m: fields[m.group(1)], "".join(parts))
 
 
-def kind_tail(kind: str, N: Names, pbind: str, args_app: str, P: str, rules: str, code_k: str | None) -> str:
+def kind_tail(kind: str, N: Names, pbind: str, args_app: str, P: str, rules: str, code_k: str | None,
+              library: bool = False) -> str:
     """The theorem of a contract with rules from its runs of one kind of message (`--only runs_ext,runs_extOld`): one transaction
     with such a message, from any state with the code and data satisfying the invariant."""
     text = """/-- **Every transaction with ⟪WHAT⟫** the model runs from a shard account whose active account has the code `code` and data
@@ -827,19 +891,19 @@ satisfying the invariant, at any time, with any libraries and previous blocks, o
 of its inputs (`Good.emulate_obeys_for`). Nothing is said of other kinds of transaction, nor so of the states they lead to. -/
 theorem obeys_⟪KIND⟫⟪B⟫ {configRoot : Cell} {Init : Cell → Prop}
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si →
-      si.code = some code ∧ ⟪P⟫ si.data)
-    {sa : Cell} (hg : Good (fun code' data => code' = some code ∧ ⟪P⟫ data) sa)
+      si.code = some ⟪CELL⟫ ∧ ⟪P⟫ si.data)
+    {sa : Cell} (hg : Good (fun code' data => code' = some ⟪CELL⟫ ∧ ⟪P⟫ data) sa)
     {inMsg : Cell} {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {tx acc : Cell}
     (he : emulate configRoot sa inMsg now lt seed libs prevBlocks = .ok tx acc)
-    (hdep : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK Init tf) :
+    (hdep : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK Init tf)⟪HLIB⟫ :
     ∃ e cfg wc addr t₀ tf sl t', msgEnv configRoot sa inMsg now lt prevBlocks = some e ∧
       configOf configRoot prevBlocks = some cfg ∧ StartsFrom sa cfg wc addr .ord t₀ ∧
       EmulateRun cfg sa inMsg now lt seed libs tf sl ∧ tf.computeState sl = some (t', acc) ∧
-      (e.kind = .⟪MSG⟫ → Obeys code ⟪P⟫ ⟪K⟫ ⟪R⟫ e t₀ tf) :=
-  Good.emulate_obeys_for (keepsRuleFor_of (by rfl) ⟪ACTS⟫ (runs_⟪KIND⟫⟪A⟫) (runs_⟪KIND⟫Old⟪A⟫)) hdeploy hg he hdep
+      (e.kind = .⟪MSG⟫ → Obeys ⟪CELL⟫ ⟪P⟫ ⟪K⟫ ⟪R⟫ e t₀ tf) :=
+  Good.emulate_obeys_for (keepsRuleFor_of ⟪RUNSCODE⟫ ⟪ACTS⟫ (runs_⟪KIND⟫⟪A⟫) (runs_⟪KIND⟫Old⟪A⟫)) hdeploy hg he hdep ⟪LIB⟫
 
 """
-    return rule_text(text, N, code_k, {}, {"P": P, "R": rules, "B": pbind, "A": args_app, "KIND": kind,
+    return rule_text(text, N, code_k, library, {}, {"P": P, "R": rules, "B": pbind, "A": args_app, "KIND": kind,
                                            "MSG": {"ext": "external", "int": "internal"}[kind],
                                            "WHAT": {"ext": "an external message", "int": "an internal message"}[kind]})
 
@@ -1223,6 +1287,8 @@ def main() -> None:
     ap.add_argument("inv", nargs="?", help="the Inv.lean file (not with --precheck)")
     ap.add_argument("--data", help="the account's data now, a BOC like the code: whether it satisfies the "
                     "invariant is proved first (a theorem about an invariant it does not satisfy says nothing of it)")
+    ap.add_argument("--as-library", action="store_true", help="the account's code is not CODE but its library cell: CODE is "
+                    "what the masterchain's libraries have under the hash the cell holds (the theorem assumes that of them)")
     ap.add_argument("--name", help="the contract's name (namespace TvmLean.Contracts.Checked.<name>)")
     ap.add_argument("--out", help="where to write the module (default: a temporary file)")
     ap.add_argument("--verdict", help="where to write the verdict for programs, one JSON object (`verdict.py`; "
@@ -1276,7 +1342,7 @@ def main() -> None:
         import standard  # noqa: E402
         out = Path(args.out).parent if args.out else Path(tempfile.mkdtemp(prefix="contract-check-"))
         out.mkdir(parents=True, exist_ok=True)
-        extra = ["--split"] if args.split else []
+        extra = (["--split"] if args.split else []) + (["--as-library"] if args.as_library else [])
         for k in ("timeout", "cut", "step_heartbeats", "max_steps"):
             if getattr(args, k) is not None:
                 extra += ["--" + k.replace("_", "-"), str(getattr(args, k))]
@@ -1285,6 +1351,8 @@ def main() -> None:
         ap.error("the Inv.lean file is needed (or --precheck, --standard)")
     if args.split and (args.module or args.single):
         ap.error("--split checks the runs in parts: not with --module or --single")
+    if args.as_library and args.single:
+        ap.error("--single is of a code that is an ordinary cell: not with --as-library")
     if args.single and args.only:
         ap.error("--single proves one theorem for all kinds of transaction: not with --only")
     if args.only:
@@ -1334,7 +1402,8 @@ def main() -> None:
          {"verdict": "NOT PROVED", "cause": {"kind": "verify", "text": msg}, "paths": []})
     write_verdict(VERDICT_FILE[0], v | {
         "name": ns, "code": h.hex(), "seconds": round(dt, 1), "only": only_kinds(args) if args.only else None,
-        "theorems": [f"{ns}.{t}" for t in theorems] if ok else [], "data": data_ok})
+        "theorems": [f"{ns}.{t}" for t in theorems] if ok else [], "data": data_ok,
+        "assumed": assumed_libraries(h) if args.as_library else []})
     if not ok:
         cause = f": {v['cause']['text'].splitlines()[0]}" if v["verdict"] == "STOPPED" and v["paths"] else ""
         print(f"{v['verdict']} ({dt:.0f} s): {ns}{cause} (the checker's output: {side.with_suffix('.log')}; "
@@ -1345,7 +1414,12 @@ def main() -> None:
               f"{ns}.{{{','.join(theorems)}}}\n  {msg}")
     else:
         print(f"PROVED ({dt:.0f} s): {', '.join(ns + '.' + t for t in theorems)}\n  {msg}")
-    print(f"  the code: {h.hex()} ({base64.b64encode(h).decode()})")
+    if args.as_library:
+        for what in assumed_libraries(h):
+            print(f"  assumed: {what}")
+        print(f"  the account's code: the library cell with the hash {h.hex()} ({base64.b64encode(h).decode()})")
+    else:
+        print(f"  the code: {h.hex()} ({base64.b64encode(h).decode()})")
     if data_ok:
         print("  the account's data given satisfies the invariant (above)")
     elif data_ok is None:

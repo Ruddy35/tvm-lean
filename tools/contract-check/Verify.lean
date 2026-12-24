@@ -22,6 +22,10 @@ in its place. For each theorem, `<params>` the number of the invariant's paramet
   `RunsRule` in the environments of its kind;
 * no declaration left in the module rests on `sorry`, used by these theorems or not (nor one of the modules of
   its directory that it imports: `--split` compiles the runs beside it);
+* a module with `<namespace>.codeCell` is about an account whose code is the library cell of `code` (`--as-library`):
+  `codeCell` must be `TvmLean.Tx.libraryCell` of `code`, the theorems are then of the code cell `codeCell` and of the
+  transactions that satisfy `TvmLean.Tx.keptInLibrary code` (`ReachableWith.code_fixed` and the like,
+  `LibsOf` of the transaction of `obeys`), and nothing else is assumed; without it the libraries and the version are any;
 * `current_data`: the witnesses of its `∃` are printed (the values of the parameters).
 
 `--recheck`: every declaration of the module sent to the kernel again (`Lean.Environment.replay`): an
@@ -61,8 +65,9 @@ def restsOnSorry (env : Environment) (own : Array Name) : Option String := Id.ru
 
 /-- The statement of `reachable`, after the parameters, against the lemma it comes from: the binders of
 the lemma are those of the statement, but `C` (the constant `code`), those the statement does not
-have (`hrun`, ...) and the predicates, which unify. -/
-def matchLemma (thm : String) (lemmaName code : Name) (ty : Expr) : MetaM (Option String) := do
+have (`hrun`, ...) and the predicates, which unify. `lib`: what is assumed of the libraries and the version, if anything (else
+the premise `hlib` of the lemma, of any, is not in the statement). -/
+def matchLemma (thm : String) (lemmaName code : Name) (lib : Option Expr) (ty : Expr) : MetaM (Option String) := do
   let some info := (← getEnv).find? lemmaName | return some s!"no {lemmaName}"
   forallTelescope ty fun xs concl => do
     let names ← xs.mapM fun x => return (← x.fvarId!.getDecl).type
@@ -73,6 +78,8 @@ def matchLemma (thm : String) (lemmaName code : Name) (ty : Expr) : MetaM (Optio
       let .forallE n d b _ := lem | break
       if n == `C then
         lem := b.instantiate1 (mkConst code)
+      else if n == `Lib then
+        lem := b.instantiate1 (lib.getD (mkConst `TvmLean.Tx.LibCond.any))
       else if lemmaName == `TvmLean.Tx.Good.emulate_obeys_for && n == `k then
         -- the kind of the message, by the theorem's name
         let kind := mkConst (if thm == "obeys_ext" then `TvmLean.Tx.MsgKind.external else `TvmLean.Tx.MsgKind.internal)
@@ -80,7 +87,7 @@ def matchLemma (thm : String) (lemmaName code : Name) (ty : Expr) : MetaM (Optio
         lem := b.instantiate1 k
       else if [`P, `K, `Spec, `R].contains n || [`TvmLean.Tx.no_replay, `TvmLean.Tx.no_replay_while].contains lemmaName && [`s, `w, `q].contains n then
         lem := b.instantiate1 (← mkFreshExprMVar d)
-      else if [`hrun, `hkeep, `hset, `hself, `hK, `hR].contains n then
+      else if [`hrun, `hkeep, `hset, `hself, `hK, `hR].contains n || (n == `hlib && lib.isNone) then
         skipped := skipped.push n
         if b.hasLooseBVar 0 then return some s!"{lemmaName}: {n}"
         lem := b.lowerLooseBVars 1 1
@@ -95,12 +102,17 @@ def matchLemma (thm : String) (lemmaName code : Name) (ty : Expr) : MetaM (Optio
     return none
 
 /-- The statement of `runs_*`, after the parameters. -/
-def matchRuns (thm : String) (code : Name) (ty : Expr) : MetaM (Option String) := do
+def matchRuns (thm : String) (code : Name) (library : Bool) (ty : Expr) : MetaM (Option String) := do
   forallTelescope ty fun xs concl => do
     let c := concl.getAppFn.constName?.getD .anonymous
     let args := concl.getAppArgs
     -- a contract with rules: any environment of its kind of transaction, nothing else assumed
-    if c == `TvmLean.Check.RunsRule && args.size == 6 then
+    -- (of an account whose code is a library cell: `MYCODE` gives that cell)
+    let rules := if c == `TvmLean.Check.RunsRule && args.size == 6 && !library then some args
+      else if library && c == `TvmLean.Check.RunsRuleOf && args.size == 7 && args[0]! == mkConst (code.getPrefix ++ `codeCell) then
+        some (args.eraseIdx! 0)
+      else none
+    if let some args := rules then
       unless args[0]! == mkConst code do return some s!"it is not about the code {code}"
       unless xs.isEmpty do return some "an extra hypothesis"
       let kind := if thm.startsWith "runs_ext" then `TvmLean.Tx.MsgKind.external else `TvmLean.Tx.MsgKind.internal
@@ -152,12 +164,20 @@ def checkStatement (thm : String) (ns : Name) (params : Nat) (ty : Expr) : MetaM
   if thm == "current_data" then return none
   forallBoundedTelescope ty params fun xs body => do
     unless xs.size == params do return some s!"it has {xs.size} parameters, not {params}"
-    if thm.startsWith "runs_" then return ← matchRuns thm (ns ++ `code) body
-    let lemmas := if thm == "reachable" then [`TvmLean.Tx.Reachable.code_fixed, `TvmLean.Tx.Reachable.code_self,
-        `TvmLean.Tx.ReachableWhile.good_codes, `TvmLean.Tx.Reachable.good_rule, `TvmLean.Tx.ReachableWhile.good_rule]
-      else if thm == "obeys" then [`TvmLean.Tx.Reachable.emulate_obeys, `TvmLean.Tx.ReachableWhile.emulate_obeys]
+    -- the account's code is a library cell: that of `code`, whatever the module says
+    let library := (← getEnv).contains (ns ++ `codeCell)
+    if library then
+      let some (.defnInfo d) := (← getEnv).find? (ns ++ `codeCell) | return some "codeCell is not a definition"
+      unless d.value == mkApp (mkConst `TvmLean.Tx.libraryCell) (mkConst (ns ++ `code)) do
+        return some "codeCell is not the library cell of the code"
+    let cell := if library then ns ++ `codeCell else ns ++ `code
+    let lib := if library then some (mkApp (mkConst `TvmLean.Tx.keptInLibrary) (mkConst (ns ++ `code))) else none
+    if thm.startsWith "runs_" then return ← matchRuns thm (ns ++ `code) library body
+    let lemmas := if thm == "reachable" then [`TvmLean.Tx.ReachableWith.code_fixed, `TvmLean.Tx.ReachableWith.code_self,
+        `TvmLean.Tx.ReachableWhileWith.good_codes, `TvmLean.Tx.ReachableWith.good_rule, `TvmLean.Tx.ReachableWhileWith.good_rule]
+      else if thm == "obeys" then [`TvmLean.Tx.ReachableWith.emulate_obeys, `TvmLean.Tx.ReachableWhileWith.emulate_obeys]
       else if thm == "obeys_tickTock" then
-        [`TvmLean.Tx.Reachable.emulateTickTock_obeys, `TvmLean.Tx.ReachableWhile.emulateTickTock_obeys]
+        [`TvmLean.Tx.ReachableWith.emulateTickTock_obeys, `TvmLean.Tx.ReachableWhileWith.emulateTickTock_obeys]
       else if thm == "obeys_ext" || thm == "obeys_int" then [`TvmLean.Tx.Good.emulate_obeys_for]
       else if thm == "no_replay" then [`TvmLean.Tx.no_replay, `TvmLean.Tx.no_replay_while] else []
     unless lemmas.isEmpty do
@@ -165,7 +185,7 @@ def checkStatement (thm : String) (ns : Name) (params : Nat) (ty : Expr) : MetaM
       for l in lemmas do
         if (← getEnv).contains l then
           let s ← saveState
-          match ← (try matchLemma thm l (ns ++ `code) body catch ex => return some (← ex.toMessageData.toString)) with
+          match ← (try matchLemma thm l cell lib body catch ex => return some (← ex.toMessageData.toString)) with
           | none => return none
           | some w => why := why ++ s!"; {w}"
           s.restore
