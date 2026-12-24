@@ -382,6 +382,10 @@ from its inputs (`msgEnv`). So a path cannot be missing: a path the exploration 
   TvmLean/Proofs/Layout/Header.lean), so a contract that parses `in_msg_full` reads the sender, the value, `fwd_fee` of the
   environment, as one that takes them from `c7` (`INMSG_SRC`) does; of `c7` it knows what the network puts there
   (`Env.Params`);
+* an instruction on a dictionary the run does not know leaves any value its kind allows, and the path keeps what it was asked and
+  what it gave (`Framed.Found`: "`cell1` is the value of the dictionary `field3` at the key ..."): an address found in a
+  dictionary of the data is a right like a stored one. After a `COMMIT` its exceptions end the run with what was
+  committed, whichever they are: one path "the state of the `COMMIT` stays, with any exit code", not one for each;
 * a place the exploration does not go on from (an instruction without a specification, a step over
   `--step-heartbeats`, the steps of `--max-steps` or the time of `--seconds` used up) is a path too, `unmapped`: "the
   run commits what it commits from this state". The page and the last lines of the output say where. So a map cut short
@@ -398,6 +402,9 @@ from its inputs (`msgEnv`). So a path cannot be missing: a path the exploration 
   random, or `--message` for external ones and `--body` for internal ones, as they are and changed a little; senders at
   random, from the data and `--address`): each run that commits must be on exactly one path, with its exit code, data
   and actions. A path with a variable that its equations do not give (what came out of a dictionary) is counted apart.
+* `--runs N`: N runs of the model for each path, built out of its conditions (tools/contract-map/cases.py: the equations
+  solved, a signature made with a key drawn there): which paths were taken. One never taken may need more than the page says, or never
+  happen.
 
 `python3 tools/contract-map/tests/run.py` tests the words, with `--full` also the maps of `vault` and of `vaultbug`, the same
 contract with a message that lets anyone set the owner: the page of the second must say so, that of the first must not.
