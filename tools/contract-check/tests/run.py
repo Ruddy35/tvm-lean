@@ -64,12 +64,15 @@ def inv(name: str, text: str) -> str:
     return str(path)
 
 
-def boc(bits: str) -> str:
-    """A BOC of one ordinary cell with these bits, in base64 as `tools/boc2lean` reads it."""
-    full = bits + ("1" + "0" * (-(len(bits) + 1) % 8) if len(bits) % 8 else "")
-    data = bytes(int(full[i:i + 8], 2) for i in range(0, len(full), 8))
-    cell = bytes([0, len(bits) // 8 + (len(bits) + 7) // 8]) + data
-    raw = bytes.fromhex("b5ee9c72") + bytes([0x01, 0x01, 1, 1, 0, len(cell), 0]) + cell
+def boc(*cells: str) -> str:
+    """A BOC of ordinary cells with these bits, each with a reference to the next, in base64 as `tools/boc2lean` reads it."""
+    body = b""
+    for k, bits in enumerate(cells):
+        full = bits + ("1" + "0" * (-(len(bits) + 1) % 8) if len(bits) % 8 else "")
+        data = bytes(int(full[i:i + 8], 2) for i in range(0, len(full), 8))
+        last = k + 1 == len(cells)
+        body += bytes([0 if last else 1, len(bits) // 8 + (len(bits) + 7) // 8]) + data + (b"" if last else bytes([k + 1]))
+    raw = bytes.fromhex("b5ee9c72") + bytes([0x01, 0x01, len(cells), 1, 0, len(body), 0]) + body
     return "b64:" + base64.b64encode(raw).decode()
 
 
@@ -353,6 +356,20 @@ def data_bounds_a_parameter():
     data = boc("1" + field(7, 32) + field(5, 32) + field(KEY, 256) + "0")
     check(f"{CODES}#wallet5.code", f, "--only", "runs_tt", "--data", data, code=0,
           want=(r"satisfies the invariant \(proved\), with key = .*wid = 5, n = 7",), never=("WARNING",))
+
+
+@test()
+def data_with_a_dictionary():
+    # the extensions of wallet v5, the old queries of the highload wallet v2: well formed, every value empty
+    check(f"{CODES}#wallet5.code", str(EXAMPLES / "wallet5.lean"), "--only", "runs_tt", "--data", f"{CODES}#wallet5.data.ext",
+          code=0, want=(r"satisfies the invariant \(proved\)",), never=("WARNING",))
+    hl = str(EXAMPLES / "highload-wallet-v2.lean")
+    check(f"{CODES}#highload2.code", hl, "--only", "runs_tt", "--data", f"{CODES}#highload2.data.seen", code=0,
+          want=(r"satisfies the invariant \(proved\)",), never=("WARNING",))
+    # a reference that is no dictionary
+    check(f"{CODES}#wallet5.code", str(EXAMPLES / "wallet5.lean"), "--only", "runs_tt", "--data",
+          boc("1" + field(7, 32) + field(5, 32) + field(KEY, 256) + "1", ""), code=1,
+          want=("NOT SHOWN to satisfy", "Dict.WF"))
 
 
 @test()

@@ -1,5 +1,6 @@
 import TvmLean.Proofs.Check.Tactic
 import TvmLean.Proofs.Layout.Field
+import TvmLean.Proofs.Exec.Dict.Check
 
 /-!
 # Does the data the account has now satisfy the invariant?
@@ -16,7 +17,8 @@ bits of the cell: the equation of the data with the layout the invariant gives i
 right, `matchBits`; a length written before the field it counts (`natToBits (len x) 4 ++ natToBits x
 (len x * 8)`, an amount as `Coins`) is known when the field is read. The equation with the values
 found and the other conditions are then proved: closed facts, checked by the kernel. A parameter that a field
-only bounds (`n ≤ seqno`) gets the field's value.
+only bounds (`n ≤ seqno`) gets the field's value. That a dictionary of the data is well-formed (`Dict.WF`) and what its
+values are (`Dict.Vals`, of a property that can be decided) is shown by looking at all its nodes (`Dict.check`).
 
 An invariant in the vocabulary of layouts (`Layout.Starts data [.stdAddr owner, .coins x]`,
 TvmLean/Proofs/Layout/Field.lean) is read field by field (`readFields`), each as the instruction that loads
@@ -186,6 +188,8 @@ set_option Elab.async false in
 fast_twin TvmLean.Layout.refsOf
 set_option Elab.async false in
 fast_twin TvmLean.Check.okField
+set_option Elab.async false in
+fast_twin TvmLean.Dict.check
 
 /-- The unknowns of the fields `fs` (terms) read from the cell `c`, whose reference `i` is the term
 `ref i`: the bits and references read. The error says which field the cell does not have. -/
@@ -330,10 +334,36 @@ def isCellEq (ty : Expr) : MetaM Bool := do
   let α ← if α.isAppOfArity ``Option 1 then whnfR α.appArg! else pure α
   return α.isConstOf ``Cell
 
+/-- A proof of `Dict.WF (some c) n` or `Dict.Vals Q (some c) n` for a dictionary written out: its nodes looked at, natively
+and then by the kernel. -/
+def dictHolds? (ty : Expr) : MetaM (Option Expr) := do
+  unless Exec.isClosed ty && (ty.isAppOfArity ``Dict.WF 2 || ty.isAppOfArity ``Dict.Vals 3) do return none
+  let args := ty.getAppArgs.reverse
+  let root ← whnfR args[1]!
+  unless root.isAppOfArity ``Option.some 2 do return none
+  let c := root.appArg!
+  let n ← Exec.evalNat args[0]!
+  let nE := mkNatLit n
+  let fuel := mkNatLit (n + 1)
+  let P ← withLocalDeclD `v (mkConst ``Cell) fun v => do
+    mkLambdaFVars #[v] (← if ty.isAppOfArity ``Dict.WF 2 then pure (mkConst ``Bool.true) else mkDecide (mkApp args[2]! v).headBeta)
+  let good := mkApp4 (mkConst ``Dict.check) P fuel c nE
+  unless ← Exec.evalBool good do return none
+  let h ← Fast.fastRflProof (← mkEq good (mkConst ``Bool.true))
+  if ty.isAppOfArity ``Dict.WF 2 then
+    return some (← mkExpectedTypeHint (mkApp5 (mkConst ``Dict.WF.of_check) c nE P fuel h) ty)
+  let hP ← withLocalDeclD `v (mkConst ``Cell) fun v => do
+    withLocalDeclD `h (← mkEq (mkApp P v).headBeta (mkConst ``Bool.true)) fun h => do
+      mkLambdaFVars #[v, h] (← mkAppM ``of_decide_eq_true #[h])
+  return some (← mkExpectedTypeHint (mkAppN (mkConst ``Dict.Vals.of_check) #[c, nE, args[2]!, P, hP, fuel, h]) ty)
+
 /-- One proof of a condition once the unknowns are assigned: a closed equation or proposition by the
 kernel, else the closers of the ends of the paths. -/
 def closeHolds (g : MVarId) (args : Array Syntax) : TacticM Bool := g.withContext do
   let ty ← instantiateMVars (← g.getType)
+  if let some pf ← dictHolds? ty then
+    g.assign pf
+    return true
   if let some _ := ty.eq? then
     if Exec.isClosed ty then
       let s ← saveState
@@ -399,7 +429,7 @@ def solveLayout (g : MVarId) (ty : Expr) : MetaM Unit := g.withContext do
     g.assign (← mkAppM ``starts_of #[rest, restRefs, h1, h2, h3, h4])
 
 /-- The conditions of the goal `g`: `∃` given unknowns as witnesses, `∧` taken apart, the definitions
-`names` unfolded; of a disjunction the first case that `solve` shows whole, else the second one. -/
+`names` and the predicates of the invariant's file unfolded; of a disjunction the first case that `solve` shows whole, else the second one. -/
 def splitConds (args : Array Syntax) (names : Array Name) (solve : MVarId → TacticM (Array MVarId))
     (g : MVarId) : (depth : Nat := 256) → TacticM (Array MVarId)
   | 0 => return #[g]
@@ -434,7 +464,7 @@ def splitConds (args : Array Syntax) (names : Array Name) (solve : MVarId → Ta
       solveLayout g ty
       return #[]
     if let .const n _ := ty.getAppFn then
-      if names.contains n then
+      if names.contains n || isUserDef (← getEnv) n then
         if let some ty' ← unfoldDefinition? ty then
           return ← splitConds args names solve (← g.replaceTargetDefEq ty'.headBeta) depth
     return #[g]
