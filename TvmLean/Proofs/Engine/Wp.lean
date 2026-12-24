@@ -1,14 +1,14 @@
-import TvmLean.Proofs.Engine.Sym
+import TvmLean.Proofs.Engine.Handler
 
 /-!
 # The engine: what is left to prove of an instruction
 
 `Rule i w`: whatever `w K K' s` says, if every state `K` or `K'` holds of is good, the instruction `i` run in a
-state `s` stands for is fine (`Framed.Fine`: an exception ends the run without a commit, after a success the
+state `s` stands for is fine (`FineH`: an exception goes to a handler that is, after a success the
 run goes on in a good state). `w` is made of the functions below, one for each primitive of the
 handlers (`popIntK` for `VM.popInt`, ...), in the order of the handler, each with its theorem (`..._bind`), so
 that a rule is proved along the handler. They are written with one match each, for the kernel evaluates them;
-a branch that ends in an exception is `True`: nothing to prove.
+a branch that ends in an exception is `True`: the handler is shown to be fine once (Handler.lean).
 -/
 
 namespace TvmLean.Engine
@@ -17,11 +17,11 @@ open TvmLean Framed
 
 /-! ## Programs of the VM on a symbolic state -/
 
-/-- An exception `e` with the state `y` ends the run without a commit. `x₀`: the state the instruction started
-from, `R` the libraries refused in the step. -/
+/-- An exception `e` with the state `y`, for the handler of the state `x₀` the instruction started from. `R`: the libraries refused in the
+step. -/
 def Err (x₀ : VmState) (R : Array BitString) (e : Excno) (y : VmState) : Prop :=
   y.cstate = x₀.cstate ∧ y.librariesRefused = R ∧ (x₀.maxLibraryLoads = none → y.librariesMissed = #[]) ∧
-    2 ≤ e.toInt ∧ y.regs.c2 = .excQuit
+    2 ≤ e.toInt ∧ SameEnv x₀ y
 
 /-- The outcome `m` of a program of the VM: an exception that ends the run, or a value and a state of which `Q`
 holds. -/
@@ -33,7 +33,15 @@ def Out {α : Type} (x₀ : VmState) (R : Array BitString) (m : Except Excno α 
 /-- The state `x` inside an instruction, `s` its symbolic state. -/
 structure Here (Γ : Ctx) (x₀ : VmState) (R : Array BitString) (s : SState) (x : VmState) : Prop where
   den : Den Γ s x
-  c2 : x.regs.c2 = .excQuit
+  env : SameEnv x₀ x
+  com : x.cstate = x₀.cstate
+  mll₀ : x₀.maxLibraryLoads = Γ.mll
+  refused : x.librariesRefused = R
+  missed : Γ.mll = none → x.librariesMissed = #[]
+
+/-- The state `x` after an instruction: as `Here`, with any handler. -/
+structure After (Γ : Ctx) (x₀ : VmState) (R : Array BitString) (s : SState) (x : VmState) : Prop where
+  den : Den Γ s x
   com : x.cstate = x₀.cstate
   mll₀ : x₀.maxLibraryLoads = Γ.mll
   refused : x.librariesRefused = R
@@ -41,26 +49,34 @@ structure Here (Γ : Ctx) (x₀ : VmState) (R : Array BitString) (s : SState) (x
 
 /-- What an instruction has to lead to: a state that is good later. -/
 def Next (Γ : Ctx) (x₀ : VmState) (R : Array BitString) (n : Nat) (y : VmState) : Prop :=
-  ∃ s, Here Γ x₀ R s y ∧ Later Γ n s
+  ∃ s, After Γ x₀ R s y ∧ Later Γ n s
 
 abbrev Wp := Ctx → (SState → Prop) → (SState → Prop) → SState → Prop
 
 /-- The run is in the code: the continuation the rest of the code of an instruction is. -/
 def SState.InCode (s : SState) : Prop := ∃ (r : Slice) (c : Code r), s.cc = .code r c .none
 
+/-- The handler of the exceptions of the instruction that runs in `s` is fine. -/
+structure SState.Handled (s : SState) (Γ : Ctx) (n : Nat) : Prop where
+  ok : Handler Γ n s.c2
+  ch : s.ch = 0
+
+theorem SState.Handled.setStack {s : SState} {Γ : Ctx} {n : Nat} (h : s.Handled Γ n) (l : List SVal) : (s.setStack l).Handled Γ n := by
+  cases s; exact ⟨h.ok, h.ch⟩
+
 /-- The rule `w` for the instruction `i`. -/
 def Rule (i : Instr) (w : Wp) : Prop :=
   ∀ (Γ : Ctx) (n : Nat) (K K' : SState → Prop), Γ.Ok → (∀ s, K s → Later Γ n s) → (∀ s, K' s → Later Γ n s) →
-    ∀ (s : SState) (x₀ : VmState) (R : Array BitString) (x : VmState), Here Γ x₀ R s x → s.InCode → w Γ K K' s →
+    ∀ (s : SState) (x₀ : VmState) (R : Array BitString) (x : VmState), Here Γ x₀ R s x → s.InCode → s.Handled Γ n → w Γ K K' s →
       Out x₀ R (ExceptT.run (execInstr i) x) (fun _ y => Next Γ x₀ R n y)
 
-theorem Out.fine {Γ : Ctx} {x₀ : VmState} {R : Array BitString} {n : Nat} {m : Except Excno Unit × VmState}
-    (h : Out x₀ R m (fun _ y => Next Γ x₀ R n y)) : Fine Γ.P x₀.cstate n R x₀.maxLibraryLoads m := by
+theorem Out.fine {Γ : Ctx} {x₀ : VmState} {R : Array BitString} {n : Nat} {m : Except Excno Unit × VmState} (hr : RaiseOk Γ.P n x₀)
+    (h : Out x₀ R m (fun _ y => Next Γ x₀ R n y)) : FineH Γ.P x₀.cstate n R x₀.maxLibraryLoads m := by
   rcases m with ⟨_ | _, y⟩
   · obtain ⟨h1, h2, h3, h4, h5⟩ := h
-    exact Fine.error h1 h2 h3 h4 h5
+    exact ⟨h1, h2, h3, hr _ _ R h5 h2 h3 h4⟩
   · obtain ⟨s, hs, hl⟩ := h
-    refine Fine.ok hs.com hs.refused (by rw [hs.mll₀]; exact hs.missed) ?_
+    refine ⟨hs.com, hs.refused, by rw [hs.mll₀]; exact hs.missed, ?_⟩
     intro g lc ll ck m hm
     have hd := hs.den
     exact hl.good m hm _ ⟨hd.stack, hd.regs, hd.cc, hd.cp, hd.gv, hd.libs, hd.mll, hd.chain, hd.com⟩ rfl rfl
@@ -90,10 +106,10 @@ theorem Out.mono {m : Except Excno α × VmState} {Q' : α → VmState → Prop}
 /-- An exception in a state that differs in the stack (and the gas) only. -/
 theorem Here.err (h : Here Γ x₀ R s x) {e : Excno} (he : 2 ≤ e.toInt) (l : Stack) :
     Err x₀ R e { x with stack := l } :=
-  ⟨h.com, h.refused, by rw [h.mll₀]; exact h.missed, he, h.c2⟩
+  ⟨h.com, h.refused, by rw [h.mll₀]; exact h.missed, he, h.env⟩
 
 theorem Here.err' (h : Here Γ x₀ R s x) {e : Excno} (he : 2 ≤ e.toInt) : Err x₀ R e x :=
-  ⟨h.com, h.refused, by rw [h.mll₀]; exact h.missed, he, h.c2⟩
+  ⟨h.com, h.refused, by rw [h.mll₀]; exact h.missed, he, h.env⟩
 
 theorem setStack_ch (l : List SVal) : (s.setStack l).ch = s.ch := by cases s; rfl
 theorem setStack_cc (l : List SVal) : (s.setStack l).cc = s.cc := by cases s; rfl

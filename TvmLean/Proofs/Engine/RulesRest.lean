@@ -15,7 +15,7 @@ def wNot : Wp := fun _ K _ s => popK s.stack fun v l => match v with
   | .flag p d => K (s.setStack (.flag (¬p) (@instDecidableNot p d) :: l))
   | v => finK v fun n => Fits n → K (s.setStack (.int (-n - 1) :: l))
 theorem not_rule : Rule .not_ wNot := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   have key : ∀ (m : Int) (S : Stack), x.stack = S.push (.int (.num m)) → (Fits m) →
       ExceptT.run (execInstr .not_) x = (.ok (), { x with stack := S.push (.int (.num (-m - 1))) }) := fun m S hs hf => Spec.not_ x S m hf hs
   have bad : ∀ (m : Int) (S : Stack), x.stack = S.push (.int (.num m)) → ¬Fits m →

@@ -38,11 +38,6 @@ theorem concatK_eq {a b : List SVal} {f : List SVal → Prop} (h : concatK a b f
   | nil => exact h
   | cons v a ih => exact ih (f := fun l => f (v :: l)) h
 
-theorem denStack_append (a b : List SVal) : denStack (a ++ b) = denStack b ++ denStack a := by
-  induction a with
-  | nil => simp [denStack]
-  | cons v a ih => rw [List.cons_append, denStack, ih, denStack, Array.append_push]
-
 theorem denStack_drop {l : List SVal} {n : Nat} (hn : n ≤ l.length) :
     (denStack l).take ((denStack l).size - n) = denStack (l.drop n) := by
   have h : denStack l = denStack (l.drop n) ++ denStack (l.take n) := by rw [← denStack_append, List.take_append_drop]
@@ -81,7 +76,7 @@ theorem block_rule {i : Instr} {w : List SVal → (List SVal → Prop) → Prop}
       ExceptT.run (execInstr i) x = (.ok (), { x with stack := denStack (g l) }))
     (e2 : ∀ (x : VmState) (l : List SVal), x.stack = denStack l → ¬d ≤ l.length → ExceptT.run (execInstr i) x = (.error .stkUnd, x)) :
     Rule i (fun _ K _ s => w s.stack fun l => K (s.setStack l)) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw'
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw'
   have hs := h.den.stack
   by_cases hd : d ≤ s.stack.length
   · rw [e1 x _ hs hd]
@@ -116,7 +111,7 @@ theorem blkSwap_rule (k n : Nat) : Rule (.blkSwap k n) (wBlkSwap k n) := by
   · vm_open; rw [VM.run_ite, if_neg (by rw [hs, denStack_size]; omega)]; rfl
 
 theorem xchg_rule (x y : Nat) : Rule (.xchg x y) (wStk [.swap x y]) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R st h hc hw
+  intro Γ n K K' hΓ hK hK' s x₀ R st h hc hH hw
   vm_open
   split
   · exact h.err' (e := .invOpcode) (by decide)

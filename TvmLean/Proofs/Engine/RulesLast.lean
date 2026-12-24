@@ -1,5 +1,7 @@
 import TvmLean.Proofs.Engine.RulesTuple
 import TvmLean.Proofs.Exec.Spec.ContSave
+import TvmLean.Proofs.Exec.FineMinMax
+import TvmLean.Proofs.Exec.Spec.DictNearEmpty
 
 /-!
 # The engine: saved registers by number, the least and greatest keys of dictionaries, method calls, `THROWANY`
@@ -91,6 +93,13 @@ theorem save_define {k k' : SCont} {f : SRegs → Option SRegs} {i : Nat} {v : V
       have h2 := hf _ _ hr
       simp only [SCont.den, Continuation.defineCtr, Continuation.forceCdata, h2]; rfl
     · cases h
+  | clo t c r l =>
+    simp only [SCont.save] at h
+    split at h
+    · rename_i r' hr; cases h
+      have h2 := hf _ _ hr
+      simp only [SCont.den, Continuation.defineCtr, Continuation.forceCdata, h2]; rfl
+    · cases h
   | _ => exact gen h (by simp only [SCont.den, Continuation.forceCdata])
 
 def wSaveCtr (k : Nat) : Wp := fun _ K _ s => match s.c0.save (·.defAt (k &&& 15) s) with
@@ -155,21 +164,97 @@ def valK (byRef : Bool) (f : SVal → Prop) : Prop := match byRef with
   | true => ∀ c : Cell, f (.cell c)
   | false => ∀ (c : Cell) (b r : Nat), f (.slice c b 0 r)
 
+/-- The new root `o` of a stack that a `REM` leaves. -/
+def RemShape (o : Option Cell) (s s' : Stack) : Prop :=
+  (∃ f : Int, s' = (s.push (rootValue o)).push (.int (.num f))) ∨
+    ∃ (v k : Value) (f : Int), s' = (((s.push (rootValue o)).push v).push k).push (.int (.num f))
+
+theorem remMinMax_wf {a : Nat} (hrm : a &&& 16 = 16) {x y : VmState} (h : ExceptT.run (execInstr (.dictGetMinMax a)) x = (.ok (), y)) {s : Stack}
+    {r : Option Cell} {m : Nat} (hs : x.stack = (s.push (rootValue r)).push (.int (.num m))) (hm : m ≤ 256) (hwf : Dict.WF r m)
+    {o : Option Cell} (ho : RemShape o s y.stack) : Dict.WF o m := by
+  cases r with
+  | none =>
+    -- nothing to take: the root stays
+    have hb : (0 : Int) ≤ m ∧ (m : Int) ≤ (if (a &&& 4) = 4 then (if (a &&& 2) = 2 then 256 else 257) else 1023) := by
+      split <;> (try split) <;> omega
+    rw [Spec.dictGetMinMax_empty x s m a hs (decide_eq_true hb), if_pos (decide_eq_true hrm)] at h
+    have hy : y.stack = (s.push (rootValue none)).push (.int (.num 0)) := by cases h; rfl
+    rcases ho with ⟨f, ho⟩ | ⟨v', k', f, ho⟩
+    · rw [hy] at ho
+      rw [← rootValue_inj (push_inj (push_inj ho).1).2]; exact hwf
+    · rw [hy] at ho
+      have h1 := congrArg Array.size (push_inj ho).1
+      simp at h1
+  | some c =>
+    have hb : (0 : Int) ≤ m ∧ (m : Int) ≤ (if (a &&& 4) = 4 then (if (a &&& 2) = 2 then 256 else 257) else 1023) := by
+      split <;> (try split) <;> omega
+    rw [run_minMax x s c m a hs hb] at h
+    obtain ⟨-, h2, -, -⟩ := Steps.minMaxTail_wf (root := c) (n := m) hwf (decide ((a &&& 8) = 8)) (!decide ((a &&& 2) = 2)) (decide ((a &&& 16) = 16))
+      (decide ((a &&& 1) = 1)) (decide ((a &&& 4) = 4)) { x with stack := s }
+    simp only [Int.toNat_natCast] at h
+    rw [h] at h2
+    obtain ⟨v, key, _, _, hr⟩ := h2 () rfl
+    rw [if_pos (by simpa using hrm)] at hr
+    obtain ⟨r', _, _, _, hwf', hy⟩ := hr
+    have hy : y.stack = pushFound (s.push (rootValue r')) v key _ _ _ := hy
+    unfold pushFound at hy
+    rcases ho with ⟨f, ho⟩ | ⟨v', k', f, ho⟩
+    · rw [ho] at hy
+      have h1 := (push_inj hy).1
+      have h1 := congrArg Array.size h1
+      simp at h1
+    · rw [ho] at hy
+      rw [rootValue_inj (push_inj (push_inj (push_inj (push_inj hy).1).1).1).2]; exact hwf'
+
+/-- `Q`, where the new root `o` is one of a well-formed dictionary if the old one is (`wfK`), for keys of at most 256 bits. -/
+def remK (l : List SVal) (o : Option Cell) (Q : Prop) : Prop :=
+  match l with
+  | n :: old :: _ => match n with
+    | .int i => match i with
+      | .ofNat m => match Nat.ble m 256 with
+        | true => wfK n old o Q
+        | false => Q
+      | _ => Q
+    | _ => Q
+  | _ => Q
+
+theorem remK_elim {l : List SVal} {n old : SVal} {o : Option Cell} {Q : Prop} (h : remK (n :: old :: l) o Q)
+    (hf : ∀ (r : Option Cell) (m : Nat), n.den = .int (.num m) → old.den = rootValue r → m ≤ 256 → Dict.WF r m → Dict.WF o m) : Q := by
+  unfold remK at h
+  simp only at h
+  split at h
+  · split at h
+    · rename_i m
+      split at h
+      · rename_i hb
+        refine wfK_elim h fun r m' e1 e2 _ hw => hf r m' e1 e2 ?_ hw
+        have : (Value.int (.num (Int.ofNat m))) = .int (.num m') := e1
+        cases this
+        exact Nat.le_of_ble_eq_true hb
+      · exact h
+    · exact h
+  · exact h
+
 /-- `DICT*MIN`, `DICT*MAX`, `...REMMIN`, `...REMMAX`. -/
 def wMinMax (remove byRef intKey : Bool) : Wp := fun _ _ K' s => underK s.stack 2 fun l => match remove with
   | false => (keyK intKey fun k => valK byRef fun v => K' (s.setStack (.int (-1) :: k :: v :: l))) ∧ K' (s.setStack (.int 0 :: l))
-  | true => ∀ o : Option Cell, (keyK intKey fun k => valK byRef fun v => K' (s.setStack (.int (-1) :: k :: v :: .maybe o :: l))) ∧
+  | true => ∀ o : Option Cell, remK s.stack o <| (keyK intKey fun k => valK byRef fun v => K' (s.setStack (.int (-1) :: k :: v :: .maybe o :: l))) ∧
       K' (s.setStack (.int 0 :: .maybe o :: l))
 
 theorem minMax_rule (a : Nat) : Rule (.dictGetMinMax a) (wMinMax (decide (a &&& 16 = 16)) (decide (a &&& 1 = 1)) (decide (a &&& 4 = 4))) := by
-  refine steps_rule (DictTail.minMaxHandler_eq a) (Steps.minMax a) ?_
-  rintro Γ K K' s hw s' ⟨s0, v1, v2, h, hok⟩
+  refine steps_rule' (Q := fun S S' => a &&& 16 = 16 → ∀ (s : Stack) (r : Option Cell) (m : Nat), S = (s.push (rootValue r)).push (.int (.num m)) →
+    m ≤ 256 → Dict.WF r m → ∀ o, RemShape o s S' → Dict.WF o m) (DictTail.minMaxHandler_eq a) (Steps.minMax a)
+    (fun x y h hrm s r m hs hm hwf o ho => remMinMax_wf hrm h hs hm hwf ho) ?_
+  rintro Γ K K' s hw s' ⟨s0, v1, v2, h, hok⟩ hq
   obtain ⟨w1, w2, l, e, rfl⟩ := under2 h
-  revert hw hok
+  have hq : decide (a &&& 16 = 16) = true → ∀ (r : Option Cell) (m : Nat), w1.den = .int (.num m) → w2.den = rootValue r → m ≤ 256 → Dict.WF r m →
+      ∀ o, RemShape o (denStack l) s' → Dict.WF o m := fun hrm r m e1 e2 hm hwf o ho =>
+    hq (by simpa using hrm) (denStack l) r m (by rw [e]; show ((denStack l).push w2.den).push w1.den = _; rw [e1, e2]) hm hwf o ho
+  revert hw hok hq
   generalize decide (a &&& 16 = 16) = rm
   generalize decide (a &&& 1 = 1) = br
   generalize decide (a &&& 4 = 4) = ik
-  intro hw hok
+  intro hw hok hq
   unfold wMinMax at hw
   rw [e] at hw
   cases rm <;> cases br <;> cases ik <;> simp only [underK, keyK, valK] at hw <;> simp only [MinMaxOk] at hok
@@ -186,25 +271,25 @@ theorem minMax_rule (a : Nat) : Rule (.dictGetMinMax a) (wMinMax (decide (a &&& 
     · exact ⟨.int (-1) :: .int k :: .cell v :: l, rfl, Or.inr (hw.1 _ _)⟩
     · exact ⟨_, rfl, Or.inr hw.2⟩
   · rcases hok with ⟨v, k, rfl⟩ | ⟨r, v, k, rfl⟩ | rfl | ⟨r, rfl⟩
-    · exact ⟨.int (-1) :: .slice k.cell k.bitPos 0 k.refPos :: .slice v.cell v.bitPos 0 v.refPos :: .maybe none :: l, rfl, Or.inr ((hw none).1 _ _ _ _ _ _)⟩
-    · exact ⟨.int (-1) :: .slice k.cell k.bitPos 0 k.refPos :: .slice v.cell v.bitPos 0 v.refPos :: .maybe (some r) :: l, rfl, Or.inr ((hw (some r)).1 _ _ _ _ _ _)⟩
-    · exact ⟨_, rfl, Or.inr (hw none).2⟩
-    · exact ⟨_, rfl, Or.inr (hw (some r)).2⟩
+    · exact ⟨.int (-1) :: .slice k.cell k.bitPos 0 k.refPos :: .slice v.cell v.bitPos 0 v.refPos :: .maybe none :: l, rfl, Or.inr ((remK_elim (hw none) fun r m e1 e2 hm hwf => hq rfl r m e1 e2 hm hwf _ (Or.inr ⟨_, _, _, rfl⟩)).1 _ _ _ _ _ _)⟩
+    · exact ⟨.int (-1) :: .slice k.cell k.bitPos 0 k.refPos :: .slice v.cell v.bitPos 0 v.refPos :: .maybe (some r) :: l, rfl, Or.inr ((remK_elim (hw (some r)) fun r' m e1 e2 hm hwf => hq rfl r' m e1 e2 hm hwf _ (Or.inr ⟨_, _, _, rfl⟩)).1 _ _ _ _ _ _)⟩
+    · exact ⟨_, rfl, Or.inr (remK_elim (hw none) fun r m e1 e2 hm hwf => hq rfl r m e1 e2 hm hwf _ (Or.inl ⟨_, rfl⟩)).2⟩
+    · exact ⟨_, rfl, Or.inr (remK_elim (hw (some r)) fun r' m e1 e2 hm hwf => hq rfl r' m e1 e2 hm hwf _ (Or.inl ⟨_, rfl⟩)).2⟩
   · rcases hok with ⟨v, k, rfl⟩ | ⟨r, v, k, rfl⟩ | rfl | ⟨r, rfl⟩
-    · exact ⟨.int (-1) :: .int k :: .slice v.cell v.bitPos 0 v.refPos :: .maybe none :: l, rfl, Or.inr ((hw none).1 _ _ _ _)⟩
-    · exact ⟨.int (-1) :: .int k :: .slice v.cell v.bitPos 0 v.refPos :: .maybe (some r) :: l, rfl, Or.inr ((hw (some r)).1 _ _ _ _)⟩
-    · exact ⟨_, rfl, Or.inr (hw none).2⟩
-    · exact ⟨_, rfl, Or.inr (hw (some r)).2⟩
+    · exact ⟨.int (-1) :: .int k :: .slice v.cell v.bitPos 0 v.refPos :: .maybe none :: l, rfl, Or.inr ((remK_elim (hw none) fun r m e1 e2 hm hwf => hq rfl r m e1 e2 hm hwf _ (Or.inr ⟨_, _, _, rfl⟩)).1 _ _ _ _)⟩
+    · exact ⟨.int (-1) :: .int k :: .slice v.cell v.bitPos 0 v.refPos :: .maybe (some r) :: l, rfl, Or.inr ((remK_elim (hw (some r)) fun r' m e1 e2 hm hwf => hq rfl r' m e1 e2 hm hwf _ (Or.inr ⟨_, _, _, rfl⟩)).1 _ _ _ _)⟩
+    · exact ⟨_, rfl, Or.inr (remK_elim (hw none) fun r m e1 e2 hm hwf => hq rfl r m e1 e2 hm hwf _ (Or.inl ⟨_, rfl⟩)).2⟩
+    · exact ⟨_, rfl, Or.inr (remK_elim (hw (some r)) fun r' m e1 e2 hm hwf => hq rfl r' m e1 e2 hm hwf _ (Or.inl ⟨_, rfl⟩)).2⟩
   · rcases hok with ⟨v, k, rfl⟩ | ⟨r, v, k, rfl⟩ | rfl | ⟨r, rfl⟩
-    · exact ⟨.int (-1) :: .slice k.cell k.bitPos 0 k.refPos :: .cell v :: .maybe none :: l, rfl, Or.inr ((hw none).1 _ _ _ _)⟩
-    · exact ⟨.int (-1) :: .slice k.cell k.bitPos 0 k.refPos :: .cell v :: .maybe (some r) :: l, rfl, Or.inr ((hw (some r)).1 _ _ _ _)⟩
-    · exact ⟨_, rfl, Or.inr (hw none).2⟩
-    · exact ⟨_, rfl, Or.inr (hw (some r)).2⟩
+    · exact ⟨.int (-1) :: .slice k.cell k.bitPos 0 k.refPos :: .cell v :: .maybe none :: l, rfl, Or.inr ((remK_elim (hw none) fun r m e1 e2 hm hwf => hq rfl r m e1 e2 hm hwf _ (Or.inr ⟨_, _, _, rfl⟩)).1 _ _ _ _)⟩
+    · exact ⟨.int (-1) :: .slice k.cell k.bitPos 0 k.refPos :: .cell v :: .maybe (some r) :: l, rfl, Or.inr ((remK_elim (hw (some r)) fun r' m e1 e2 hm hwf => hq rfl r' m e1 e2 hm hwf _ (Or.inr ⟨_, _, _, rfl⟩)).1 _ _ _ _)⟩
+    · exact ⟨_, rfl, Or.inr (remK_elim (hw none) fun r m e1 e2 hm hwf => hq rfl r m e1 e2 hm hwf _ (Or.inl ⟨_, rfl⟩)).2⟩
+    · exact ⟨_, rfl, Or.inr (remK_elim (hw (some r)) fun r' m e1 e2 hm hwf => hq rfl r' m e1 e2 hm hwf _ (Or.inl ⟨_, rfl⟩)).2⟩
   · rcases hok with ⟨v, k, rfl⟩ | ⟨r, v, k, rfl⟩ | rfl | ⟨r, rfl⟩
-    · exact ⟨.int (-1) :: .int k :: .cell v :: .maybe none :: l, rfl, Or.inr ((hw none).1 _ _)⟩
-    · exact ⟨.int (-1) :: .int k :: .cell v :: .maybe (some r) :: l, rfl, Or.inr ((hw (some r)).1 _ _)⟩
-    · exact ⟨_, rfl, Or.inr (hw none).2⟩
-    · exact ⟨_, rfl, Or.inr (hw (some r)).2⟩
+    · exact ⟨.int (-1) :: .int k :: .cell v :: .maybe none :: l, rfl, Or.inr ((remK_elim (hw none) fun r m e1 e2 hm hwf => hq rfl r m e1 e2 hm hwf _ (Or.inr ⟨_, _, _, rfl⟩)).1 _ _)⟩
+    · exact ⟨.int (-1) :: .int k :: .cell v :: .maybe (some r) :: l, rfl, Or.inr ((remK_elim (hw (some r)) fun r' m e1 e2 hm hwf => hq rfl r' m e1 e2 hm hwf _ (Or.inr ⟨_, _, _, rfl⟩)).1 _ _)⟩
+    · exact ⟨_, rfl, Or.inr (remK_elim (hw none) fun r m e1 e2 hm hwf => hq rfl r m e1 e2 hm hwf _ (Or.inl ⟨_, rfl⟩)).2⟩
+    · exact ⟨_, rfl, Or.inr (remK_elim (hw (some r)) fun r' m e1 e2 hm hwf => hq rfl r' m e1 e2 hm hwf _ (Or.inl ⟨_, rfl⟩)).2⟩
 
 /-- `DICT*GETNEXT`, `...PREV`, `...EQ`. -/
 def wNear (intKey : Bool) : Wp := fun _ _ K' s => underK s.stack 3 fun l =>
@@ -271,9 +356,9 @@ theorem nullSwapIfNot2_rule : Rule .nullSwapIfNot2 (wNullSwap false 2) := by rul
 def throwAnyK (K' : SState → Prop) (e : Nat) (s : SState) : Prop := (e = 0 → K' (s.thrown 0)) ∧ (e = 1 → K' (s.thrown 1))
 
 theorem Out.throwNum {Γ : Ctx} {x₀ : VmState} {R : Array BitString} {s : SState} {x : VmState} {n : Nat} {K' : SState → Prop}
-    (hK' : ∀ s, K' s → Later Γ n s) (h : Here Γ x₀ R s x) {e : Nat} (hw : throwAnyK K' e s) :
+    (hK' : ∀ s, K' s → Later Γ n s) (hH : s.Handled Γ n) (h : Here Γ x₀ R s x) {e : Nat} (hw : throwAnyK K' e s) :
     Out x₀ R (ExceptT.run (VM.throwToHandler fun st => st.throwException (Int.ofNat e)) x) (fun _ y => Next Γ x₀ R n y) := by
-  refine Out.throwToHandler hK' h ?_
+  refine Out.throwToHandler hK' hH h ?_
   unfold throwK
   split
   · trivial
@@ -302,7 +387,7 @@ theorem throwAny_rule (cond t : Bool) (ht : cond = false → t = false) : Rule (
     refine Out.bind (Out.pure ?_)
     pop_next Out.popNat'
     intro e l y _ hw hh
-    exact Out.throwNum hK' hh hw
+    exact Out.throwNum hK' (hH.setStack _) hh hw
   | true =>
     simp only at hw
     pop_next Out.popBool'
@@ -314,10 +399,10 @@ theorem throwAny_rule (cond t : Bool) (ht : cond = false → t = false) : Rule (
     | true =>
       refine Out.ite (fun hp => ?_) (fun hp => ?_)
       · exact Out.pure (hh.next (hK' _ (hw.2 (by simpa using hp))))
-      · exact Out.throwNum hK' hh (hw.1 (by simpa using hp))
+      · exact Out.throwNum hK' (hH.setStack _) hh (hw.1 (by simpa using hp))
     | false =>
       refine Out.ite (fun hp => ?_) (fun hp => ?_)
       · exact Out.pure (hh.next (hK' _ (hw.2 (by simpa using hp))))
-      · exact Out.throwNum hK' hh (hw.1 (by simpa using hp))
+      · exact Out.throwNum hK' (hH.setStack _) hh (hw.1 (by simpa using hp))
 
 end TvmLean.Engine

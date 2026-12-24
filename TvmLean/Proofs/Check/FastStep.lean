@@ -86,7 +86,7 @@ def codeFacts (code : Expr) : MetaM CodeFacts := do
   let some (cellE, _, _) ← Exec.sliceParts? code | throwError "check_fast_step: the code is not a slice"
   let sv ← codeValue code
   if sv.bitsRemaining == 0 then throwError "check_fast_step: no instruction"
-  let (decE, some (iE, nE, restE)) ← timed "decodeExprs" (Exec.decodeExprs cellE sv) | throwError "check_fast_step: no instruction"
+  let (decE, some (iE, nE, restE)) ← timed "decodeExprs" (Fast.Decode.decodeExprs cellE sv) | throwError "check_fast_step: no instruction"
   let b := sv.bitsRemaining
   let opcode := mkNatLit sv.opcode24
   let decodeE ← mkAppM ``decodeCp0WithBits #[code]

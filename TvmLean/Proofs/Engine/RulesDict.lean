@@ -34,7 +34,7 @@ theorem denStack_push {l : List SVal} {S : Stack} {a : Value} (h : denStack l = 
 theorem steps_rule {i : Instr} {w : Wp} {m : VM Unit} {P : Unit → Stack → Stack → Prop} (e : ∀ x, ExceptT.run (execInstr i) x = ExceptT.run m x)
     (hm : Steps m P) (hw : ∀ (Γ : Ctx) (K K' : SState → Prop) (s : SState), w Γ K K' s → ∀ s', P () (denStack s.stack) s' →
       ∃ l, s' = denStack l ∧ (K (s.setStack l) ∨ K' (s.setStack l))) : Rule i w := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw'
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw'
   rw [e]
   obtain ⟨hF, hO, hE, hN⟩ := hm x
   generalize ExceptT.run m x = r at hF hO hE hN
@@ -52,7 +52,11 @@ theorem steps_rule {i : Instr} {w : Wp} {m : VM Unit} {P : Unit → Stack → St
     have hc : y.cstate = x.cstate ∧ y.librariesRefused = x.librariesRefused ∧ y.regs = x.regs := by
       have h1 := congrArg VmState.cstate hF; have h2 := congrArg VmState.librariesRefused hF; have h3 := congrArg VmState.regs hF
       exact ⟨h1, h2, h3⟩
-    exact ⟨hc.1.trans h.com, hc.2.1.trans h.refused, by rw [h.mll₀]; exact hm, hE e rfl, by rw [hc.2.2]; exact h.c2⟩
+    have he : SameEnv x₀ y := by
+      rw [show y = { x with stack := y.stack, gas := y.gas, loadedCells := y.loadedCells, loadedLibraries := y.loadedLibraries,
+                            librariesMissed := y.librariesMissed } from hF]
+      exact h.env
+    exact ⟨hc.1.trans h.com, hc.2.1.trans h.refused, by rw [h.mll₀]; exact hm, hE e rfl, he⟩
   | ok u =>
     obtain ⟨l, hl, hk⟩ := hw Γ K K' s hw' y.stack (by rw [← h.den.stack]; exact hO () rfl)
     exact Here.next (hh l hl) (hk.elim (hK _) (hK' _))

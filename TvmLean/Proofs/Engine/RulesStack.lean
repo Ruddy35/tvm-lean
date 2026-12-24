@@ -15,11 +15,11 @@ structure Stuck (i : Instr) : Prop where
 /-- An instruction the engine does not know: it stops there. -/
 def wUnknown (i : Instr) : Wp := fun _ _ _ _ => Stuck i
 
-theorem unknown_rule (i : Instr) : Rule i (wUnknown i) := fun _ _ _ _ _ _ _ _ _ _ _ _ _ hw => hw.no.elim
+theorem unknown_rule (i : Instr) : Rule i (wUnknown i) := fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ hw => hw.no.elim
 
 set_option hygiene false in
 /-- The beginning of the proof of a rule: the handler opened, the hypotheses named. -/
-macro "rule_start" : tactic => `(tactic| (intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw; vm_open))
+macro "rule_start" : tactic => `(tactic| (intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw; vm_open))
 
 theorem setStack_setStack (s : SState) (l l' : List SVal) : (s.setStack l).setStack l' = s.setStack l' := by cases s; rfl
 
@@ -95,7 +95,7 @@ end
 theorem stk_rule {i : Instr} (p : List StkOp)
     (e : ∀ x, ExceptT.run (execInstr i) x = ExceptT.run (StkOp.all p) x ∨ ExceptT.run (execInstr i) x = (.error .stkUnd, x)) :
     Rule i (wStk p) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   rcases e x with e | e <;> rw [e]
   · exact Out.stkAll h hw fun l y hl hh => hh.next (hK _ hl)
   · exact h.err' (by decide)

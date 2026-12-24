@@ -34,8 +34,12 @@ theorem missing_mk {idx : Int} {root : Cell} {n : Nat} {u : Bool} (z : Bool) {ke
     (hn : n ≤ 1023) (hkey : dictKeyBits? idx n u = some key) (hlook : dictLookupLoads root key = .ok (none, loads)) :
     Missing (.dictGetExec u false z) idx root n z := ⟨u, key, loads, rfl, hn, hkey, hlook⟩
 
-/-- The pieces of code decoded, by their start and the key of the method: constants of the environment of a theorem. -/
-initialize codeCache : IO.Ref (Std.HashMap (Expr × Int) (Expr × MadeLemmas)) ← IO.mkRef {}
+/-- The pieces of code decoded, by their start and the key of the method where a piece jumps by it: constants of the environment of a
+theorem. -/
+initialize codeCache : IO.Ref (Std.HashMap (Expr × Option Int) (Expr × MadeLemmas)) ← IO.mkRef {}
+
+/-- The constants of pieces that jump by the key of the method. -/
+initialize keyedCode : IO.Ref NameSet ← IO.mkRef {}
 
 /-- A constant of the environment for `v : ty`: the terms that name it stay small. -/
 def auxDef (base : Name) (ty v : Expr) : MetaM Expr := do
@@ -60,6 +64,9 @@ def sliceOrd (t : Expr) : MetaM Expr := do
   let ord ← kernelEq (← mkAppM ``Cell.special #[cell]) (mkConst ``Bool.false)
   mkAppM ``And.intro #[ord, ← mkExpectedTypeHint (← mkEqRefl t) (← mkEq t (← mkAppM ``Slice.ofCell #[cell]))]
 
+/-- The path of a constant of `cellCache` and `contCache`, for the log. -/
+initialize cellPaths : IO.Ref (Std.HashMap Name Expr) ← IO.mkRef {}
+
 /-- The constants made of the cells of continuations, by the terms the decoder gives. -/
 initialize contCache : IO.Ref (Std.HashMap Expr (Expr × Expr × MadeLemmas)) ← IO.mkRef {}
 
@@ -77,9 +84,36 @@ def contCell? (t : Expr) (v : Slice) : MetaM (Option (Expr × Expr)) := do
   let f ← withLocalDeclD `b (← inferType bits) fun b => do mkLambdaFVars #[b] (mkApp t.appFn! (mkApp2 c.getAppFn b refs))
   let t' := mkApp t.appFn! cell
   let pf ← mkExpectedTypeHint (← mkCongrArg f h) (← mkEq t t')
+  cellPaths.modify (·.insert cell.constName! c)
   let made ← madeLemmas #[t', pf]
   contCache.modify (·.insert t (t', pf, made))
   return some (t', pf)
+
+/-- The constants made of the cells of the code, by their paths. -/
+initialize cellCache : IO.Ref (Std.HashMap Expr (Expr × MadeLemmas)) ← IO.mkRef {}
+
+/-- An ordinary cell of the code, `root.refs[i]!.refs[j]!...`, as a constant equal to it by definition: its bits written out, its
+references by their paths. Else every place of it would be read through the path from the root. -/
+def cellAlias (c : Expr) : MetaM Expr := do
+  if c.isConst || c.hasFVar then return c
+  if let some (a, made) := (← cellCache.get)[c]? then if ← made.still then return a
+  let v ← Check.cellValue c
+  if v.special then return c
+  let refs ← (List.range v.refs.size).mapM fun k => do
+    mkAppOptM ``getElem! #[none, none, none, none, none, none, ← mkAppM ``Cell.refs #[c], mkNatLit k]
+  let a ← auxDef `cell (mkConst ``Cell) (← mkAppM ``Cell.mkOrdinary #[toExpr v.bits, ← mkAppM ``List.toArray #[← mkListLit (mkConst ``Cell) refs]])
+  Check.cellValues.modify (·.insert a ((← Check.defsHash a), v))
+  let made ← madeLemmas #[a]
+  cellCache.modify (·.insert c (a, made))
+  cellPaths.modify (·.insert a.constName! c)
+  return a
+
+/-- The slice of the whole cell `c`, or a place of it, with the cell as `cellAlias` names it. -/
+def sliceAlias (t : Expr) : MetaM Expr := do
+  match t.getAppFnArgs with
+  | (``Slice.ofCell, #[c]) => return mkApp t.appFn! (← cellAlias c)
+  | (``Slice.mk, #[c, p, r]) => return mkApp3 t.getAppFn (← cellAlias c) p r
+  | _ => return t
 
 /-- The kind of an instruction that carries code: with the code and the proof of `SubKind.Is`; `v?` the instruction's value. -/
 def subOf? (i : Expr) (v? : Option Instr := none) : MetaM (Option (Expr × Expr × Expr)) := do
@@ -90,6 +124,7 @@ def subOf? (i : Expr) (v? : Option Instr := none) : MetaM (Option (Expr × Expr 
     mkAppM ``And.intro #[← ordC cell, ← mkExpectedTypeHint (← mkEqRefl t) (← mkEq t (← mkAppM ``Slice.ofCell #[cell]))]
   let refl (i : Expr) := mkEqRefl i
   let ref (c : Name) (t : Expr) : MetaM (Option (Expr × Expr × Expr)) := do
+    let t ← sliceAlias t
     let p ← mkAppM ``And.intro #[← sliceProof t, ← refl i]
     return some (k c, t, ← mkExpectedTypeHint p (← mkAppM ``SubKind.Is #[k c, i, t]))
   match i.getAppFnArgs with
@@ -99,6 +134,7 @@ def subOf? (i : Expr) (v? : Option Instr := none) : MetaM (Option (Expr × Expr 
         return some (k ``SubKind.pushCont, t', ← mkExpectedTypeHint (← mkCongrArg i.appFn! h) (← mkAppM ``SubKind.Is #[k ``SubKind.pushCont, i, t']))
     return some (k ``SubKind.pushCont, t, ← mkExpectedTypeHint (← refl i) (← mkAppM ``SubKind.Is #[k ``SubKind.pushCont, i, t]))
   | (``Instr.pushRefCont, #[c]) =>
+    let c ← cellAlias c
     let t ← mkAppM ``Slice.ofCell #[c]
     let p ← mkAppM ``And.intro #[← ordC c, ← mkAppM ``And.intro #[← refl i, ← refl t]]
     let ty ← mkAppM ``SubKind.Is #[k ``SubKind.pushRefCont, i, t]
@@ -137,9 +173,10 @@ the code after it not decoded; `dict` the dictionary on the stack (`DICTPUSHCONS
 def buildCode (o : BuildOpts) (s : Expr) (dict : Option (Expr × Nat) := none) (left : Nat := o.max) (fuel : Nat := 10000) : MetaM Expr := do
   let fuel + 1 := fuel | throwError "buildCode: a code too long"
   if left == 0 && dict.isNone then return mkApp (mkConst ``Code.unk) s
-  if left == o.max then if let some (c, made) := (← codeCache.get)[(s, o.key)]? then if ← made.still then return c
+  if left == o.max then
+    for k in [none, some o.key] do
+      if let some (c, made) := (← codeCache.get)[(s, k)]? then if ← made.still then return c
   let ty := mkApp (mkConst ``Code) s
-  let t0 ← IO.monoMsNow
   let sv ← Check.codeValue s
   let r ← do
     if sv.bitsRemaining == 0 then
@@ -147,7 +184,9 @@ def buildCode (o : BuildOpts) (s : Expr) (dict : Option (Expr × Nat) := none) (
       match e.next with
       | none => mkAppM ``Code.ret #[s, ← mkAppM ``And.intro #[e.bits, e.refs]]
       | some (c, hpos, special) =>
-        let h ← mkAppOptM ``JmpRef.mk #[s, c, e.bits, e.refs, hpos, ← mkEqRefl c, special]
+        let h := mkAppN (mkConst ``JmpRef.mk) #[s, c, e.bits, e.refs, hpos, ← mkEqRefl c, special]
+        let c ← cellAlias c
+        let h := mkExpectedPropHint h (mkApp2 (mkConst ``JmpRef) s c)
         mkAppM ``Code.jmpref #[s, c, h, mkApp (mkConst ``Code.unk) (← mkAppM ``Slice.ofCell #[c])]
     else
       builtInstrs.modify (· + 1)
@@ -165,6 +204,9 @@ def buildCode (o : BuildOpts) (s : Expr) (dict : Option (Expr × Nat) := none) (
         let unk (t : Expr) := mkApp (mkConst ``Code.unk) t
         match f.instr.getAppFnArgs, dict with
         | (``Instr.ifrefElseRef, #[a, b]), _ =>
+          let a ← sliceAlias a
+          let b ← sliceAlias b
+          let h := mkExpectedPropHint h (mkApp4 (mkConst ``Dec) s (mkApp2 (mkConst ``Instr.ifrefElseRef) a b) v f.rest)
           pure (mkAppN (mkConst ``Code.sub2) #[s, f.rest, a, b, v, h, ← sliceOrd a, ← sliceOrd b, unk a, unk b, unk f.rest])
         | (``Instr.tonEnvOp, #[.const ``TonEnvInstr.commit _]), _ =>
           pure (mkAppN (mkConst ``Code.commit) #[s, f.rest, v, h, ← buildCode o f.rest none (left - 1) fuel])
@@ -182,7 +224,9 @@ def buildCode (o : BuildOpts) (s : Expr) (dict : Option (Expr × Nat) := none) (
           let idx := toExpr o.key
           match valE? with
           | some valE =>
-            let hf ← mkExpectedTypeHint (← mkAppM ``found_mk #[z, hn, hkey, hlook]) (← mkAppM ``Found #[f.instr, idx, root, mkNatLit n, valE])
+            let hf ← mkAppM ``found_mk #[z, hn, hkey, hlook]
+            let valE ← sliceAlias valE
+            let hf ← mkExpectedTypeHint hf (← mkAppM ``Found #[f.instr, idx, root, mkNatLit n, valE])
             pure (mkAppN (mkConst ``Code.tab) #[s, f.rest, valE, f.instr, v, h, idx, root, mkNatLit n, hf, mkApp (mkConst ``Code.unk) valE])
           | none =>
             let hf ← mkExpectedTypeHint (← mkAppM ``missing_mk #[z, hn, hkey, hlook]) (← mkAppM ``Missing #[f.instr, idx, root, mkNatLit n, z])
@@ -193,11 +237,13 @@ def buildCode (o : BuildOpts) (s : Expr) (dict : Option (Expr × Nat) := none) (
             | _ => pure none
           let next ← if leaves f.instr then pure (mkApp (mkConst ``Code.unk) f.rest) else buildCode o f.rest dict' (left - 1) fuel
           pure (mkAppN (mkConst ``Code.op) #[s, f.rest, f.instr, v, h, next])
-  trc s!"built {((← ppExpr s).pretty.take 60).replace "\n" " "} {(← IO.monoMsNow) - t0}"
   let c ← auxDef `code ty r
+  let old ← keyedCode.get
+  let keyed := (r.find? fun e => e.isConst && (e.isConstOf ``Code.tab || e.isConstOf ``Code.miss || old.contains e.constName!)).isSome
+  if keyed then keyedCode.modify (·.insert c.constName!)
   if left == o.max then
     let made ← madeLemmas #[c]
-    codeCache.modify (·.insert (s, o.key) (c, made))
+    codeCache.modify (·.insert (s, if keyed then some o.key else none) (c, made))
   return c
 where
   /-- The lookup in the dictionary, the cells written as subterms of it. -/

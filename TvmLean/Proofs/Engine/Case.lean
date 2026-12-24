@@ -65,6 +65,15 @@ def stackElems (a : Expr) (fuel : Nat := 1000) : MetaM (Array Expr) := do
     if a' != a then return ← stackElems a' fuel
     throwError "engine: the stack is not written out: {a}"
 
+/-- What the context `Γ` asks of the action list, if that is `SafeActs` or `Acts K` whatever the data are. -/
+def actsPred? (Γ : Expr) : Option Expr := do
+  if Γ.isAppOf ``keepsCtx then return mkConst ``SafeActs
+  guard (Γ.isAppOf ``keepsActsCtx)
+  let .lam _ _ (.lam _ _ b _) _ := Γ.getArg! 1 | none
+  let b := b.headBeta
+  guard (b.isAppOfArity ``Acts 2 && b.appArg! == .bvar 0 && !b.appFn!.hasLooseBVars)
+  return b.appFn!
+
 /-- The current goal by the engine, what the search leaves by `S`; whether nothing is left. -/
 def engineCore (S : Solver) : TacticM Bool := withMainContext do
   let g ← getMainGoal
@@ -116,20 +125,26 @@ def engineCore (S : Solver) : TacticM Bool := withMainContext do
   let ccS := mkApp3 (mkConst ``SCont.code) code c (mkConst ``SRegs.none)
   let c7 ← stackElems regs.appArg!
   let c7 ← mkListLit (mkConst ``SVal) (← c7.toList.mapM fun v => symVal v)
-  let s0 := mkAppN (mkConst ``SState.mk) #[stk, q 0, q 1, mkConst ``SCont.excQuit, ccS, regs.getArg! 4, regs.getArg! 5, c7, ccS, mkNatLit 0]
+  let c5 := if (regs.getArg! 5).isConstOf ``Cell.empty then mkConst ``emptyActs else regs.getArg! 5
+  let s0 := mkAppN (mkConst ``SState.mk) #[stk, q 0, q 1, mkConst ``SCont.excQuit, ccS, regs.getArg! 4, c5, c7, ccS, mkNatLit 0]
   let n ← mkAppM ``Nat.succ #[fuel]
   let s0 ← normState s0
   segments.set 0
   decodeMs.set 0
   whnfMs.set 0
   omegaMs.set 0
-  -- the data that a loop keeps: the invariant itself
-  let data? ← match Γ.getAppFnArgs with
-    | (``keepsCtx, #[P, gv', lo', libs', mll']) => do
-      let q := .lam `c (mkConst ``Cell) (mkApp P (mkApp2 (mkConst ``Option.some [0]) (mkConst ``Cell) (.bvar 0))) .default
-      pure (some (q, fun c h => mkAppN (mkConst ``atEnd_data) #[P, gv', lo', libs', mll', c, h]))
-    | _ => pure none
-  let cx : Cx := { Γ, hΓ, n, key, steps := engine.steps.get (← getOptions), data? }
+  timers.set {}
+  -- the data that a loop keeps: the invariant itself, where nothing is asked of the actions that depends on the data
+  let acts? := actsPred? Γ
+  let data? := acts?.map fun _ =>
+    let q := .lam `c (mkConst ``Cell) (mkApp (Γ.getArg! 0) (mkApp2 (mkConst ``Option.some [0]) (mkConst ``Cell) (.bvar 0))) .default
+    let lem := if Γ.isAppOf ``keepsCtx then ``atEnd_data else ``atEndActs_data
+    (q, fun c h => mkAppN (mkConst lem) (Γ.getAppArgs ++ #[c, h]))
+  let roots := (← getLCtx).getFVarIds.foldl (·.insert ·) ({} : Std.HashSet FVarId)
+  let anyData ← match data? with
+    | some (q, _) => withLocalDeclD `c (mkConst ``Cell) fun c => return (← plainly? (q.beta #[c])).isSome
+    | none => pure false
+  let cx : Cx := { Γ, hΓ, n, key, anyData, read := S.read, steps := engine.steps.get (← getOptions), data?, roots, acts := acts?.getD (mkConst ``SafeActs) }
   let g0 ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Later) Γ n s0)
   let ok ← solve S cx g0.mvarId! 100000
   let pf := g0
@@ -142,10 +157,14 @@ def engineCore (S : Solver) : TacticM Bool := withMainContext do
   args := args.push (mkApp hcom h0)
   let pf := mkAppN (mkConst ``good_run) (#[Γ, fuel, s0, st] ++ args)
   let dec ← decodeMs.get
+  trc s!"parts (ms, times): {(← timers.get).toList}"
   trc s!"code {dec} ms ({← builtInstrs.get} instructions), search {t2 - t0 - dec} ms ({← whnfMs.get} of it evaluation, {← omegaMs.get} omega), {← segments.get} segments, {← S.hits.get} states met again"
   g.assign (← mkExpectedTypeHint pf t)
   replaceMainGoal []
   return ok
+
+/-- Whether the log has the statements of the ends too (`ENGINE_GOALS`). -/
+def goalsLogged : IO Bool := return (← IO.getEnv "ENGINE_GOALS").isSome
 
 /-- `x` within `hb` heartbeats, those of `maxHeartbeats`, else `none`. -/
 def bounded {α : Type} (hb : Nat) (x : MetaM α) : MetaM (Option α) := do
@@ -154,9 +173,36 @@ def bounded {α : Type} (hb : Nat) (x : MetaM α) : MetaM (Option α) := do
     (do return some (← withCurrHeartbeats <| withTheReader Core.Context (fun ctx => { ctx with maxHeartbeats := hb * 1000 }) x))
     (fun _ => do s.restore; return none)
 
+/-- `x`, and `h` of any exception of it, an interruption too (`try` passes those on). -/
+def catchAll {α : Type} (x : TacticM α) (h : Exception → TacticM α) : TacticM α :=
+  controlAt CoreM fun run => fun ctx s => tryCatch (m := EIO Exception) (run x ctx s) fun e => run (h e) ctx s
+
+/-- `x` within `ms` milliseconds, else the report `over`. -/
+def boundedTac (ms : UInt32) (x : TacticM (Option MessageData)) (over : MessageData) : TacticM (Option MessageData) := do
+  let s ← saveState
+  let tk ← IO.CancelToken.new
+  let done ← IO.mkRef false
+  discard <| IO.asTask (prio := .dedicated) do
+    for _ in [0:(ms / 50).toNat] do
+      IO.sleep 50
+      if ← done.get then return
+    tk.set
+  catchAll
+    (do
+      let r ← withTheReader Core.Context (fun ctx => { ctx with cancelTk? := some tk }) x
+      done.set true
+      return r)
+    fun e => do
+      done.set true
+      if ← tk.isSet then s.restore; return some over
+      throw e
+
+/-- An optional reference of a layout, its case known. -/
+def fieldDefs : Array Name := #[``Layout.enc_dict_some, ``Layout.enc_dict_none, ``Layout.refs_dict_some, ``Layout.refs_dict_none]
+
 /-- The equations of the definitions the rules use. -/
-def ownDefs : Array Name := #[``fits_def, ``dictRef_def, ``dictRefs_def, ``storeMaybe_some, ``storeMaybe_none, ``storeMaybe_ite, ``storeSlice_def,
-  ``room_def, ``gramsLen_def, ``bytesLen_def, ``twosBits_def, ``trailing_def, ``wfNone_def]
+def ownDefs : Array Name := #[``fits_def, ``dictRef_def, ``dictRefs_def, ``storeMaybe_some, ``storeMaybe_none, ``storeMaybe_ite, ``storeSlice_def, ``storeB_def, ``finalize_def, ``stdAt_def,
+  ``room_def, ``gramsLen_def, ``bytesLen_def, ``twosBits_def, ``trailing_def, ``wfNone_def, ``readBits_mk, ``toCellRemaining_mk] ++ fieldDefs
 
 /-- The simplifier of the steps with the equations `names`. -/
 def withOwn (S : Check.StepSimp) (names : Array Name) : MetaM Check.StepSimp := do
@@ -167,12 +213,13 @@ def withOwn (S : Check.StepSimp) (names : Array Name) : MetaM Check.StepSimp := 
 /-- The end of a path: `Γ.End ec c4 c5`, or `Γ.Com c4 c5`: at once, if the action list and the data are known; else simplified by
 the lemmas of the steps, closed by `commitPath`. `S`: of all the definitions of the rules; `SH`: of `Fits` alone, for the conditions
 of the path. -/
-def closeEnd (S SH : Check.StepSimp) (old : Std.HashSet FVarId) (g : MVarId) (args : Array Syntax) : TacticM (Option MessageData) :=
+def closeEnd (S SH : Check.StepSimp) (all : Bool) (old : Std.HashSet FVarId) (g : MVarId) (args : Array Syntax) : TacticM (Option MessageData) :=
     g.withContext do
   let ty ← instantiateMVars (← g.getType)
   let commit := ty.isAppOf ``AtCom
   let Γargs := (ty.getArg! 0).getAppArgs
   let plain := (ty.getArg! 0).isAppOf ``keepsCtx
+  unless ty.isAppOf ``AtEnd || ty.isAppOf ``AtCom do return ← side g ty
   unless plain || (ty.getArg! 0).isAppOf ``keepsActsCtx do throwError "engine: the end of a path of another context"
   let c4 := ty.appFn!.appArg!
   let c5 := ty.appArg!
@@ -180,32 +227,41 @@ def closeEnd (S SH : Check.StepSimp) (old : Std.HashSet FVarId) (g : MVarId) (ar
   -- the arguments of the context, then `ec` (not at a `COMMIT`), `c4`, `c5`
   let targs := Γargs ++ ty.getAppArgs[1:].toArray
   -- the action list by its actions, without a look at the messages
-  let acts? ← if plain then safeActs? c5 else pure none
+  let acts? ← match actsPred? (ty.getArg! 0) with
+    | some A => acts? A c5
+    | none => pure none
+  let both := match plain, commit with
+    | true, false => ``atEnd_both | true, true => ``atCom_both | false, false => ``atEndActs_both | false, true => ``atComActs_both
   if let some h := acts? then
-    if let some hp ← known? (mkApp Γargs[0]! some4) then
-      g.assign (mkApp2 (mkAppN (mkConst (if commit then ``atCom_both else ``atEnd_both)) targs) h hp)
+    if let some hp ← plainly? (mkApp Γargs[0]! some4) then
+      g.assign (mkApp2 (mkAppN (mkConst both) targs) h hp)
       return none
   let data := mkApp Γargs[0]! some4 |>.headBeta
   let acts := if acts?.isSome then mkApp (mkConst ``SafeActs) (mkConst ``Cell.empty)
     else if plain then mkApp (mkConst ``SafeActs) c5 else mkApp2 Γargs[1]! c4 c5 |>.headBeta
-  let t := .forallE `h (mkConst ``True) (mkApp2 (mkConst ``And) data acts) .default
+  let t ← Core.betaReduce (.forallE `h (mkConst ``True) (mkApp2 (mkConst ``And) data acts) .default)
+  let t := t.replace fun x => if x.isConstOf ``emptyActs then some (mkConst ``Cell.empty) else none
   let g1 ← mkFreshExprSyntheticOpaqueMVar t
   g.assign (match acts? with
-    | some h => mkApp2 (mkAppN (mkConst (if commit then ``atCom_acts else ``atEnd_acts)) targs) h g1
+    | some h => mkApp2 (mkAppN (mkConst both) targs) h
+        (mkApp3 (mkConst ``And.left) (mkApp Γargs[0]! some4) acts (mkApp g1 (mkConst ``True.intro)))
     | none => mkApp (mkAppN (mkConst (match plain, commit with
         | true, false => ``atEnd_keeps | true, true => ``atCom_keeps | false, false => ``atEnd_keepsActs | false, true => ``atCom_keepsActs)) targs) g1)
-  closeGoal S SH old commit args g1.mvarId! 8
+  closeGoal S SH all old commit args g1.mvarId! 8
 where
+  /-- Whether `t` reads the bit of an optional reference `v` that a layout describes: what was written depends on it. -/
+  readsField (t : Expr) (v : FVarId) : Bool :=
+    (t.find? fun x => x.isAppOfArity ``Layout.Field.enc 1 && x.appArg! == mkApp (mkConst ``Layout.Field.dict) (.fvar v)).isSome
   /-- The end stated as `True → P (some c4) ∧ …`: by cases on the dictionaries in it that a write left (a root or none). -/
-  closeGoal (S SH : Check.StepSimp) (old : Std.HashSet FVarId) (commit : Bool) (args : Array Syntax) (g : MVarId) (fuel : Nat) :
+  closeGoal (S SH : Check.StepSimp) (all : Bool) (old : Std.HashSet FVarId) (commit : Bool) (args : Array Syntax) (g : MVarId) (fuel : Nat) :
       TacticM (Option MessageData) := g.withContext do
   let t ← instantiateMVars (← g.getType)
   let vars := (collectFVars {} t).fvarSet
   if let fuel + 1 := fuel then
     for v in vars.toList do
-      if !old.contains v && (← v.getType).isAppOfArity ``Option 1 && (← v.getType).appArg!.isConstOf ``Cell then
+      if (!old.contains v || readsField t v) && (← v.getType).isAppOfArity ``Option 1 && (← v.getType).appArg!.isConstOf ``Cell then
         for c in ← g.cases v do
-          if let some m ← closeGoal S SH old commit args c.mvarId fuel then return some m
+          if let some m ← closeGoal S SH all old commit args c.mvarId fuel then return some m
         return none
   -- the conditions that share a variable with the end
   let own := ownDefs.filter fun n => #[``dictRef_def, ``dictRefs_def, ``gramsLen_def, ``bytesLen_def, ``trailing_def].contains n &&
@@ -214,34 +270,98 @@ where
       | _ => ``trailing)).isSome
   let SH ← if own.isEmpty then pure SH else withOwn SH own
   let SH ← if own.contains ``dictRef_def then pure SH else withOwn SH #[``dictRef_def]
-  let g ← simpHyps SH old vars g
+  let g ← simpHyps SH old (if all then none else some vars) g
+  let g ← noRest g
   g.withContext do
+  let t ← instantiateMVars (← g.getType)
   let t0 ← IO.monoMsNow
   let r := (← bounded 400000 (S.run t)).getD { expr := t }
   trc s!"end simplified in {(← IO.monoMsNow) - t0} ms, {t.sizeWithoutSharing} nodes; {r.expr.sizeWithoutSharing}"
   let g ← match r.proof? with
     | some p => g.replaceTargetEq r.expr p
     | none => g.replaceTargetDefEq r.expr
+  if let fuel + 1 := fuel then
+    if let some g ← splitRest? old g then return ← closeGoal S SH all old commit args g fuel
+  if ← goalsLogged then
+    g.withContext do
+      for d in ← getLCtx do
+        if !d.isImplementationDetail && !old.contains d.fvarId then logLine s!"  HYP {d.userName} : {((← ppExpr d.type).pretty 200)}"
+      logLine s!"GOAL {((← ppExpr (← instantiateMVars (← g.getType))).pretty 200)}"
   let r ← commitPath g args (Check.notShown ++ if commit then "a COMMIT (the data and actions are committed)" else
     "a normal exit (the data and actions are committed)") none
   if r.isSome then return r
   let left ← (← getMVarsNoDelayed (← instantiateMVars (mkMVar g))).filterM fun m => return !(← m.isAssigned)
   if left.isEmpty then return none
   return some m!"  path: {Check.notShown}a part left unproved: {left.toList}"
-  /-- A proof of the data's condition seen at once: a hypothesis (the data not changed), or a condition that is `True`. -/
-  known? (p : Expr) : MetaM (Option Expr) := do
+  /-- The bits of the data nothing is known of (`rest`), of which the path has read the first `n`: a number and a new rest, as the steps of the
+  layouts have it (`Check.Layout`): what is written back is then built of the same terms. -/
+  splitRest? (old : Std.HashSet FVarId) (g : MVarId) : TacticM (Option MVarId) := g.withContext do
+    let mut found : Option (Expr × Nat) := none
+    let tys := (← getLCtx).foldl (init := #[← instantiateMVars (← g.getType)]) fun acc d =>
+      if d.isImplementationDetail || old.contains d.fvarId then acc else acc.push d.type
+    for t in tys do
+      for (b, n) in reads t do
+        if found.all (n < ·.2) then found := some (b, n)
+    let some (b, n) := found | return none
+    let some h ← Check.omegaLinked? (← mkAppM ``LE.le #[mkNatLit n, ← mkAppM ``Array.size #[b]]) #[] | return none
+    let pf ← mkAppM ``Layout.split_uint #[b, mkNatLit n, h]
+    let (x, g) ← (← g.assert `hsplit (← inferType pf) pf).intro1P
+    let #[s] ← g.cases x | return none
+    let #[s] ← s.mvarId.cases s.fields[1]!.fvarId! | return none
+    let #[s] ← s.mvarId.cases s.fields[1]!.fvarId! | return none
+    return some (← substCore s.mvarId s.fields[0]!.fvarId! (symm := false)).2
+  /-- The reads of the first bits of an unknown array in `t`. -/
+  reads (t : Expr) : Array (Expr × Nat) := Id.run do
+    let mut acc := #[]
+    let mut todo := #[t]
+    let mut seen : Std.HashSet Expr := {}
+    while !todo.isEmpty do
+      let e := todo.back!
+      todo := todo.pop
+      if seen.contains e then continue
+      seen := seen.insert e
+      if e.isAppOfArity ``Array.extract 4 && (e.getArg! 1).isFVar && (e.getArg! 0).isConstOf ``Bool && (e.getArg! 2).nat? == some 0 then
+        if let some n := (e.getArg! 3).nat? then if n > 0 then acc := acc.push (e.getArg! 1, n)
+      match e with
+      | .app f a => todo := todo.push f |>.push a
+      | .lam _ a b _ | .forallE _ a b _ => todo := todo.push a |>.push b
+      | .letE _ a b c _ => todo := todo.push a |>.push b |>.push c
+      | .mdata _ a | .proj _ _ a => todo := todo.push a
+      | _ => pure ()
+    return acc
+  /-- The rests of the fields of the data (`rest`, `restRefs`) of which the path knows that there is nothing (`ENDS`): empty. -/
+  noRest (g : MVarId) (fuel : Nat := 8) : TacticM MVarId := do
+    let fuel + 1 := fuel | return g
+    let r? ← g.withContext do
+      for d in ← getLCtx do
+        if d.isImplementationDetail || !d.type.isAppOfArity ``Array 1 && !d.type.isConstOf ``BitString then continue
+        unless (← getLCtx).any fun h => !h.isImplementationDetail && (h.type.find? fun x => x.isAppOfArity ``Array.size 2 && x.containsFVar d.fvarId).isSome do continue
+        let size ← mkAppM ``Array.size #[d.toExpr]
+        if let some h ← Check.omegaLinked? (← mkEq size (mkNatLit 0)) #[] then
+          let α := (← whnfR d.type).appArg!
+          let h := mkExpectedPropHint (← instantiateMVars h) (← mkEq size (mkNatLit 0))
+          return some (d.fvarId, mkApp3 (mkConst ``Array.eq_empty_of_size_eq_zero [0]) α d.toExpr h)
+      return none
+    let some (_, pf) := r? | return g
+    let g ← g.withContext do g.assert `hrest (← inferType pf) pf
+    let (h, g) ← g.intro1P
+    let g ← try subst g h catch _ => return g
+    noRest g fuel
+  /-- A condition that a rule asks of its arguments. -/
+  side (g : MVarId) (ty : Expr) : TacticM (Option MessageData) := do
     for d in ← getLCtx do
-      if !d.isImplementationDetail && d.type == p then return d.toExpr
-    let mut q := p
-    for _ in [0:4] do
-      q := q.headBeta
-      if q.isConstOf ``True then return some (mkExpectedPropHint (mkConst ``True.intro) p)
-      let some q' ← delta? q | return none
-      q := q'
-    return none
-  /-- The conditions of the path on the variables `vars` simplified, but those on large terms (a message built, read again) and
+      if !d.isImplementationDetail && d.type == ty then g.assign d.toExpr; return none
+    if let some r ← bounded 100000 (S.run ty) then
+      if r.expr.isTrue then
+        g.assign (← match r.proof? with
+          | some p => mkOfEqTrue p
+          | none => pure (mkExpectedPropHint (mkConst ``True.intro) ty))
+        return none
+    if let some h ← Check.omegaLinked? ty #[] then g.assign h; return none
+    return some m!"  path: {Check.stoppedNoRule}(the engine: a rule asks {((← ppExpr ty).pretty 160).take 600})"
+  /-- The conditions of the path (`vars`: on these variables) simplified, but those on large terms (a message built, read again) and
   those that take long. -/
-  simpHyps (SH : Check.StepSimp) (old : Std.HashSet FVarId) (vars : FVarIdSet) (g : MVarId) : TacticM MVarId := do
+  simpHyps (SH : Check.StepSimp) (old : Std.HashSet FVarId) (vars : Option FVarIdSet) (g : MVarId) : TacticM MVarId := do
     let mut g := g
     for d in ← g.withContext getLCtx do
       if d.isImplementationDetail || old.contains d.fvarId then continue
@@ -250,7 +370,7 @@ where
         unless ← isProp d.type do return none
         let ty ← instantiateMVars d.type
         if ty.sizeWithoutSharing > 4000 then return none
-        unless (collectFVars {} ty).fvarSet.any vars.contains do return none
+        if let some vars := vars then unless (collectFVars {} ty).fvarSet.any vars.contains do return none
         return (← bounded 40000 (SH.run ty)).map (ty, ·)
       if let some (ty, r) := r? then
         if r.expr.isTrue then g ← g.tryClear d.fvarId
@@ -293,6 +413,111 @@ def bindLoopInvs (loops : Array (TSyntax `TvmLean.Check.checkLoopInv)) : TacticM
     loops' := loops'.push (← `(checkLoopInv| (loop $k := $nm)))
   return loops'
 
+/-- The cells the invariant describes by parts (`c.bits = …`, `c.refs = …`, `c.special = false`), written out: the run reads their
+fields as those of a cell built here. -/
+def writeCells (g : MVarId) (fuel : Nat := 16) : MetaM MVarId := do
+  let fuel + 1 := fuel | return g
+  let found? ← g.withContext do
+    for d in ← getLCtx do
+      if d.isImplementationDetail then continue
+      let some (_, l, r) := d.type.eq? | continue
+      if l.isAppOfArity ``Cell.bits 1 && l.appArg!.isFVar && !r.containsFVar l.appArg!.fvarId! then return some l.appArg!.fvarId!
+    return none
+  let some c := found? | return g
+  let #[s] ← g.cases c | return g
+  let mut g := s.mvarId
+  -- the parts by what is known of them
+  for h in s.fields do
+    let some h := h.fvarId? | continue
+    g ← g.withContext do
+      if !(← getLCtx).contains h then return g
+      for d in ← getLCtx do
+        if d.isImplementationDetail then continue
+        let some (α, l, r) := d.type.eq? | continue
+        -- `(Cell.mk ..).bits = r`
+        let l' ← whnfR l
+        if l'.isFVar && l'.fvarId! == h && !r.containsFVar h then
+          let g ← g.replaceLocalDeclDefEq d.fvarId (mkApp3 (mkConst ``Eq [1]) α l' r)
+          let some d' := (← g.getDecl).lctx.findDecl? (fun x => if x.type == mkApp3 (mkConst ``Eq [1]) α l' r then some x.fvarId else none) | return g
+          return (← subst? g d')
+      return g
+  writeCells g fuel
+where
+  -- (`Meta.subst` would evaluate the right side: the bits of the data)
+  subst? (g : MVarId) (h : FVarId) : MetaM MVarId := do
+    try return (← substCore g h (symm := false)).2 catch _ => return g
+
+/-- The goals `Keeps P (VmState.runWith …)` or `KeepsActs P A …` of the context, their start states written out, by the engine: the
+reports of what is left. `fallback`: a state without a rule goes on by `check_paths`, and the search ends at the first thing
+left. `all`: the ends take all the conditions of the path, not only those that share a variable with them. -/
+def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Parser.Tactic.simpErase, `Lean.Parser.Tactic.simpLemma] ",")
+    (loops : Array (TSyntax `TvmLean.Check.checkLoopInv)) (fallback : Bool) (all : Bool := false) : TacticM (Array MessageData) := do
+  let hgv := mkIdent `hgv
+  evalTactic (← `(tactic| all_goals check_init [$args,*]))
+  setGoals (← (← getGoals).mapM fun g => writeCells g)
+  let S₀ ← Check.stepSimp args.getElems
+  let S ← withOwn S₀ ownDefs
+  let SH ← withOwn S₀ <| #[``fits_def, ``wfNone_def, ``finalize_def, ``storeSlice_def, ``storeB_def, ``stdAt_def, ``readBits_mk, ``toCellRemaining_mk] ++ fieldDefs
+  let reports ← IO.mkRef (#[] : Array Left)
+  for g₁ in ← getGoals do
+    if fallback && !(← reports.get).isEmpty then break
+    setGoals [g₁]
+    let old := (← g₁.withContext getLCtx).getFVarIds.foldl (·.insert ·) ({} : Std.HashSet FVarId)
+    discard <| engineCore {
+      finish := fun soon _ g => do
+        let t0 ← IO.monoMsNow
+        let r ← if soon then boundedTac 2000 (closeEnd S SH all old g args.elemsAndSeps) m!"  path: given up" else
+          closeEnd S SH all old g args.elemsAndSeps
+        trc s!"end: {(← IO.monoMsNow) - t0} ms, {if r.isSome then "not closed" else "closed"}"
+        return r
+      turn := fun g => do
+        let some d := (← g.withContext getLCtx).findFromUserName? `hdata | return [g]
+        let goals ← getGoals
+        -- (the hypothesis itself stays: of the data as they are it is all that is asked)
+        let (_, g) ← (← g.withContext do g.assert `hdata0 d.type d.toExpr).intro1P
+        setGoals [g]
+        let h := mkIdent `hdata
+        evalTactic (← `(tactic| try check_destruct $h [$args,*]))
+        evalTactic (← `(tactic| all_goals try check_init [$args,*]))
+        let gs ← (← getGoals).mapM fun g => writeCells g
+        setGoals goals
+        return gs
+      read := fun v => do
+        -- a second time where the first has computed the place in the cell
+        let some r ← bounded 40000 (S.run v) | return none
+        if r.expr.isAppOfArity ``Except.ok 3 then return some (r.expr, ← r.getProof)
+        let some r' ← bounded 40000 (S.run r.expr) | return none
+        unless r'.expr.isAppOfArity ``Except.ok 3 do return none
+        return some (r'.expr, ← mkEqTrans (← r.getProof) (← r'.getProof))
+      blocked := fun why _ g => do
+        let s := (← instantiateMVars (← g.getType)).getArg! 2
+        let at' ← g.withContext (placeStr s)
+        let m := m!"  path: {Check.stoppedNoRule}(the engine: {why}), at {at'}"
+        trc s!"blocked: {why} at {at'}"
+        unless fallback && (s.getArg! 9).nat? == some 0 do return #[m]
+        let t0 ← IO.monoMsNow
+        let goals ← getGoals
+        try
+          setGoals [g]
+          evalTactic (← `(tactic| engine_unfold))
+          evalTactic (← `(tactic| check_paths [$hgv:ident, $args,*] $loops*))
+          trc s!"  by check_paths in {(← IO.monoMsNow) - t0} ms"
+          return #[]
+        catch e =>
+          trc s!"  not by check_paths, {(← IO.monoMsNow) - t0} ms"
+          return #[m ++ m!"\n" ++ e.toMessageData]
+        finally setGoals goals
+      reports
+      memo := ← IO.mkRef {}
+      gens := ← IO.mkRef {}
+      seen := ← IO.mkRef {}
+      shapes := ← IO.mkRef {}
+      kept := ← IO.mkRef {}
+      hits := ← IO.mkRef 0
+      stop := if fallback then .always else .never }
+  setGoals []
+  return (← reports.get).map (·.msg)
+
 /-- One statement `RunsKeep` or `RunsKeepActs` by the engine: the reports of what is left. `fallback`: a state without a rule
 goes on by `check_paths`, and the search ends at the first thing left. -/
 def engineAlone (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Parser.Tactic.simpErase, `Lean.Parser.Tactic.simpLemma] ",") (loops : Array (TSyntax `TvmLean.Check.checkLoopInv))
@@ -315,53 +540,20 @@ def engineAlone (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
   evalTactic (← `(tactic| all_goals try simp only [Nat.reducePow] at *))
   evalTactic (← `(tactic| all_goals simp only [TvmLean.Check.start, computePhaseInit, VmState.initial,
     computePhaseStack, TvmLean.Check.tickTockStack, Regs.initial, Option.getD_some, reduceIte, $args,*]))
-  let S₀ ← Check.stepSimp args.getElems
-  let S ← withOwn S₀ ownDefs
-  let SH ← withOwn S₀ #[``fits_def, ``wfNone_def]
-  let reports ← IO.mkRef (#[] : Array MessageData)
-  for g₁ in ← getGoals do
-    if fallback && !(← reports.get).isEmpty then break
-    setGoals [g₁]
-    let old := (← g₁.withContext getLCtx).getFVarIds.foldl (·.insert ·) ({} : Std.HashSet FVarId)
-    discard <| engineCore {
-      finish := fun _ g => do
-        let t0 ← IO.monoMsNow
-        let r ← closeEnd S SH old g args.elemsAndSeps
-        trc s!"end: {(← IO.monoMsNow) - t0} ms, {if r.isSome then "not closed" else "closed"}"
-        return r
-      turn := fun g => do
-        unless (← g.withContext getLCtx).findFromUserName? `hdata |>.isSome do return [g]
-        let goals ← getGoals
-        setGoals [g]
-        let h := mkIdent `hdata
-        evalTactic (← `(tactic| try check_destruct $h [$args,*]))
-        let gs ← getGoals
-        setGoals goals
-        return gs
-      blocked := fun why _ g => do
-        let s := (← instantiateMVars (← g.getType)).getArg! 2
-        let at' ← g.withContext (placeStr s)
-        let m := m!"  path: {Check.stoppedNoRule}(the engine: {why}), at {at'}"
-        trc s!"blocked: {why} at {at'}"
-        unless fallback && (s.getArg! 9).nat? == some 0 do return #[m]
-        let t0 ← IO.monoMsNow
-        let goals ← getGoals
-        try
-          setGoals [g]
-          evalTactic (← `(tactic| engine_unfold))
-          evalTactic (← `(tactic| check_paths [$hgv:ident, $args,*] $loops*))
-          trc s!"  by check_paths in {(← IO.monoMsNow) - t0} ms"
-          return #[]
-        catch e =>
-          trc s!"  not by check_paths, {(← IO.monoMsNow) - t0} ms"
-          return #[m ++ m!"\n" ++ e.toMessageData]
-        finally setGoals goals
-      reports
-      memo := ← IO.mkRef {}
-      hits := ← IO.mkRef 0
-      stop := fallback }
-  setGoals []
-  reports.get
+  engineGoals args loops fallback
+
+/-- A statement by the engine (`run fallback`: the reports of what is left); if something is, by `other` (without `engine.fallback`:
+reported). -/
+def byEngine (run : Bool → TacticM (Array MessageData)) (other : TacticM Unit) : TacticM Unit := do
+  let fallback := engine.fallback.get (← getOptions)
+  let saved ← saveState
+  let left ← try run fallback
+    catch e => if e.isRuntime then throw e else pure #[m!"  path: {Check.stoppedNoRule}(the engine: {e.toMessageData})"]
+  if left.isEmpty then return
+  unless fallback do throwReports left
+  trc s!"the whole without the engine, at {← IO.monoMsNow}: {((← left[0]!.toString).take 600)}"
+  saved.restore
+  other
 
 /-- `engine_case [hints] (loop k := Q)*`: as `ran_case`, by the engine; what it does not finish by `ran_case` (without
 `engine.fallback`: reported). A path the engine reports as run to its end says no more of the invariant than one of
@@ -369,15 +561,7 @@ def engineAlone (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
 @[tactic engineCase] def evalEngineCase : Tactic := fun stx => do
   match stx with
   | `(tactic| engine_case [$args,*] $loops:checkLoopInv*) =>
-    let fallback := engine.fallback.get (← getOptions)
-    let saved ← saveState
-    let left ← try engineAlone args loops fallback
-      catch e => if e.isRuntime then throw e else pure #[m!"  path: {Check.stoppedNoRule}(the engine: {e.toMessageData})"]
-    if left.isEmpty then return
-    unless fallback do throwReports left
-    trc s!"the whole by ran_case, at {← IO.monoMsNow}: {((← left[0]!.toString).take 600)}"
-    saved.restore
-    evalTactic (← `(tactic| ran_case [$args,*] $loops*))
+    byEngine (engineAlone args loops) do evalTactic (← `(tactic| ran_case [$args,*] $loops*))
   | _ => throwUnsupportedSyntax
 
 end TvmLean.Engine

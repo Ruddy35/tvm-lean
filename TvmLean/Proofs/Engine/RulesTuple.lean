@@ -30,7 +30,7 @@ theorem revK_eq {l acc : List SVal} {f : List SVal → Prop} (h : revK l acc f) 
 /-- `n TUPLE`. -/
 def wMktuple (n : Nat) : Wp := fun _ K _ s => splitK s.stack n fun t l => revK t [] fun t => K (s.setStack (.tuple t :: l))
 theorem mktuple_rule (n : Nat) : Rule (.tupleOp (.mktuple n)) (wMktuple n) := by
-  intro Γ m K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ m K K' hΓ hK hK' s x₀ R x h hc hH hw
   rw [Spec.mktuple]
   refine Out.iteRes (fun hn => ?_) (fun _ => h.err' (e := .stkUnd) (by decide))
   have hs := h.den.stack
@@ -68,7 +68,7 @@ theorem anyList_den (ps : Array Value) (n : Nat) (h : n ≤ ps.size) : denStack 
         simp [SVal.den, getElem!_pos ps i (by omega)]
 
 theorem untuple_rule (n : Nat) : Rule (.tupleOp (.untuple n)) (wUntuple n) := by
-  intro Γ m K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ m K K' hΓ hK hK' s x₀ R x h hc hH hw
   unfold wUntuple at hw
   have e : ∀ x, ExceptT.run (execInstr (.tupleOp (.untuple n))) x = ExceptT.run (VM.pop >>= fun v => match v with
       | .tuple items => if items.size = n then do

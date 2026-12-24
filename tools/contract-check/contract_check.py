@@ -424,9 +424,9 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
     rules = d.get("rules", [])
     if args.engine:
         # the runs evaluated by the kernel, what has no rule there by the steps of `ran_case`
-        header_imports.append("import TvmLean.Proofs.Engine.Case")
-        if rules or args.single:
-            die("--engine is not available with the line `rule` or with --single")
+        header_imports.append("import TvmLean.Proofs.Engine.Rule" if rules else "import TvmLean.Proofs.Engine.Case")
+        if args.single:
+            die("--engine is not available with --single")
     if rules or d.get("payers"):
         header_imports.append("import TvmLean.Proofs.Check.Rules")
         if args.only:
@@ -586,7 +586,7 @@ theorem preserves{pbind} : {prem} →
                 continue
             # the runs of any global version once, for both theorems of a kind of transaction
             every, given = all_versions(thm), not args.by_version
-            ran = "ran_rule" if rules else "engine_case" if args.engine else "ran_case"
+            ran = ("engine_" if args.engine else "ran_") + ("rule" if rules else "case")
             opened = "" if rules else N("«bal» «val» «msg» «body» «h»" if "msg" in binders else "«bal» «addr» «tock»")
             if "msg" in binders:
                 binders += " msg.special = false →"
@@ -1394,6 +1394,7 @@ def main() -> None:
         out = Path(args.out).parent if args.out else Path(tempfile.mkdtemp(prefix="contract-check-"))
         out.mkdir(parents=True, exist_ok=True)
         extra = (["--split"] if args.split else []) + (["--as-library"] if args.as_library else [])
+        extra += ["--engine-only" if args.engine_only else "--engine"] if args.engine else []
         for k in ("timeout", "cut", "step_heartbeats", "max_steps"):
             if getattr(args, k) is not None:
                 extra += ["--" + k.replace("_", "-"), str(getattr(args, k))]
