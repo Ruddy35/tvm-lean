@@ -59,6 +59,17 @@ lean_lib TvmLeanProofs where
     `TvmLean.Proofs.Fast.Bits, `TvmLean.Proofs.Fast.Sha256, `TvmLean.Proofs.Fast.Sha512,
     `TvmLean.Proofs.Fast.Hash, `TvmLean.Proofs.Fast.Dispatch, `TvmLean.Proofs.Fast.Run,
     `TvmLean.Proofs.Fast.Checkpoint, `TvmLean.Proofs.Fast.Wallet3, `TvmLean.Proofs.Fast.DecodeFact,
+    `TvmLean.Proofs.Engine.Case, `TvmLean.Proofs.Engine.Contexts, `TvmLean.Proofs.Engine.Drive,
+    `TvmLean.Proofs.Engine.EndLemmas, `TvmLean.Proofs.Engine.DictWF,
+    `TvmLean.Proofs.Engine.Fallback, `TvmLean.Proofs.Engine.Prims, `TvmLean.Proofs.Engine.RulesBits,
+    `TvmLean.Proofs.Engine.RulesCell, `TvmLean.Proofs.Engine.RulesCell2, `TvmLean.Proofs.Engine.RulesDict,
+    `TvmLean.Proofs.Engine.RulesFee, `TvmLean.Proofs.Engine.RulesFlow,
+    `TvmLean.Proofs.Engine.RulesInt, `TvmLean.Proofs.Engine.RulesLast,
+    `TvmLean.Proofs.Engine.RulesMisc, `TvmLean.Proofs.Engine.RulesMore, `TvmLean.Proofs.Engine.RulesMsg,
+    `TvmLean.Proofs.Engine.RulesRest, `TvmLean.Proofs.Engine.RulesStack, `TvmLean.Proofs.Engine.RulesStack2,
+    `TvmLean.Proofs.Engine.RulesTuple, `TvmLean.Proofs.Engine.Run, `TvmLean.Proofs.Engine.Search,
+    `TvmLean.Proofs.Engine.StepsDel, `TvmLean.Proofs.Engine.StepsGet, `TvmLean.Proofs.Engine.Sym,
+    `TvmLean.Proofs.Engine.Table, `TvmLean.Proofs.Engine.Wp,
     `TvmLean.Proofs.Fast.Decode, `TvmLean.Proofs.Fast.Decode.Byte, `TvmLean.Proofs.Tx.Phases,
     `TvmLean.Proofs.Tx.Compute, `TvmLean.Proofs.Tx.Decompose, `TvmLean.Proofs.Tx.Actions,
     `TvmLean.Proofs.Tx.ActionPhase, `TvmLean.Proofs.Tx.Effect, `TvmLean.Proofs.Tx.ReadBack,
@@ -273,7 +284,7 @@ target checkNative pkg : Dynlib := do
   for root in #[`TvmLean.Proofs.Check.Rules, `TvmLean.Proofs.Check.FastStep, `TvmLean.Proofs.Check.DataHolds,
       `TvmLean.Proofs.Check.CodeBits, `TvmLean.Proofs.Check.DictVals, `TvmLean.Proofs.Check.SliceView, `TvmLean.Proofs.Check.TailView, `TvmLean.Proofs.Check.Flags,
       `TvmLean.Proofs.Check.AutoLoop, `TvmLean.Proofs.Check.InMsg, `TvmLean.Proofs.Check.StackNorm,
-      `TvmLean.Proofs.Check.Upgrade, `TvmLean.Proofs.Check.Sent] do
+      `TvmLean.Proofs.Check.Upgrade, `TvmLean.Proofs.Check.Sent, `TvmLean.Proofs.Engine.Case] do
     let some mod ← findModule? root | error s!"checkNative: no module {root}"
     let .ok imports _ ← (← mod.transImports.fetch).wait | error s!"checkNative: the imports of {root}"
     for m in imports.push mod do
