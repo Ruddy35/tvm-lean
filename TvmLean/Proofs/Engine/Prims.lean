@@ -341,7 +341,8 @@ theorem later_excQuit {n : Nat} {e : Int} (he : 2 ≤ e) (hc : s.cc = .excQuit) 
   refine ⟨fun m _ x hd h1 h2 => ?_⟩
   refine hd.com _ ?_
   have := kept_excQuit (cs := x.cstate) (st := x) (e := e) (hd.cc.trans (by rw [hc]; rfl)) (hd.stack.trans (by rw [hs]; rfl)) he rfl h1 h2 m
-  rwa [VmState.runCont_continue] at this
+  rw [VmState.runCont_continue] at this
+  exact this.1
 
 /-- The state after the exception `e` is thrown to the handler `excQuit`. -/
 def SState.thrown (s : SState) (e : Int) : SState := (s.setStack [.int e, .int 0]).setCc .excQuit

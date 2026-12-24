@@ -243,6 +243,8 @@ def classify(c):
         return "env"
     if k == "=" and tag(c[2]) == "app" and c[2][1] in ("nan", "null", "nullCell", "cont"):
         return "env"
+    if k == "found":
+        return "found"
     if k in ("nobits", "hasbits", "norefs", "hasrefs"):
         return "end"
     if k in ("reach", "noreach", "havebits", "lackbits", "haverefs", "lackrefs", "std", "nostd", "anyaddr", "noaddr"):
@@ -337,6 +339,7 @@ NAMES = Names()
 def cell_name(cell):
     """`data^0^1` as `data.ref0.ref1`, `body` as `msg.body`."""
     base, *refs = str(cell).split("^")
+    base = base.split(".")[-1]  # (`body.value1`: a value of a dictionary, by its number)
     return ".".join([{"body": "msg.body"}.get(base, base)] + ["ref" + r for r in refs])
 
 
@@ -564,7 +567,60 @@ def cond(c):
         return T("not (%s)", "не (%s)") % expr(c[1])
     if k == "true":
         return T("always", "всегда")
+    if k == "found":
+        return found_words(c)
     return expr(c)
+
+
+def found_words(c):
+    """What an instruction made of entries of the stack: a value of a dictionary, mostly (`["found", instruction, taken, left]`)."""
+    name, args, out = c[1].split("(")[0].split(" ")[0], c[2], c[3]
+    def q(t):
+        # an address as a key: its workchain and account packed
+        if about(t, lambda x: x[0:1] == ["account"]) and tag(t) in ("bits-of", "cell", "account"):
+            return "`%s`" % expr(next(x for x in walk(t) if x[0:1] == ["account"])[1])
+        return "`%s`" % expr(t)
+    if name.startswith(("DICT", "PFXDICT")) and len(args) >= 2:
+        d, rest = args[-2], args[:-2]
+        kind = re.sub(r"^(PFX)?DICT[IU]?", "", name)
+        none = len(out) <= 1 and not kind.startswith(("SET", "ADD", "REPLACE", "DEL")) or out and all(num(x) == 0 or tag(x) in ("null", "none") for x in out)
+        if kind.startswith(("GETNEXT", "GETPREV")):
+            after = T("after", "после") if "NEXT" in kind else T("before", "перед")
+            if none:
+                return T("the dictionary %s has nothing %s the key %s", "в словаре %s нет ничего %s ключа %s") % (q(d), after, q(rest[-1]))
+            return T("%s is the value of the dictionary %s at its first key %s %s, and %s that key", "%s — значение словаря %s под первым ключом %s %s, %s — этот ключ") % (
+                q(out[0]), q(d), after, q(rest[-1]), q(out[1]))
+        if "MIN" in kind or "MAX" in kind:
+            end = T("smallest", "наименьшим") if "MIN" in kind else T("largest", "наибольшим")
+            if none:
+                return T("the dictionary %s is empty", "словарь %s пуст") % q(d)
+            v = out[-3] if len(out) >= 3 else out[0]
+            s = T("%s is the value of the dictionary %s at its %s key %s", "%s — значение словаря %s под %s ключом %s") % (q(v), q(d), end, q(out[-2]))
+            return s + (T(", %s that dictionary without it", ", %s — этот словарь без него") % q(out[0]) if "REM" in kind and len(out) >= 4 else "")
+        if kind.startswith("GET"):
+            if none:
+                return T("the dictionary %s has no key %s", "в словаре %s нет ключа %s") % (q(d), q(rest[-1]))
+            if about(rest[-1], lambda x: x == SENDER):
+                return T("the dictionary %s has the key %s (%s its value)", "в словаре %s есть ключ %s (%s — его значение)") % (q(d), q(rest[-1]), q(out[0]))
+            return T("%s is the value of the dictionary %s at the key %s", "%s — значение словаря %s по ключу %s") % (q(out[0]), q(d), q(rest[-1]))
+        flag = num(out[-1]) if out else None
+        if kind.startswith(("SET", "ADD", "REPLACE")) and len(rest) >= 2:
+            d2 = q(out[0]) if tag(out[0]) not in ("null", "none") else T("the empty dictionary", "пустой словарь")
+            s = T("%s is the dictionary %s with %s at the key %s", "%s — словарь %s, где записано %s под ключом %s") % (d2, q(d), q(rest[0]), q(rest[1]))
+            if kind.startswith("ADD"):
+                s += T(", which was not there", ", которого там не было") if flag == -1 else T(": but it was there, so nothing is written", ": но он там уже был, и ничего не записано") if flag == 0 else \
+                    T(" if it was not there", ", если его там не было")
+            elif kind.startswith("REPLACE"):
+                s += T(", which was there", ", который там был") if flag == -1 else T(": but it was not there, so nothing is written", ": но его там не было, и ничего не записано") if flag == 0 else \
+                    T(" if it was there", ", если он там был")
+            return s
+        if kind.startswith("DEL") and rest:
+            s = T("%s is the dictionary %s without the key %s", "%s — словарь %s без ключа %s") % (q(out[0]), q(d), q(rest[-1])) if tag(out[0]) not in ("null", "none") else \
+                T("the dictionary %s is empty without the key %s", "словарь %s без ключа %s пуст") % (q(d), q(rest[-1]))
+            return s + (T(", which was there", ", который там был") if flag == -1 else T(", which was not there", ", которого там не было") if flag == 0 else "")
+    if name in ("CTOS", "XCTOS") and args and out:
+        return T("%s is what the cell %s holds, or the library it names", "%s — содержимое ячейки %s или библиотеки, которую она называет") % (q(out[0]), q(args[0]))
+    return T("%s is what %s gives for %s", "%s — то, что %s даёт для %s") % (", ".join(map(q, out)), name, ", ".join(map(q, args)))
 
 
 def op_number(n, width=32):

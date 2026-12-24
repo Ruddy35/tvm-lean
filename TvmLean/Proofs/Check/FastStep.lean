@@ -1,6 +1,8 @@
+import TvmLean.Proofs.Tx.Env
 import TvmLean.Proofs.Check.Framed
 import TvmLean.Proofs.Check.FastDispatch
 import TvmLean.Proofs.Exec.FineStep
+import TvmLean.Proofs.Exec.PaysIf
 import TvmLean.Proofs.Exec.FineDict
 import TvmLean.Proofs.Exec.FineMinMax
 import TvmLean.Proofs.Exec.FineAddr
@@ -209,7 +211,7 @@ structure StepCtx where
   simp : StepSimp
   /-- The state committed before the step: nothing, or that of a `COMMIT`. -/
   cs : Expr
-  /-- The goal's predicate of results (`Keeps P`), and `∀ r, r.state.cstate = cs → pred r`. -/
+  /-- The goal's predicate of results (`Keeps P`), and `∀ r, r.state.cstate = cs → Calm r → pred r`. -/
   pred : Expr
   predDead : Expr
   /-- The state before the step (a `VmState.mk` application). -/
@@ -431,6 +433,31 @@ def matchOn? (T : Name) (x : Expr) : MetaM (Option (Expr × Expr × Expr)) := do
   let f ← withLocalDeclD `o ty fun y => mkLambdaFVars #[y] { m with discrs := #[y] }.toExpr
   return some (ty.appArg!, o, f)
 
+/-- The rest after the sender of an internal message whose header is known. -/
+theorem IntHeader.rest_eq {msg : Cell} {info : Tx.IntMsgInfo} {gv : Nat} {rest : Slice} (h : Tx.IntHeader msg info)
+    (hs : Slice.skipMessageAddr ⟨msg, 4, 0⟩ gv = .ok rest) : rest = ⟨msg, 4 + info.src.size, 0⟩ := by
+  rcases h.read.2.2.2 gv with h | h
+  · rw [h] at hs; cases hs; rfl
+  · rw [h] at hs; cases hs
+
+/-- The slice pushed for it (`IntHeader.prefix_src`). -/
+theorem IntHeader.prefix_src {msg : Cell} {info : Tx.IntMsgInfo} (h : Tx.IntHeader msg info) :
+    Slice.prefixCell ⟨msg, 4, 0⟩ ⟨msg, 4 + info.src.size, 0⟩ = Cell.mkOrdinary info.src #[] := Tx.IntHeader.prefix_src h
+
+/-- Of a slice `⟨msg, 4, 0⟩` of a message cell whose internal header the run knows (`Tx.IntHeader msg info`), after its flags:
+the hypothesis, `msg` and `info`. -/
+def headerOf? (sl : Expr) : MetaM (Option (Expr × Expr × Expr)) := do
+  let sl ← whnf sl
+  unless sl.isAppOfArity ``Slice.mk 3 do return none
+  let c ← whnfR (sl.getArg! 0)
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let ty ← instantiateMVars d.type
+    if ty.isAppOfArity ``Tx.IntHeader 2 && ty.getArg! 0 == c then
+      let p ← whnf (sl.getArg! 1)
+      return if p.nat? == some 4 || p.rawNatLit? == some 4 then some (d.toExpr, ty.getArg! 0, ty.getArg! 1) else none
+  return none
+
 /-- A proof of `Fine pred fuel R mll x` for the outcome `x`; the goals of the runs that go on in `out`. -/
 def fineProof (C : StepCtx) (fuel R mll : Expr) (out : IO.Ref (Array MVarId)) :
     (depth : Nat) → Expr → MetaM Expr
@@ -614,7 +641,36 @@ def fineProof (C : StepCtx) (fuel R mll : Expr) (out : IO.Ref (Array MVarId)) :
           withLocalDeclD `hskip (← mkEq r.expr v) fun h => do mkLambdaFVars (xs.push h) (← branch v)
         let he ← withLocalDeclD `e (mkConst ``Excno) fun e => do
           side (← mkAppOptM ``Except.error #[mkConst ``Excno, α, e]) #[e]
-        let hs ← withLocalDeclD `rest α fun a => do side (← mkAppOptM ``Except.ok #[mkConst ``Excno, α, a]) #[a]
+        let hs ← withLocalDeclD `rest α fun a => do
+          let ok ← mkAppOptM ``Except.ok #[mkConst ``Excno, α, a]
+          -- the sender in the message cell: the bits of `info.src`, not some address there
+          if let some (h, msg, info) ← (if C.pred.isAppOf ``MapsTo then pure none else headerOf? (o.getArg! 0)) then
+            withLocalDeclD `hskip (← mkEq r.expr ok) fun hskip => do
+              let hskip' ← mkEqTrans (← r.getProof) hskip
+              let src ← projTerm (mkApp (mkConst ``Tx.IntMsgInfo.src) info)
+              let there := mkApp3 (mkConst ``Slice.mk) msg (← mkAppM ``HAdd.hAdd #[mkNatLit 4, ← mkAppM ``Array.size #[src]]) (mkNatLit 0)
+              let hrest ← mkExpectedTypeHint (← mkAppM ``IntHeader.rest_eq #[h, hskip']) (← mkEq a there)
+              let y ← whnfCore (mkApp f (← mkAppOptM ``Except.ok #[mkConst ``Excno, α, there])).headBeta
+              -- the slice pushed
+              let cellTy := mkConst ``Cell
+              let (y', hy) ← match y.find? fun e => e.isAppOfArity ``Slice.prefixCell 2 && !e.hasLooseBVars with
+                | some p => do
+                  let q ← mkAppM ``Cell.mkOrdinary #[src, ← mkArrayLit cellTy []]
+                  let hp ← mkExpectedTypeHint (← mkAppM ``IntHeader.prefix_src #[h]) (← mkEq p q)
+                  let g := Expr.lam `p cellTy (← kabstract y p) .default
+                  pure ((mkApp g q).headBeta, some (g, hp))
+                | none => pure (y, none)
+              let pf ← fineProof C fuel R mll out depth y'
+              let pf ← match hy with
+                | some (g, hp) => do
+                  let motive := Expr.lam `p cellTy (← fineOf (mkApp g (.bvar 0)).headBeta) .default
+                  pure (mprOf (← fineOf y) (← fineOf y') (← mkCongrArg motive hp) pf)
+                | none => pure pf
+              let motive ← withLocalDeclD `a α fun b => do mkLambdaFVars #[b] (← fineOf (mkApp f (← mkAppOptM ``Except.ok #[mkConst ``Excno, α, b])).headBeta)
+              let pf := mprOf (← fineOf (mkApp f ok).headBeta) (← fineOf (mkApp f (← mkAppOptM ``Except.ok #[mkConst ``Excno, α, there])).headBeta)
+                (← mkCongrArg motive hrest) pf
+              mkLambdaFVars #[a, hskip] pf
+          else side ok #[a]
         return ← applied ``Framed.Fine.except #[C.pred, C.cs, fuel, R, mll, α, o, r.expr, f, ← r.getProof, he, hs]
     -- anything else: computed by the lemmas of the steps (a call, a jump, a `match`)
     let r ← timed "simp of an outcome" (C.simp.runAbstract C.inert x)
@@ -812,6 +868,47 @@ def valueCases (g : MVarId) (v : Expr) : MetaM (List MVarId) := g.withContext do
   let (fvs, g) ← g.generalize #[{ expr := v, xName? := `v, hName? := `hv }]
   return ((← g.cases fvs[0]!).map (·.mvarId)).toList
 
+/-- `Framed.Ends (PaysIf A) cs S` for the state `S` of a run at the continuation `cc` (`hcc : S.cc = cc`): it is not in front of an
+`ACCEPT` or a `SETGASLIMIT`. `none` if it is. -/
+def paysEnds? (A cs S cc hcc : Expr) : MetaM (Option Expr) := do
+  let no ← if cc.isAppOfArity ``Continuation.ordinary 4 then do
+      let code := cc.getArg! 0
+      unless Exec.isClosed code do throwError "check_fast_step: the code is not known"
+      if (← codeValue code).bitsRemaining == 0 then
+        pure (mkAppN (mkConst ``notAt_end) #[S, code, cc.getArg! 1, cc.getArg! 2, cc.getArg! 3, hcc, (← endFacts code).bits])
+      else
+        let facts ← codeFacts code
+        let pays := mkApp (mkConst ``Instr.paysGas) facts.instr
+        if (← whnfR (← whnf pays)).isConstOf ``Bool.true then return none
+        pure (mkAppN (mkConst ``notAt_instr) #[S, code, facts.rest, cc.getArg! 1, cc.getArg! 2, cc.getArg! 3, facts.instr, hcc, facts.dec,
+          ← rflProof pays (mkConst ``Bool.false)])
+    else mkAppOptM ``notAt_other #[S, cc, hcc, ← rflProof (mkApp (mkConst ``Continuation.isCode) cc) (mkConst ``Bool.false)]
+  return some (← mkAppOptM ``paysIf_ends #[A, cs, S, no])
+
+/-- The goal `g : PaysIf A r` of a run that ended: a halt, or stopped, its steps used up, at a state written out; `A` is left to show
+if that is in front of an `ACCEPT`. -/
+def payHalted (g : MVarId) (A r : Expr) : MetaM (List MVarId) := g.withContext do
+  let r ← whnfR r
+  let fatal := mkApp (mkConst ``Excno.toInt) (mkConst ``Excno.fatal)
+  if r.isAppOfArity ``VmState.haltResult 2 then
+    let ne ← mkDecideProof (← mkAppM ``Ne #[r.getArg! 0, fatal])
+    g.assign (← mkAppOptM ``paysIf_halt #[A, r.getArg! 0, ne, r.getArg! 1])
+    return []
+  unless r.isAppOfArity ``StepResult.halt 2 do throwError "check_fast_step: not a run"
+  let ec := r.getArg! 0
+  let S := r.getArg! 1
+  if (← whnfD (← mkDecide (← mkAppM ``Ne #[ec, fatal]))).isConstOf ``Bool.true then
+    g.assign (← mkAppOptM ``paysIf_ne #[A, ec, ← mkDecideProof (← mkAppM ``Ne #[ec, fatal]), S])
+    return []
+  let cc ← whnfR (← projTerm (mkApp (mkConst ``VmState.cc) S))
+  let cs ← projTerm (mkApp (mkConst ``VmState.cstate) S)
+  if let some ends ← paysEnds? A cs S cc (← rflProof (mkApp (mkConst ``VmState.cc) S) cc) then
+    g.assign (← mkExpectedTypeHint (← mkAppM ``Framed.Ends.here #[ends]) (← g.getType))
+    return []
+  let goal ← mkFreshExprSyntheticOpaqueMVar A (← g.getTag)
+  g.assign (← mkAppM ``paysIf_of #[goal, r])
+  return [goal.mvarId!]
+
 /-- For the continuation `cc` at the end of the condition or of the body of a loop: the theorem of the step
 (TvmLean/Proofs/Exec/FineStep.lean), the continuation it runs again, and whether a number on the stack decides. -/
 def loopRule? (cc : Expr) : Option (Name × Array Expr × Bool) :=
@@ -854,6 +951,9 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
   let g ← getMainGoal
   let t := (← instantiateMVars (← g.getType)).consumeMData.headBeta
   let some (_, r) ← keepsParts? t | throwError "check_fast_step: not a run"
+  if t.isAppOfArity ``PaysIf 2 && !r.isAppOfArity ``VmState.runWith 3 then
+    replaceMainGoal (← payHalted g (t.getArg! 0) r)
+    return
   unless r.isAppOfArity ``VmState.runWith 3 do throwError "check_fast_step: not a run"
   let fuel := r.getArg! 1
   let S := r.getArg! 2
@@ -876,12 +976,29 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
   let pred := t.appFn!
   -- what a result that commits nothing more satisfies: nothing was committed, or what a `COMMIT` did
   -- is good, shown once and kept as a hypothesis
-  let some predDead ← deadOf? t cs args | do
+  let mut known? : Option Expr := none
+  if t.isAppOfArity ``PaysIf 2 then
+    -- who pays for the gas: known, or to be shown now, or the run goes on
+    let A := t.getArg! 0
+    if let some d := (← getLCtx).findDecl? fun d => if !d.isImplementationDetail && d.type == A then some d else none then
+      g.assign (← mkAppM ``paysIf_of #[d.toExpr, r])
+      replaceMainGoal []
+      return
+    known? ← paysEnds? A cs S cc (← ccEq cc)
+    if known?.isNone then
+      let goal ← mkFreshExprSyntheticOpaqueMVar A (← g.getTag)
+      g.assign (← mkAppM ``paysIf_of #[goal, r])
+      replaceMainGoal [goal.mvarId!]
+      return
+  else if let some dead ← deadOf? t cs args then
+    known? := some (← mkAppOptM ``ends_of_all #[cs, S, pred, dead, hcom])
+  let some predEnds := known? | do
     -- the state committed, shown good for the first time: a hypothesis from now on
     let (ty, pf) ← committedGood t cs args
     let (_, g') ← (← g.assert `hcommitted ty pf).intro1P
     replaceMainGoal [g']
     fastStep args depth
+  let predDead ← mkAppM ``Framed.Ends.dead #[predEnds]
   let setField (args : Array Expr) (n : Name) (v : Expr) : Array Expr :=
     match fields.idxOf? n with
     | some i => args.set! i v
@@ -893,11 +1010,20 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
       | some v => pure (toExpr (-v - 1))
       | none => mkAppM ``Complement.complement #[n]
     return mkApp pred (mkApp2 (mkConst ``VmState.haltResult) ec (mkAppN S.getAppFn (setField args `chainJumps counted)))
+  -- of a run that halts `PaysIf` holds
+  let close (goal : Expr) : TacticM Unit := do
+    if t.isAppOfArity ``PaysIf 2 then
+      let h := (← instantiateMVars (← inferType goal)).appArg!
+      let ec := h.getArg! 0
+      let ne ← mkDecideProof (← mkAppM ``Ne #[ec, mkApp (mkConst ``Excno.toInt) (mkConst ``Excno.fatal)])
+      goal.mvarId!.assign (← mkAppOptM ``paysIf_halt #[t.getArg! 0, ec, ne, h.getArg! 1])
+      replaceMainGoal []
+    else replaceMainGoal [goal.mvarId!]
   -- the ends of the run: `quit n`, the exception handler `excQuit` on a number that is a normal exit
   if cc.isAppOfArity ``Continuation.quit 1 then
     let goal ← mkFreshExprSyntheticOpaqueMVar (← halted cc.appArg! S.getAppArgs) (← g.getTag)
-    g.assign (← mkAppOptM ``Framed.runWith_quit #[cs, S, cc.appArg!, ← ccEq cc, hchain, hcom, hr, hm, pred, predDead, fuel, goal])
-    replaceMainGoal [goal.mvarId!]
+    g.assign (← mkAppOptM ``Framed.runWith_quit #[cs, S, cc.appArg!, ← ccEq cc, hchain, hcom, hr, hm, pred, predEnds, fuel, goal])
+    close goal
     return
   if cc.isConstOf ``Continuation.excQuit then
     let stk ← field `stack
@@ -908,8 +1034,8 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
     let he ← Exec.decideProof (← mkAppM ``And #[← mkAppM ``LE.le #[toExpr (0 : Int), e], ← mkAppM ``LE.le #[e, toExpr (65535 : Int)]])
     let hs ← rflProof (fieldOf ``VmState.stack S) stk
     let goal ← mkFreshExprSyntheticOpaqueMVar (← halted e (setField S.getAppArgs `stack s0)) (← g.getTag)
-    g.assign (← mkAppOptM ``Framed.runWith_excQuit #[cs, S, s0, e, ← ccEq cc, hs, he, hchain, hcom, hr, hm, pred, predDead, fuel, goal])
-    replaceMainGoal [goal.mvarId!]
+    g.assign (← mkAppOptM ``Framed.runWith_excQuit #[cs, S, s0, e, ← ccEq cc, hs, he, hchain, hcom, hr, hm, pred, predEnds, fuel, goal])
+    close goal
     return
   let simps ← timed "stepSimp" (stepSimp args)
   let mut inert : Array Expr := #[]
@@ -952,7 +1078,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
     let implicit ← getImplicits rule
     let rule ← mkAppOptM rule (implicit.map (fun n => if n == `cs then some cs else if n == `st then some S else
       if n == `P then some pred else if n == `fuel then some fuel else none) ++
-      head ++ #[some hchain, some hcom, some hr, some hm, some predDead])
+      head ++ #[some hchain, some hcom, some hr, some hm, some predEnds])
     let .forallE _ hexTy _ _ ← whnfR (← inferType rule) | throwError "check_fast_step: the theorem"
     let hex ← forallBoundedTelescope hexTy (some 1) fun xs body => do
       mkLambdaFVars xs (← fineProof C fuel xs[0]! (body.getArg! 4) out 256 (body.getArg! 5))
@@ -985,7 +1111,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
       let run (s : Expr) : Expr := mkApp pred (mkApp3 (mkConst ``VmState.runWith) (mkConst ``execInstr) fuel s)
       let goal ← mkFreshExprSyntheticOpaqueMVar (run S') (← g.getTag)
       let h ← mkExpectedTypeHint goal (run (mkApp3 (mkConst ``Framed.entered) S code cregs))
-      g.assign (← applied ``Framed.runWith_entered #[cs, S, code, cregs, hcc, hchain, hcom, pred, predDead, fuel, h])
+      g.assign (← applied ``Framed.runWith_entered #[cs, S, code, cregs, hcc, hchain, hcom, pred, predEnds, fuel, h])
       replaceMainGoal [goal.mvarId!]
       return ← fastStep args depth
   unless regs.isAppOfArity ``Regs.mk 7 && (regs.getArg! 2).isConstOf ``Continuation.excQuit do
@@ -1019,13 +1145,13 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
     let f ← timed "endFacts" (endFacts code)
     match f.next with
     | none =>
-      let rule ← mkAppOptM ``Framed.runWith_implicitRet #[cs, S, code, hcc, f.bits, f.refs, hchain, hcom, hr, hm, pred, predDead, fuel]
+      let rule ← mkAppOptM ``Framed.runWith_implicitRet #[cs, S, code, hcc, f.bits, f.refs, hchain, hcom, hr, hm, pred, predEnds, fuel]
       finish (← outcomes rule code f.tag fun e => return { expr := e })
     | some (c, hpos, hs) =>
       let C : StepCtx := { simp := simps, cs, pred, predDead, state := S, inert, fields, tag := f.tag, taken := ← IO.mkRef #[] }
       let hc ← mkEqRefl c
       let rule ← mkAppOptM ``Framed.runWith_implicitJmpRef #[cs, S, code, c, hcc, f.bits, f.refs, hpos, hc, hs, hchain, hcom,
-        hr, hm, pred, predDead, fuel]
+        hr, hm, pred, predEnds, fuel]
       -- the state it goes on from: at the start of `c`, any gas and loads
       let h ← okLeafAt C fuel (fun gas => do before (mkApp3 (mkConst ``Slice.mk) c (mkNatLit 0) (mkNatLit 0)) #[gas, noLibs])
         (fun gas => do mkAppM ``Framed.before #[S, ← mkAppM ``Slice.ofCell #[c], gas, noLibs]) out
@@ -1043,12 +1169,18 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
         let hc2 ← rflProof (fieldOf ``Regs.c2 (fieldOf ``VmState.regs S)) (mkConst ``Continuation.excQuit)
         sayDead pred (toExpr (6 : Int))
         g.assign (← mkAppOptM ``Framed.runWith_oldVersion #[cs, S, code, mkNatLit facts.version, hcc, hcp, facts.bitsNe,
-          facts.verEq, hk, hchain, hcom, hr, hm, hc2, pred, predDead, fuel])
+          facts.verEq, hk, hchain, hcom, hr, hm, hc2, pred, predEnds, fuel])
         replaceMainGoal []
         return
       let (pos, neg) ← g.byCases p `hver
       replaceMainGoal [pos.mvarId, neg.mvarId]
       return
+  -- the probe is told that the path accepts the gas
+  if (← whnfR (← whnf (mkApp (mkConst ``Instr.paysGas) facts.instr))).isConstOf ``Bool.true then
+    if (pred.find? (·.isConstOf `TvmLean.Tx.Probe)).isSome && !((← getLCtx).any fun d => d.type.isConstOf ``Accepted) then
+      let (_, g') ← (← g.assert `haccepted (mkConst ``Accepted) (mkConst ``True.intro)).intro1P
+      replaceMainGoal [g']
+      return ← fastStep args depth
   let ver ← mkAppM ``Framed.le_of_eq_le #[facts.verEq, hk]
   let hcp ← rflProof (fieldOf ``VmState.cp S) (toExpr (0 : Int))
   let hat ← mkAppOptM ``Framed.AtFine.mk #[cs, facts.instr, S, code, facts.rest, hcc, hcp, facts.bitsNe, ver, facts.dec,
@@ -1056,12 +1188,20 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
   -- `COMMIT`: `c4` and `c5` are committed, shown good now, or an exception
   if (facts.instr.find? (·.isConstOf ``TonEnvInstr.commit)).isSome then
     let cs' := mkApp3 (mkConst ``CommittedState.mk) (regs.getArg! 4) (regs.getArg! 5) (mkConst ``Bool.true)
-    let (ty, pf) ← committedGood t cs' args
-    let (h, g') ← (← g.assert `hcommitted ty pf).intro1P
+    let (dead?, g') ← if t.isAppOfArity ``PaysIf 2 then
+        pure (some (← mkAppOptM ``paysIf_calm #[t.getArg! 0, cs']), g)
+      else do
+        let (ty, pf) ← committedGood t cs' args
+        let (_, g') ← (← g.assert `hcommitted ty pf).intro1P
+        pure (none, g')
     g'.withContext do
-      let dead' ← deadOfGood t cs' (mkFVar h)
+      let dead' ← match dead? with
+        | some d => pure d
+        | none => do
+          let some d := (← getLCtx).lastDecl | throwError "check_fast_step: the state committed"
+          mkAppM ``dead_of_all #[← deadOfGood t cs' d.toExpr]
       let hc2 ← rflProof (fieldOf ``Regs.c2 (fieldOf ``VmState.regs S)) (mkConst ``Continuation.excQuit)
-      let rule ← mkAppOptM ``Framed.runWith_commit #[cs, S, code, facts.rest, hat, hr, hm, hc2, pred, predDead, dead', fuel]
+      let rule ← mkAppOptM ``Framed.runWith_commit #[cs, S, code, facts.rest, hat, hr, hm, hc2, pred, predEnds, dead', fuel]
       let .forallE _ hokTy _ _ ← whnfR (← inferType rule) | throwError "check_fast_step: the theorem"
       let taken ← IO.mkRef #[]
       let C : StepCtx := { simp := simps, cs := cs', pred, predDead := dead', state := S, inert, fields, tag := facts.tag, taken }
@@ -1075,7 +1215,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
       g'.assign pf
       replaceMainGoal (← out.get).toList
     return
-  let rule ← mkAppOptM ``Framed.runWith_fine #[facts.instr, cs, S, code, facts.rest, hat, hr, hm, pred, predDead, fuel]
+  let rule ← mkAppOptM ``Framed.runWith_fine #[facts.instr, cs, S, code, facts.rest, hat, hr, hm, pred, predEnds, fuel]
   let methods := Simp.mkMethods simps.procs stepDischarge false
   -- the specifications of this module's own (`REWRITESTDADDR`: by the address the slice has; `DICT*MIN`, `DICT*REMMIN`, ...
   -- on a dictionary known well-formed)

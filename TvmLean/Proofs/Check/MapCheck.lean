@@ -61,6 +61,7 @@ def tuple? : Value → Option (Array Value) | .tuple x => some x | _ => none
 def cell? : Value → Option Cell | .cell x => some x | _ => none
 def slice? : Value → Option Slice | .slice x => some x | _ => none
 def builder? : Value → Option Builder | .builder x => some x | _ => none
+def isNull : Value → Bool | .null => true | _ => false
 def ok? {α : Type} : Except Excno α → Option α | .ok x => some x | _ => none
 
 /-- `n` bits of the cell `c` from `p`, as a number: a field of the data. -/
@@ -77,6 +78,13 @@ def anyAddrOf (gv : Nat) (b : BitString) : Option BitString :=
   match Slice.skipMessageAddr (Slice.ofCell (Cell.mkOrdinary b #[])) gv with
   | .ok t => some (b.extract 0 t.bitPos)
   | .error _ => none
+
+/-- What the instruction `i` leaves on the stack for the entries `args` (`Framed.Found`), without libraries. -/
+def give (i : Instr) (args : List Value) : Option (List Value) :=
+  let st := start Cell.empty Cell.empty args.toArray (.tuple #[]) 1000000000 1000000000 0 14 #[] 512 none #[]
+  match ExceptT.run (execInstr i) st with
+  | (.ok _, st) => some st.stack.toList
+  | _ => none
 
 end TvmLean.Check.Conc
 
@@ -184,6 +192,18 @@ def compile (T : Expr) (last : Array FVarId → MetaM Expr) :
         let p := p.consumeMData
         if p.isAppOfArity ``And 2 then
           return ← compile T last depth (asks.take i ++ [.holds (p.getArg! 0), .holds (p.getArg! 1)] ++ asks.drop (i + 1)) known
+        -- what an instruction gave: run again
+        if p.isAppOfArity ``Framed.Found 3 then
+          unless closed (p.getArg! 1) do continue
+          let some (ty, outs) := (p.getArg! 2).listLit? | continue
+          let l ← mkAppM ``List #[ty]
+          let k ← withLocalDeclD `l l fun x => do
+            let is ← outs.zipIdx.mapM fun (o, j) => return Ask.is o (← mkAppM ``getElem! #[x, mkNatLit j])
+            let b ← mkDecide (← mkEq (← mkAppM ``List.length #[x]) (mkNatLit outs.length))
+            let k ← withLocalDeclD `u (mkConst ``Unit) fun u => do
+              mkLambdaFVars #[u] (← compile T last depth (is ++ rest) (known.push x.fvarId!))
+            mkLambdaFVars #[x] (mkApp3 (mkConst ``Res.guard) T b k)
+          return ← mkAppOptM ``Res.bind #[T, l, ← mkAppM ``give #[p.getArg! 0, p.getArg! 1], k]
         if p.isAppOfArity ``Layout.MsgAddrOk 2 then
           if closed p then
             return ← guardOn (← mkEq (← mkAppM ``anyAddrOf #[p.getArg! 0, p.getArg! 1]) (← mkAppM ``Option.some #[p.getArg! 1]))
@@ -198,7 +218,10 @@ def compile (T : Expr) (last : Array FVarId → MetaM Expr) :
       | .is pat val =>
         unless closed val do continue
         let pat := pat.consumeMData
-        if closed pat then return ← guardOn (← mkEq pat val)
+        -- (a stack entry has no decidable equality: by its constructor)
+        let entry := (← whnfR (← inferType pat)).isConstOf ``Value
+        if entry && pat.isConstOf ``Value.null then return ← guardOn (← mkEq (← mkAppM ``isNull #[val]) (mkConst ``Bool.true))
+        if closed pat && !(entry && (peel? pat).isSome) then return ← guardOn (← mkEq pat val)
         if pat.isFVar then
           let k ← mkLambdaFVars #[pat] (← compile T last depth rest (known.push pat.fvarId!))
           return mkApp k val
@@ -647,5 +670,42 @@ elab "#contract_map_check " codeId:ident spec:str : command => liftTermElabM do
       runs that do not commit but meet a path's conditions: {t.loose}; runs whose path this check cannot decide: {t.unknown}"
     if t.bad.isEmpty then logInfo m
     else logError m!"{m}\n{t.bad.length} runs not as the map says:\n{"\n".intercalate (t.bad.take 10)}"
+
+/-- `#contract_map_try code "cases.json" "out.json"`: the maps of the module against the runs that `tools/contract-map/cases.py` built out
+of the conditions of their paths (`{"int": [{"path", "msg", "data", "me", "value", "balance", "now", "gv"}, ...], ...}`). The output: for each
+case the path it was made for, whether the run commits, the paths whose conditions hold of it, and whether the one path
+there is gives its outcome. Fails if a run that commits is not on exactly one path with its outcome. -/
+elab "#contract_map_try " codeId:ident cases:str out:str : command => liftTermElabM do
+  let j ← ofExcept (Json.parse (← IO.FS.readFile cases.getString))
+  let code ← Exec.evalCell (mkConst (← resolveGlobalConstNoOverload codeId))
+  let mut all : List (String × Json) := []
+  for run in mapExt.getState (← getEnv) do
+    let kind := run.ns.getString!
+    let some cs := (j.getObjVal? kind).toOption.bind (·.getArr?.toOption) | continue
+    if cs.isEmpty then continue
+    let f ← evalPaths (← instantiateMVars (← envPathsFun run))
+    let mut res : Array Json := #[]
+    let mut hit : Std.HashSet Nat := {}
+    let mut t : Tally := {}
+    for c in cs do
+      let str (k : String) : MetaM String := ofExcept (c.getObjValAs? String k)
+      let nat (k : String) : MetaM Nat := ofExcept (c.getObjValAs? Nat k)
+      let me : BitString := (← str "me").toList.toArray.map (· == '1')
+      let path ← nat "path"
+      let some k := caseOf code (← ofExcept (cellOfHex (← str "msg"))) (← ofExcept (cellOfHex (← str "data"))) me (← nat "value") (← nat "balance")
+          (← nat "now") (← nat "gv") | throwError "contract_map_try: a message the transaction does not read"
+      let g := fun c : Case => f c.env (some c.data) c.params
+      let t' := t.add code { k with note := s!"(made for path {path})" } g
+      let committed := decide (t'.committed > t.committed)
+      let on := (g k).map (·.1)
+      let same := t'.bad.length == t.bad.length
+      if committed && same && on.contains path then hit := hit.insert path
+      t := t'
+      res := res.push (Json.mkObj [("path", toJson path), ("commits", toJson committed), ("on", toJson on), ("same", toJson same)])
+    all := (kind, Json.arr res) :: all
+    let m := m!"{kind}: {t.runs} runs made for the paths, {t.committed} commit; paths taken: {hit.toArray.qsort (· < ·)}"
+    if t.bad.isEmpty then logInfo m
+    else logError m!"{m}\n{t.bad.length} runs not as the map says:\n{"\n".intercalate (t.bad.take 10)}"
+  IO.FS.writeFile out.getString (Json.mkObj all).compress
 
 end TvmLean.Check.Conc

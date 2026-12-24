@@ -13,7 +13,8 @@ Nothing is asked of the user: the bytecode is enough. Three steps:
 
 What is `shown` is a theorem of the module written (`obeys`: every transaction from every reachable state), checked by the
 kernel and read back from the compiled module; `NOT shown` names the paths, which is no proof of a fault; a `note` is what
-the probe saw and nothing proves. The result: `<name>.standard.json`, and a page in English and in Russian (standard_page.py).
+the probe saw and nothing proves. The result: `<name>.standard.json`, and a page in English and in Russian
+(standard_page.py; as HTML, standard_html.py), whose first screen answers four questions (standard_answers.py).
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ KIND = {"ext": "external", "int": "internal"}
 
 # ---- places: a field of the data is `(after, part)`, the parts before it and itself
 
-Place = tuple  # ((part, ...), part), a part an int (bits), "coins" or "optAddr"
+Place = tuple  # ((part, ...), part), a part an int (bits), "coins", "optAddr" or "msgAddr"
 
 
 def place_of(j: dict) -> Place:
@@ -57,12 +58,35 @@ def lean_place(s: Place) -> str:
 
 
 def lean_who(w) -> str:
-    """A `Tx.Who`: `("signer", (key's place, signature))`, `("sender", place)`, `("sibling", reference)`."""
+    """A `Tx.Who`: `("signer", (key's place, signature))`, `("sender", place)`, `("listed", (place, reference, bits))`,
+    `("sibling", (reference of the code, parts of the data, its references))`."""
     kind, x = w
     if kind == "signer":
         sig = " ".join(map(str, x[1]))
         return f".signer {lean_place(x[0])} " + (f"(.{sig})" if " " in sig else f".{sig}")
-    return f".sender {lean_place(x)}" if kind == "sender" else f".sibling {x}"
+    if kind == "sender":
+        return f".sender {lean_place(x)}"
+    if kind == "listed":
+        return f".listed {lean_place(x[0])} {x[1]} {x[2]}"
+    code, parts, refs = x
+
+    def part(p) -> str:
+        if p[0] == "lit":
+            return ".lit [" + ", ".join("true" if c == "1" else "false" for c in p[1]) + "]"
+        return f".field {lean_place(p[1])}" if p[0] == "field" else f".any {p[1]}" if p[0] == "any" else f".{p[0]}"
+    return f".sibling {code} {lean_list(parts, part)} {lean_list(refs, lambda r: 'none' if r is None else f'some {r}')}"
+
+
+def sibling_of(j: dict) -> tuple:
+    """What the probe says of a contract with a code of the data: `(reference, parts, references)`, a part `("lit", bits)`,
+    `("me",)`, `("field", place)`, `("addr",)`, `("any", bits)`."""
+    def part(p):
+        if isinstance(p, str):
+            return (p,)
+        if isinstance(p, int):
+            return "any", p
+        return ("lit", p["lit"]) if "lit" in p else ("field", place_of(p["field"]))
+    return j["code"], tuple(map(part, j["parts"])), tuple(j["refs"])
 
 
 def lean_list(xs, f) -> str:
@@ -81,10 +105,12 @@ class Path_:
         self.rest_kept = self.kept_all or j.get("restKept", False)
         self.senders = [place_of(p) for p in j.get("from", [])]
         self.sigs = [(place_of(s["key"]), tuple(s["sig"])) for s in j.get("sigs", [])]
+        self.siblings = [sibling_of(s) for s in j.get("siblings") or []]
+        self.lists = [(place_of(s["place"]), s["ref"], s["bits"]) for s in j.get("lists") or []]
         self.counters = [(place_of(c["place"]), c["w"], c["q"]) for c in j.get("counters", [])]
         self.quiet, self.code_kept = j["quiet"], j["codeKept"]
         self.to = [place_of(p) for p in j.get("to", [])]
-        self.back, self.within = j.get("back", False), j.get("within", False)
+        self.back, self.within, self.once = (j.get(k, False) for k in ("back", "within", "once"))
 
     def rename(self, f) -> None:
         """Every place by the function `f` (one name for the forms an address takes)."""
@@ -92,6 +118,8 @@ class Path_:
         self.kept, self.senders, self.to = ([f(p) for p in x] for x in (self.kept, self.senders, self.to))
         self.sigs = [(f(k), s) for k, s in self.sigs]
         self.counters = [(f(p), w, q) for p, w, q in self.counters]
+        self.lists = [(f(p), i, n) for p, i, n in self.lists]
+        self.siblings = [(c, tuple(("field", f(p[1])) if p[0] == "field" else p for p in ps), rs) for c, ps, rs in self.siblings]
 
     def keeps(self, s: Place) -> bool | None:
         """Whether the field is kept; `None`: the path does not know it."""
@@ -102,7 +130,7 @@ class Path_:
     def who(self) -> list:
         """What the message is authorised by: the sender an address of the data, a signature."""
         return ([("sender", p) for p in self.senders] + [("signer", s) for s in self.sigs] +
-                [("sibling", i) for i in self.j.get("siblings", [])])
+                [("listed", s) for s in self.lists] + [("sibling", s) for s in self.siblings])
 
 
 def probe_paths(log: str) -> list[Path_]:
@@ -195,6 +223,20 @@ def choose(paths: list[Path_], fields: list[tuple[Place, str]], scope: str = "al
                               place=s, width=w, body=q))
         else:
             rules.append(Rule("CounterGuard", "replay", "", bad=[p for p in ext if not p.counters] or ext))
+    # signed messages inside internal ones: by a counter, or from somebody the data names
+    inside = [p for p in paths if p.kind == "internal" and not (p.quiet and p.kept_all)]
+    signed = [p for p in inside if p.j.get("signature")]
+    if signed:
+        common = [c for c in signed[0].counters if all(c in p.counters for p in signed)]
+        named = [[w for w in p.who() if w[0] != "signer"] for p in inside if p not in signed]
+        lost = [p for p in inside if p not in signed and not any(w[0] != "signer" for w in p.who())]
+        if common and not lost:
+            s, w, q = common[0]
+            who = cover(named)
+            rules.append(Rule("InsideGuard", "inside", f"Tx.InsideGuard {lean_place(s)} {w} {q} {lean_list(who, lean_who)}", who,
+                              place=s, width=w, body=q))
+        else:
+            rules.append(Rule("InsideGuard", "inside", "", bad=lost + [p for p in signed if not p.counters] or signed))
     # the data
     r = rule("DataChanges", "data", "Tx.DataKept", [p for p in paths if not p.kept_all])
     whole = r.status == "chosen"
@@ -213,6 +255,7 @@ def choose(paths: list[Path_], fields: list[tuple[Place, str]], scope: str = "al
         rule("SendsBack", "back", "Tx.SendsBack", [p for p in loud if not p.back])
     if r.status != "chosen":
         rule("SendsWithin", "within", "Tx.SendsWithin", [p for p in loud if not p.within])
+        rule("SendsOnce", "once", "Tx.SendsOnce", [p for p in loud if not p.once])
     if loud and all(p.to for p in loud):
         rules.append(Rule("SendsTo", "to", "Tx.SendsTo " + lean_list(to := cover([p.to for p in loud]), lean_place), places=to))
     # code
@@ -239,15 +282,20 @@ def notes_on(paths: list[Path_], fields: list) -> list[tuple[str, str]]:
 
 # ---- the invariant "the data keeps its form"
 
-def form_inv(fields: list[tuple[Place, str]]) -> str:
-    """The data starts with the fields the code reads, whatever their values."""
+def form_inv(fields: list[tuple[Place, str]], dicts: dict[int, int] = {}) -> str:
+    """The data starts with the fields the code reads, whatever their values; `dicts`: the fields that are dictionaries, each with the
+    size of its keys, well formed (every lookup ends)."""
     vars_, items = [], []
     for i, ((_, part), kind) in enumerate(fields):
         x = f"x{i}"
-        if part == "coins":
+        if i in dicts:
+            vars_.append(f"({x} : Option Cell)"); items.append(f".dict {x}")
+        elif part == "coins":
             vars_.append(f"({x} : Nat)"); items.append(f".coins {x}")
         elif part == "optAddr":
             vars_.append(f"({x} : Option Layout.Addr)"); items.append(f".optStdAddr {x}")
+        elif part == "msgAddr":
+            vars_.append(f"({x} : BitString)"); items.append(f".msgAddr {x}")
         elif kind == "addr" and part == 267:
             vars_.append(f"({x} : Layout.Addr)"); items.append(f".stdAddr {x}")
         elif kind == "int" or part == 1:
@@ -257,7 +305,7 @@ def form_inv(fields: list[tuple[Place, str]]) -> str:
     return ("-- contract-check: invariant Inv\n\n"
             "/-- The data keeps the form the code reads: it starts with these fields, whatever their values. -/\n"
             "def Inv (data : Option Cell) : Prop :=\n  ∃ " + " ".join(vars_) + ",\n    Layout.Starts data [" +
-            ", ".join(items) + "]\n")
+            ", ".join(items) + "]" + "".join(f" ∧ Dict.WF x{i} {n}" for i, n in dicts.items()) + "\n")
 
 
 # ---- the runs
@@ -282,15 +330,31 @@ def not_shown(printed: str) -> dict[str, int]:
     return out
 
 
+def pay_rules(paths: list[Path_], scope_ok: bool) -> list[Rule]:
+    """Who makes the account pay for the gas of an external message (`Check.RunsPay`): the signers of the paths that take effect,
+    and with the counter of the data, if all of them carry one. `scope_ok`: every such path is known."""
+    ext = [p for p in paths if p.kind == "external"]
+    who = cover([[w for w in p.who() if w[0] == "signer"] for p in ext])
+    bad = [p for p in ext if not any(w[0] == "signer" for w in p.who())]
+    rules = [Rule("PaysOnlySigned", "pays", f"Tx.Authorised {lean_list(who, lean_who)}", who, bad, none=not ext and scope_ok)]
+    common = [c for c in ext[0].counters if all(c in p.counters for p in ext)] if ext else []
+    if common:
+        s, w, q = common[0]
+        rules.append(Rule("PaysOnlyCounted", "payscounted", f"Tx.Counted {lean_place(s)} {w} {q}", place=s, width=w, body=q))
+    return rules
+
+
 DOC = {
     "external": "An external message takes effect only so signed.",
     "replay": "An external message takes effect only with the counter of the data, which then grows.",
+    "inside": "An internal message from nobody else does something only with the counter of the data, which then grows.",
     "data": "The data changes only by such a message.",
     "field": "This field of the data changes only by such a message (with no place: never).",
     "rest": "The data after its known fields, and its references, change only by such a message (with no place: never).",
     "send": "Only such a message makes the contract send anything (with no place: it sends nothing).",
     "back": "Not told by such a message, the contract sends only back to the sender.",
     "within": "Not told by such a message, the contract sends no more than the message brought.",
+    "once": "Not told by such a message, the contract sends one message at most.",
     "to": "Whatever the contract sends goes to one of these addresses of the data.",
     "code": "A code is installed only by such a message.",
 }
@@ -299,7 +363,7 @@ DOC = {
 def rules_text(rules: list[Rule]) -> str:
     out = []
     for r in rules:
-        if r.topic == "replay":
+        if r.topic in ("replay", "inside"):
             # by its own name: `contract_check.py` adds `no_replay`
             out.append(f"-- contract-check: rule {r.lean}\n")
         else:
@@ -309,6 +373,7 @@ def rules_text(rules: list[Rule]) -> str:
 
 
 def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]) -> bool:
+    import standard_html
     import standard_page
     t0 = time.time()
     say = lambda s: print(f"contract-check: {s}", flush=True)
@@ -347,6 +412,24 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
         result["probe"]["report"] = printed[:6000]
         failed = failed or set(KIND)
     fields = layout_of(paths)
+    # a list of addresses in the data (plugins, extensions): asked again with it well formed, the runs know whom it has
+    sizes = {int(n) for n in re.findall(r"^\[check\] \[dict\] (256|264)$", log, re.M)}
+    seen = {i: {k for x in paths for q, k in x.fields if q == p} for i, (p, _) in enumerate(fields) if p[1] == 1}
+    bits = [i for i, ks in seen.items() if ks & {"0", "1"} and not ks & {"int", "num"}]
+    dicts: dict[int, int] = {}
+    if given is None and ok and len(sizes) == 1 and len(bits) == 1 and any(
+            x.kind == "internal" and not x.who() and not (x.quiet and x.kept_all) for x in paths):
+        dicts = {bits[0]: sizes.pop()}
+        ok2, _, log2 = run_check(code, form_inv(fields, dicts) + any_code + "-- contract-check: rule Tx.Probe\n", work, name + "Probe2",
+                                 ["--only", "runs_int", "--progress", *extra, "--timeout", str(left()), "--cut", "0"])
+        again = probe_paths(log2)
+        if ok2 and any(x.lists for x in again):
+            paths = [x for x in paths if x.kind == "external"] + [x for x in again if x.kind == "internal"]
+            result["paths"] = [dict(p.j, id=p.id) for p in paths]
+        else:
+            dicts = {}
+        say(f"a list of addresses in field{bits[0]}: " + ("asked again with it" if dicts else "no message is known by it") + f", {time.time() - t0:.0f} s")
+    result["dicts"] = {str(i): n for i, n in dicts.items()}
     result["fields"] = [{"place": s, "kind": k} for s, k in fields]
     result["notes"] = notes_on(paths, fields)
 
@@ -366,7 +449,7 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
             if not now:
                 break
             head = "" if fixed or has_code else any_code
-            inv = given or (form_inv(fields) if form else ANY_INV)
+            inv = given or (form_inv(fields, dicts) if form else ANY_INV)
             t1 = time.time()
             ok, printed, _ = run_check(code, inv + head + rules_text(now), work, module, [*only, *extra, "--timeout", str(left())])
             part["turns"].append({"seconds": round(time.time() - t1), "form": form, "rules": [r.name for r in now], "proved": ok})
@@ -398,11 +481,28 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
         # what one kind of message can do, if the other or tick-tock is not followed to its end
         parts += [prove(k) for k in KIND if k not in failed and any(p.kind == KIND[k] for p in paths)]
     proved = any(p["proved"] for p in parts)
+    # who pays for the gas: of the runs that fail too, so apart (and whether or not every path that commits was followed)
+    gas = pay_rules(paths, ok) if given is None and (ok or any(p.kind == "external" for p in paths)) else []
+    for r in gas:
+        if r.status == "chosen" and time.time() - t0 < budget:
+            t1 = time.time()
+            good, printed, _ = run_check(code, ANY_INV + any_code + f"-- contract-check: payer {r.lean}\n", work, name + r.name,
+                                         ["--only", "pays_ext", *extra, "--timeout", str(left())])
+            r.status = "shown" if good else "NOT shown"
+            r.info |= {"seconds": round(time.time() - t1), "module": str(work / f"{name}{r.name}.lean")} | (
+                {} if good else {"why": sorted(set(re.findall(r"the gas: (.+)", printed)))[:4] or [printed[-600:]]})
+            say(f"{r.name}: {r.status}, {r.info['seconds']} s")
+    result["gas"] = [r.json() for r in gas]
+    # after it has paid, a run may fail (exceptions the probe met): then nothing is saved, the counter neither
+    result["failsPaid"] = sorted(set(re.findall(r"^\[check\] \[accepted, fails\] (.+)$", log, re.M)), key=lambda x: (len(x), x))
     result |= {"proved": proved, "parts": parts, "invariant": given is not None, "seconds": round(time.time() - t0)}
+    # the four answers of the first screen (standard_answers.py), their words are the page's
+    result["answers"] = {a["topic"]: a["verdict"] for a in standard_page.answers(result)}
     out = work / f"{name}.standard.json"
     out.write_text(json.dumps(result, ensure_ascii=False, indent=1))
     for lang in ("en", "ru"):
         (work / f"{name}.standard{'' if lang == 'en' else '.ru'}.md").write_text(standard_page.page(result, lang))
+    (work / f"{name}.standard.html").write_text(standard_html.page(result))
     print(standard_page.brief(result))
     say(f"{out}, and the pages beside it; {time.time() - t0:.0f} s")
     return proved

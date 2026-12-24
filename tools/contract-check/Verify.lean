@@ -83,7 +83,8 @@ def matchLemma (thm : String) (lemmaName code : Name) (lib : Option Expr) (ty : 
         let kind := mkConst (if thm == "obeys_ext" then `TvmLean.Tx.MsgKind.external else `TvmLean.Tx.MsgKind.internal)
         let k ← withLocalDeclD `k (mkConst `TvmLean.Tx.MsgKind) fun x => do mkLambdaFVars #[x] (← mkEq x kind)
         lem := b.instantiate1 k
-      else if [`P, `K, `Spec, `R].contains n || [`TvmLean.Tx.no_replay, `TvmLean.Tx.no_replay_while].contains lemmaName && [`s, `w, `q].contains n then
+      else if [`P, `K, `Spec, `R].contains n || [`TvmLean.Tx.no_replay, `TvmLean.Tx.no_replay_while, `TvmLean.Tx.no_replay_of,
+          `TvmLean.Tx.no_replay_while_of].contains lemmaName && [`s, `w, `q, `Eff].contains n then
         lem := b.instantiate1 (← mkFreshExprMVar d)
       else if [`hrun, `hkeep, `hset, `hself, `hK, `hR].contains n || (n == `hlib && lib.isNone) then
         skipped := skipped.push n
@@ -98,6 +99,24 @@ def matchLemma (thm : String) (lemmaName code : Name) (lib : Option Expr) (ty : 
     unless i == xs.size do return some s!"it has {xs.size} binders, {lemmaName} {i}"
     unless ← isDefEq concl lem do return some s!"its conclusion is not that of {lemmaName}"
     return none
+
+/-- The statement of `pays_ext*`, after the parameters: of the runs on external messages, at every global version, of an account
+with the code cell `cell` (`code`, or its library cell). -/
+def matchPays (code cell : Name) (ty : Expr) : MetaM (Option String) := do
+  let args := ty.getAppArgs
+  let args ← if ty.isAppOfArity `TvmLean.Check.RunsPay 5 && cell == code then pure args
+    else if ty.isAppOfArity `TvmLean.Check.RunsPayOf 6 && args[0]! == mkConst cell then pure (args.eraseIdx! 0)
+    else return some "it does not state RunsPay"
+  unless args[0]! == mkConst code do return some s!"it is not about the code {code}"
+  let kind : Bool := match args[3]! with
+    | .lam _ _ b _ => b.isAppOfArity ``Eq 3 && b.getArg! 1 == .bvar 0 && (b.getArg! 2).isConstOf `TvmLean.Tx.MsgKind.external
+    | _ => false
+  unless kind do return some "not the external messages"
+  let every : Bool := match args[4]! with
+    | .lam _ _ b _ => b.isAppOfArity ``LE.le 4 && (b.getArg! 2).nat? == some 0 && b.getArg! 3 == .bvar 0
+    | _ => false
+  unless every do return some "not every global version"
+  return none
 
 /-- The statement of `runs_*`, after the parameters. -/
 def matchRuns (thm : String) (code : Name) (library : Bool) (ty : Expr) : MetaM (Option String) := do
@@ -171,13 +190,15 @@ def checkStatement (thm : String) (ns : Name) (params : Nat) (ty : Expr) : MetaM
     let cell := if library then ns ++ `codeCell else ns ++ `code
     let lib := if library then some (mkApp (mkConst `TvmLean.Tx.keptInLibrary) (mkConst (ns ++ `code))) else none
     if thm.startsWith "runs_" then return ← matchRuns thm (ns ++ `code) library body
+    if thm.startsWith "pays_ext" then return ← matchPays (ns ++ `code) cell body
     let lemmas := if thm == "reachable" then [`TvmLean.Tx.ReachableWith.code_fixed, `TvmLean.Tx.ReachableWith.code_self,
         `TvmLean.Tx.ReachableWhileWith.good_codes, `TvmLean.Tx.ReachableWith.good_rule, `TvmLean.Tx.ReachableWhileWith.good_rule]
       else if thm == "obeys" then [`TvmLean.Tx.ReachableWith.emulate_obeys, `TvmLean.Tx.ReachableWhileWith.emulate_obeys]
       else if thm == "obeys_tickTock" then
         [`TvmLean.Tx.ReachableWith.emulateTickTock_obeys, `TvmLean.Tx.ReachableWhileWith.emulateTickTock_obeys]
       else if thm == "obeys_ext" || thm == "obeys_int" then [`TvmLean.Tx.Good.emulate_obeys_for]
-      else if thm == "no_replay" then [`TvmLean.Tx.no_replay, `TvmLean.Tx.no_replay_while] else []
+      else if thm == "no_replay" then [`TvmLean.Tx.no_replay, `TvmLean.Tx.no_replay_while]
+      else if thm == "no_replay_inside" then [`TvmLean.Tx.no_replay_of, `TvmLean.Tx.no_replay_while_of] else []
     unless lemmas.isEmpty do
       let mut why := ""
       for l in lemmas do

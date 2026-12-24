@@ -161,12 +161,13 @@ theorem Reads.currencies {s : Slice} {x : Currencies × Slice} (h : Reader.curre
 /-- An address at the head of a slice: its bits, which `LDMSGADDR` reads in full at a global version, or it fails there with
 cell_und. -/
 theorem Reads.msgAddressInt {s : Slice} {x : BitString × Slice} (h : Reader.msgAddressInt s = some x) :
-    Reads s x.2 x.1 #[] ∧ ∀ gv, MsgAddrOk gv x.1 ∨ s.skipMessageAddr gv = .error .cellUnd := by
+    Reads s x.2 x.1 #[] ∧
+      ∀ gv, MsgAddrOk gv x.1 ∧ s.skipMessageAddr gv = .ok (s.advanceBits x.1.size) ∨ s.skipMessageAddr gv = .error .cellUnd := by
   obtain ⟨b, s'⟩ := x
   obtain ⟨rfl, hb, hh, hv⟩ := Reader.msgAddressInt_eq h
   have hr := Reads.ofBits hh
   rw [← hb] at hr
-  refine ⟨hr, fun gv => (hv gv).imp (fun hok => ?_) id⟩
+  refine ⟨hr, fun gv => (hv gv).imp (fun hok => ⟨?_, hok⟩) id⟩
   have hle : s.bitPos + b.size ≤ s.cell.bits.size := (haveBits_iff _ _).1 hh
   obtain ⟨c, p, r⟩ := s
   obtain ⟨n, ht, _, hloc⟩ := Local.msgAddr gv c p r _ (by simp only at hle; omega) hok
@@ -190,8 +191,11 @@ theorem IntHeader.layout {msg : Cell} {info : IntMsgInfo} (h : IntHeader msg inf
         (natToBits le 4 ++ (natToBits info.extraFlags (le * 8) ++ (natToBits lf 4 ++ (natToBits info.fwdFee (lf * 8) ++
         (natToBits info.createdLt 64 ++ (natToBits info.createdAt 32 ++ rest))))))))))) ∧
       msg.refs = (Field.dict info.value.extra).refs ++ restRefs ∧
-      (∀ gv, MsgAddrOk gv info.src ∨ Slice.skipMessageAddr ⟨msg, 4, 0⟩ gv = .error .cellUnd) ∧
-      (∀ gv, MsgAddrOk gv info.dest ∨ Slice.skipMessageAddr ⟨msg, 4 + info.src.size, 0⟩ gv = .error .cellUnd) := by
+      (∀ gv, MsgAddrOk gv info.src ∧ Slice.skipMessageAddr ⟨msg, 4, 0⟩ gv = .ok ⟨msg, 4 + info.src.size, 0⟩ ∨
+        Slice.skipMessageAddr ⟨msg, 4, 0⟩ gv = .error .cellUnd) ∧
+      (∀ gv, MsgAddrOk gv info.dest ∧ Slice.skipMessageAddr ⟨msg, 4 + info.src.size, 0⟩ gv =
+          .ok ⟨msg, 4 + info.src.size + info.dest.size, 0⟩ ∨
+        Slice.skipMessageAddr ⟨msg, 4 + info.src.size, 0⟩ gv = .error .cellUnd) := by
   have hflags := (IntHeader.read h).1
   obtain ⟨rest, h⟩ := h
   simp only [Reader.intMsgInfo, Reader.bind_eq_some, Reader.bool_eq_some] at h
@@ -221,7 +225,7 @@ theorem IntHeader.layout {msg : Cell} {info : IntMsgInfo} (h : IntHeader msg inf
   have hs1 : s1 = ⟨msg, 4 + src.size, 0⟩ := by
     obtain ⟨e, _⟩ := Reader.msgAddressInt_eq hs
     exact e
-  refine ⟨lv, le, lf, bitsLeft rest, refsLeft rest, ⟨l1, l2⟩, ⟨l3, l4⟩, ⟨l5, l6⟩, l7, l8, ?_, ?_, a1, by rw [← hs1]; exact a2⟩
+  refine ⟨lv, le, lf, bitsLeft rest, refsLeft rest, ⟨l1, l2⟩, ⟨l3, l4⟩, ⟨l5, l6⟩, l7, l8, ?_, ?_, a1, by subst hs1; exact a2⟩
   · have hb := r.bits
     rw [enc_dict] at hb
     have e : bitsLeft (Slice.ofCell msg) = msg.bits := by simp [bitsLeft, Slice.ofCell]

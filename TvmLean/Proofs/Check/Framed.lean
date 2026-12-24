@@ -194,8 +194,12 @@ def ctosAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   unless top.isAppOfArity ``Value.cell 1 do throwError "check_ctos_any: no cell"
   if (← specialOf? top.appArg!).isSome || Exec.isClosed top.appArg! then
     throwError "check_ctos_any: a cell the run knows"
+  -- (the message cell of a run with rules: ordinary, and its header, the sender in it, is that of the environment)
+  for d in ← getLCtx do
+    if d.type.isAppOfArity `TvmLean.Tx.IntHeader 2 && d.type.getArg! 0 == top.appArg! then
+      throwError "check_ctos_any: the message"
   framedAny S (← `(tactic| (vm_ctos_any; · intro r h; check_not_committed r h)))
-  if (← committedState? S).isSome then
+  if ← byFramed? S then
     let rflI := mkIdent `rfl
     evalTactic (← `(tactic| (intro s' g lc ll fuel hfuel h; obtain ⟨sl, $rflI:ident⟩ := h)))
   else evalTactic (← `(tactic| intro sl g lc ll fuel hfuel))
@@ -321,10 +325,14 @@ def dictGetAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   if Exec.isClosed root.appArg! then throwError "check_dict_get_any: a dictionary the run knows"
   if i matches .dictGet false _ _ then
     if ← wfKnown root.appArg! then throwError "check_dict_get_any: left to the fast step"
+  -- (for the probe of `contract-check --standard`: the size of the keys of a dictionary it may ask to be well formed)
+  if check.progress.get (← getOptions) then
+    if let some n ← stackEntry? S 0 then
+      if let some k ← getIntValue? (n.getArg! 0).appArg! then progressLine s!"[dict] {k}"
   framedAny S (← if i matches .dictGet false _ _ then
       `(tactic| (vm_dict_get_slice_any; · intro r h; check_not_committed r h))
     else `(tactic| (vm_dict_get_any; · intro r h; check_not_committed r h)))
-  if (← committedState? S).isSome then
+  if ← byFramed? S then
     let rflI := mkIdent `rfl
     evalTactic (← `(tactic| (intro s' g lc ll fuel hfuel h; simp only [Framed.DictOk] at h
                              rcases h with ⟨sl, $rflI:ident⟩ | $rflI:ident)))

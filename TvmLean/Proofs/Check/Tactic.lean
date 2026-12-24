@@ -872,12 +872,13 @@ macro_rules
 
 /-! ## The ends of the paths -/
 
-/-- The parts of `Keeps P r` (or `KeepsActs P A r`, `MapsTo κ Q r`): `P` (or `Q`) and `r`. -/
+/-- The parts of `Keeps P r` (or `KeepsActs P A r`, `MapsTo κ Q r`, `PaysIf A r`): `P` (or `Q`, `A`) and `r`. -/
 def keepsParts? (t : Expr) : MetaM (Option (Expr × Expr)) := do
   -- (after the cases of a value the goal may be a function applied to the case's equations)
   let t := (← instantiateMVars t).consumeMData.headBeta
   if t.isAppOfArity ``KeepsActs 3 then return some (t.getArg! 0, t.getArg! 2)
   if t.isAppOfArity ``MapsTo 3 then return some (t.getArg! 1, t.getArg! 2)
+  if t.isAppOfArity `TvmLean.Check.PaysIf 2 then return some (t.getArg! 0, t.getArg! 1)
   unless t.isAppOfArity ``Keeps 2 do return none
   return some (t.getArg! 0, t.getArg! 1)
 

@@ -4,6 +4,7 @@ contract does in plain words, then the exact table, then what is not covered. Th
 the theorem and the flags are heuristics: neither is a proof."""
 from __future__ import annotations
 
+import json
 import re
 import sys
 
@@ -32,9 +33,86 @@ def drop_sizes(c):
     return c
 
 
+def origins(p):
+    """The cells of a path that came out of a dictionary (`["found", ...]`), renamed by where the dictionary is: `body.value1`,
+    `data.value1`, ..., so that a value of the request's dictionary is known for a part of the request."""
+    new = {}
+
+    def cell(t):
+        while isinstance(t, list) and tag(t) in ("ref", "some"):
+            t = t[1]
+        return t[1] if tag(t) in ("c", "slice", "f") and isinstance(t[1], str) else None
+
+    for t in p["trail"]:
+        c = t.get("cond")
+        if not c or c[0] != "found" or not c[2]:
+            continue
+        root = cell(simplify(c[2][-2] if "DICT" in c[1] and len(c[2]) >= 2 else c[2][0])) or ""
+        root = new.get(root.split("^")[0], root)
+        for x in c[3]:
+            y = cell(simplify(x))
+            if y and re.fullmatch(r"cell\d+", y) and y not in new:
+                new[y] = "%s.value%d" % (re.split(r"[.^]", root)[0] or "any", len(new) + 1)
+
+    def rename(x):
+        if isinstance(x, dict):
+            return {k: v if k in ("raw", "dataRaw", "actionsRaw", "continues") else rename(v) for k, v in x.items()}
+        if isinstance(x, list):
+            return [rename(y) for y in x]
+        if isinstance(x, str) and x.startswith("cell"):
+            b, *r = x.split("^")
+            return "^".join([new.get(b, b)] + r)
+        return x
+    if new:
+        for k in ("trail", "outcome", "layouts"):
+            p[k] = rename(p[k])
+
+
+def optionals(p):
+    """The bits of the data that say whether a cell follows (a dictionary, an optional cell: the paths know them, `=0`, `=1`), each
+    with its cell as one field, if the cells of the data the path speaks of are all of such fields: `p["optional"]`, the
+    fields by their offsets, each with the number of its cell (`None`: empty)."""
+    p["optional"] = {}
+    ls = [l for l in p["layouts"] if l["cell"] == "data"]
+    if len(ls) != 1:
+        return
+    opt = [(off, kind == "=1") for off, kind, ln in ls[0]["fields"] if kind in ("=0", "=1") and ln == 1]
+    full = [off for off, some in opt if some]
+    text = json.dumps([[t.get("cond") for t in p["trail"]], p["outcome"].get("data"), p["outcome"].get("actions")])
+    refs = {int(m) for m in re.findall(r'"data\^(\d+)', text) + re.findall(r'\["ref", \["c", "data"\], \["n", (\d+)\]\]', text)}
+    if not opt or any(i >= len(full) for i in refs):
+        return
+    p["optional"] = {off: full.index(off) if some else None for off, some in opt}
+    p["trail"], new = as_optional(p["trail"], p["optional"]), p["outcome"].get("data")
+    p["outcome"] = as_optional(p["outcome"], p["optional"])
+    if new == ["c", "data"]:
+        p["outcome"]["data"] = new
+    ls[0]["fields"] = [[off, "dict", 1] if off in p["optional"] else [off, kind, ln] for off, kind, ln in ls[0]["fields"]]
+
+
+def as_optional(x, opt):
+    """The trees `x` with the optional cells of the data (`optionals`) as fields."""
+    if isinstance(x, dict):
+        return {k: v if k in ("raw", "dataRaw", "actionsRaw", "continues") else as_optional(v, opt) for k, v in x.items()}
+    if not isinstance(x, list):
+        return x
+    if x[:1] == ["="] and len(x) == 3 and tag(x[1]) == "f" and x[1][1] == "data" and x[1][2] in opt and tag(x[2]) == "lit":
+        c = ["=", ["f", "data", x[1][2], "dict", 1], ["none"]]
+        return c if x[2][1] == "0" else ["not", c]
+    if x[:1] == ["ref"] and x[1] == ["c", "data"] and tag(x[2]) == "n":
+        return as_optional(["c", "data^%s" % x[2][1]], opt)
+    if len(x) == 2 and x[0] == "c" and re.fullmatch(r"data\^\d+", str(x[1])):
+        for off, i in opt.items():
+            if i == int(x[1][5:]):
+                return ["f", "data", off, "dict", 1]
+    return [as_optional(y, opt) for y in x]
+
+
 def prepare(p):
     """The conditions of a path normalized, with their classes: `p["steps"]`, a list of `{"event"}` or
     `{"c", "cls", "raw"}`."""
+    origins(p)
+    optionals(p)
     out, seen = [], set()
     for t in p["trail"]:
         if "event" in t:
@@ -47,6 +125,13 @@ def prepare(p):
                     continue
                 seen.add(k)
                 out.append({"c": x, "cls": classify(x), "raw": t["raw"]})
+    # the flag an update of a dictionary leaves (`DICTADD`, `DICTDEL`, ...): what it was found to be, said with the update
+    for t in out:
+        if "c" in t and t["c"][0] == "found" and t["c"][3] and tag(t["c"][3][-1]) == "v":
+            for u in out:
+                if "c" in u and u["c"][0] in ("=", "≠") and u["c"][1] == t["c"][3][-1] and num(u["c"][2]) == 0:
+                    t["c"] = t["c"][:3] + [t["c"][3][:-1] + [["n", 0 if u["c"][0] == "=" else -1]]]
+                    u["cls"] = "width"
     p["steps"] = out
     p["outcome"] = simplify_all(p["outcome"])
 
@@ -90,6 +175,8 @@ def ends_through(m, path, seen=()):
             q["steps"] = path["steps"] + end["steps"]
             q["layouts"] = path["layouts"] + end["layouts"]
             q["op"], q["arg_names"], q["header"] = path["op"], path["arg_names"], path["header"]
+            if path.get("optional"):
+                q["optional"], q["outcome"] = path["optional"], as_optional(end["outcome"], path["optional"])
             out.append((q, [(name, r) for r in rounds] + more))
     return out
 
@@ -249,7 +336,14 @@ def data_changes(p):
         return [("data", None, d, None)]
     known = {o: k for l in p["layouts"] if l["cell"] == "data" for o, k, _ in l["fields"]}
     out = []
+    opt, cells = p.get("optional", {}), list(d[2])
     for off, ln, t in with_offsets(d[1]):
+        if off in opt and tag(t) == "lit" and t[1] in ("0", "1"):
+            # an optional cell: the bit and the cell as one field
+            new = ["none"] if t[1] == "0" else cells.pop(0) if cells else ["…"]
+            if not (new == ["none"] and opt[off] is None or new[:3] == ["f", "data", off]):
+                out.append((w.NAMES.field("data", off) or "data[%s]" % off, "ref", new, ["f", "data", off]))
+            continue
         if tag(t) == "f" and t[1] == "data" and t[2] == off or t[:3] == ["slice", "data", off]:
             continue
         if known.get(off, "").startswith("=") and tag(t) == "lit" and known[off][1:] == t[1]:
@@ -257,8 +351,8 @@ def data_changes(p):
         nm = w.NAMES.field("data", off) or "data[%s]" % off
         old = ["f", "data", off]
         out.append((nm, ln, t, old))
-    i = 0
-    for r in d[2]:
+    i = len([x for x in opt.values() if x is not None])
+    for r in cells:
         if tag(r) == "refs" or r == ["c", "data^%d" % i]:
             i += 1
             continue
@@ -277,6 +371,8 @@ def change_words(ch):
         return (T("add %s to `%s`", "прибавить %s к `%s`") if t[0] == "+" else T("subtract %s from `%s`", "вычесть %s из `%s`")) % (value_words(t[2]), nm)
     if tag(t) == "+" and is_field(t[2], old):
         return T("add %s to `%s`", "прибавить %s к `%s`") % (value_words(t[1]), nm)
+    if t == ["none"]:
+        return T("empty `%s`", "очистить `%s`") % nm
     return T("set `%s` to %s", "записать в `%s` %s") % (nm, value_words(t))
 
 
@@ -516,6 +612,10 @@ def rights(p):
                 out.append(("sender", x))
         elif c[0] == "sig":
             out.append(("sig", c[3]))
+        elif c[0] == "found" and re.match(r"DICT[IU]?GET(REF|$)", c[1].split(" ")[0]) and len(c[2]) >= 3 and len(c[3]) >= 2 and about(
+                c[2][-3], lambda x: x == w.SENDER):
+            # a value of the dictionary at the sender's address (or its hash): one of its keys
+            out.append(("member", c[2][-2]))
         elif c[0] == "or" and t["cls"] in ("sender", "signature") and all(x[0] == "=" and w.SENDER in x[1:3] or x[0] == "sig" for x in c[1:]):
             out.append(("or", [(("sender", x[2] if x[1] == w.SENDER else x[1]) if x[0] == "=" else ("sig", x[3])) for x in c[1:]]))
     return out
@@ -525,6 +625,8 @@ def right_words(r):
     k, x = r
     if k == "or":
         return T(" or ", " или ").join(right_words(y) for y in x)
+    if k == "member":
+        return T("only an address that is a key of the dictionary `%s`", "только адрес, который есть в словаре `%s`") % expr(x)
     if k == "sig":
         if tag(x) == "f" and str(x[1]).startswith("data"):
             return T("whoever holds the key stored in `%s` (by a signature)", "владелец ключа из `%s` (по подписи)") % expr(x)
@@ -584,7 +686,7 @@ def effects(p, rounds=()):
     if len(out) > 6:
         out = [(T("write the data anew", "записать данные заново") + ": " + ", ".join("`%s`" % c[0] for c in data_changes(p)), "")]
     out += [(action_words(a, "§"), amount_of(a) or "") for a in p["outcome"].get("actions", []) if a["kind"] != "list"]
-    lists = [a for a in p["outcome"].get("actions", []) if a["kind"] == "list" and tag(a.get("from")) != "v"]
+    lists = [a for a in p["outcome"].get("actions", []) if whole_list(a)]
     out += [(action_words(a), "") for a in lists]
     seen = []
     for _, r in rounds:
@@ -593,6 +695,11 @@ def effects(p, rounds=()):
             if s not in seen:
                 seen.append(s)
     return out + seen
+
+
+def whole_list(a):
+    """Whether the action `a` is a list of actions taken as it is, not the one of a loop or the empty one."""
+    return a["kind"] == "list" and tag(a.get("from")) != "v" and a.get("from") != ["cell", [], []]
 
 
 def is_external(m):
@@ -614,6 +721,8 @@ def other_conditions(p):
     for t in conds(p):
         c = t["c"]
         if t["cls"] in w.QUIET or t["cls"] in ("op", "bounced") or t["cls"] == "end" and not (c[0] == "nobits" and c[1][:2] == ["slice", "data"]):
+            continue
+        if c[0] == "found" and rights({"steps": [t]}):
             continue
         if t["cls"] in ("sender", "signature") and (rights({"steps": [t]}) or c[0] in ("≠", "nosig")):
             continue
@@ -771,7 +880,7 @@ def flags_of(m, path):
                 elif a["kind"] in ("setlibcode", "changelib"):
                     out.append(T("the account's public libraries change", "меняются публичные библиотеки счёта"))
             for a in end["outcome"].get("actions", []):
-                if a["kind"] == "list" and tag(a.get("from")) != "v":
+                if whole_list(a):
                     out.append(T("the whole list of actions is taken as it is from `%s`", "список действий берётся целиком из `%s`") % expr(a["from"]))
         # ACCEPT before the first check of rights
         for i, t in enumerate(path["steps"]):
@@ -1000,7 +1109,7 @@ def data_table(maps):
                                                    "счётчик: сообщение должно назвать его значение, затем он растёт на 1 (сообщение нельзя повторить)") if same else
                                  T("a counter: grows by 1", "счётчик: растёт на 1"))
                         note("data", old[2], T("changed on %s", "меняется: %s") % label(p0))
-                    for i, r in enumerate((p["outcome"]["data"][2] if tag(p["outcome"].get("data")) == "cell" else [])):
+                    for i, r in enumerate((p["outcome"]["data"][2] if tag(p["outcome"].get("data")) == "cell" and not p.get("optional") else [])):
                         if tag(r) != "refs" and r != ["c", "data^%d" % i]:
                             note("data^%d" % i, "", T("changed on %s", "меняется: %s") % label(p0))
     if not w.NAMES.data:
@@ -1048,7 +1157,7 @@ def leaves(maps):
                     if p["kind"] == "commit" and k.startswith("ext") and not accepts(p, rounds):
                         continue
                     for a in p["outcome"].get("actions", []) + [x for _, r in rounds for x in round_actions(r)]:
-                        if a["kind"] == "list" and tag(a.get("from")) == "v":
+                        if a["kind"] == "list" and not whole_list(a):
                             continue
                         d = {"send": sends, "setcode": codes, "setlibcode": codes, "changelib": codes, "list": lists}.get(a["kind"])
                         if d is not None:
@@ -1073,8 +1182,25 @@ def leaves(maps):
 
 # ---- the page ------------------------------------------------------------------------------------
 
-def markdown(j, title, source, lang="en", abi=None, data=None):
-    """The page and its flags. `data`: the file that says what is known of the data, if one was given."""
+def taken_by_runs(m, runs):
+    """Which paths of a map a run built for them took (`contract-map --runs`)."""
+    k = m["namespace"].split(".")[-1]
+    if not runs or k not in runs:
+        return []
+    ps = [p for p in m["paths"] if p["kind"] != "fail"]
+    yes = {r["path"] for r in runs[k] if r["commits"] and r["same"] and r["path"] in r["on"]}
+    hit = [label(p) for i, p in enumerate(ps) if i + 1 in yes]
+    miss = [label(p) for i, p in enumerate(ps) if i + 1 not in yes]
+    out = [T("Checked by runs of the model, made to measure: a run takes %s.", "Проверено запусками модели, построенными по условиям путей: есть запуск для %s.") % (
+        ranges(hit) or T("none of them", "ни одного"))]
+    if miss:
+        out[0] += T(" None was found for %s: it may need more than the page says, or never happen.", " Не найден для %s: ему может быть нужно больше, чем сказано на странице, или он не случается.") % ranges(miss)
+    return out + [""]
+
+
+def markdown(j, title, source, lang="en", abi=None, data=None, runs=None):
+    """The page and its flags. `data`: the file that says what is known of the data, if one was given; `runs`: what the runs
+    built for the paths did (`contract-map --runs`)."""
     w.LANG = lang
     w.NAMES = w.Names()
     maps = {m["namespace"].split(".")[-1]: m for m in j["maps"]}
@@ -1181,6 +1307,7 @@ def markdown(j, title, source, lang="en", abi=None, data=None):
             if note:
                 out += ["**%s**" % note.strip(), ""]
             out += table(m, commits, names) + [""] if commits else [T("No run commits.", "Ни один запуск ничего не сохраняет."), ""]
+            out += taken_by_runs(m, runs)
             for l in m["loops"]:
                 pos = re.sub(r"TvmLean\.\S*\.code", "code", l["pos"])
                 out += ["**%s** (%s)." % (names[l["name"]].capitalize(), T("at %s; its state: %s", "место: %s; состояние: %s") % (

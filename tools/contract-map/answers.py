@@ -40,6 +40,9 @@ def person(R, r, op, fields):
     if not R.restricts(r):
         return None
     stored = tag(x) == "f" and str(x[1]).startswith("data")
+    if kind == "member":
+        name = T(*SENDERS[op]) if op in SENDERS else None
+        return T("an address in its list `%s`", "адрес из его списка `%s`") % expr(x) + (T(" (by the standard, %s)", " (по стандарту это %s)") % name if name else "")
     if kind == "sig":
         return T("whoever holds the secret key of `%s`", "владелец секретного ключа к `%s`") % expr(x) if stored else \
             T("whoever holds the secret key of `%s`", "владелец секретного ключа к `%s`") % R.short(expr(x), 60)
@@ -198,7 +201,7 @@ def answers(R, maps, flags):
                         elif a["kind"] in ("setcode", "setlibcode", "changelib"):
                             codes.setdefault(who, 0)
                             did = True
-                        elif a["kind"] == "list" and tag(a.get("from")) != "v":
+                        elif R.whole_list(a):
                             did = True
                             t = T("anything: the list of actions is taken from the request as it is", "что угодно: список действий берётся из запроса как есть")
                             l = sends.setdefault(who, {"in": 0, "out": []})

@@ -131,8 +131,13 @@ import TvmLean.Proofs.Check.CodeCell
 import TvmLean.Proofs.Exec.FramedStdAddr
 import TvmLean.Proofs.Exec.FramedDictMinMax
 import TvmLean.Proofs.Exec.FramedDictNear
+import TvmLean.Proofs.Exec.Spec.DictNearEmpty
 import TvmLean.Proofs.Exec.FramedDictSet
 import TvmLean.Proofs.Exec.FramedDictOptRef
+import TvmLean.Proofs.Exec.DictErr
+import TvmLean.Proofs.Exec.FramedDictMut
+import TvmLean.Proofs.Exec.FramedDictSome
+import TvmLean.Proofs.Exec.FramedAny
 import TvmLean.Proofs.Exec.FramedDictPfx
 import TvmLean.Proofs.Exec.FramedDictSubdict
 import TvmLean.Proofs.Exec.FramedExtraBalance
@@ -207,6 +212,9 @@ import TvmLean.Proofs.Check.Contracts.UpgradableWallet
 import TvmLean.Proofs.Exec.Spec.SendMsg
 import TvmLean.Proofs.Exec.Spec.Runvm
 import TvmLean.Proofs.Check.Reruns
+import TvmLean.Proofs.Check.Found
+import TvmLean.Proofs.Check.ReduceMatch
+import TvmLean.Proofs.Check.Globals
 import TvmLean.Proofs.Check.MapsTo
 import TvmLean.Proofs.Check.KnownErrors
 import TvmLean.Proofs.Check.Map

@@ -1022,6 +1022,8 @@ def viewAnew (g : MVarId) (bs hb : Expr) (lp : Lin) : TacticM Bool := do
   let hc ← mkEqTrans hb ht
   let ty ← inferType hc
   let some (α, l, _) := ty.eq? | throwError "check_layout_split: view"
+  -- (of a cell written out the bits are always those: `partsOf?` would not find the new view)
+  if l.isApp && l.appArg!.isAppOfArity ``Cell.mkOrdinary 2 then return false
   let q ← withLocalDeclD `rest α fun x => do mkLambdaFVars #[x] (← mkEq l (← mkAppM ``HAppend.hAppend #[A, x]))
   let pf := mkApp4 (mkConst ``Exists.intro [1]) α q B hc
   let (h, g1) ← (← g.assert `hview (mkApp2 (mkConst ``Exists [1]) α q) pf).intro1P

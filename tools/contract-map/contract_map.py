@@ -4,7 +4,7 @@
     contract-map <code> [--lang en,ru] [--data SHAPE.lean] [--abi FILE.abi.json] [--name N] [--out DIR] [--only KINDS]
                  [--cut N] [--max-steps N] [--step-heartbeats N] [--max-paths N] [--seconds S] [--timeout S] [--wrap CMD]
                  [--progress] [--no-check] [--check N --state BOC... [--message BOC...] [--body BOC...]
-                 [--address BOC...]] [--again]
+                 [--address BOC...]] [--runs N] [--again]
     contract-map --report MAP.json [--lang en,ru] [--abi FILE.abi.json] [--name N] [--out DIR]
 
 `<code>`: the code as a BOC, a file or any source of `tools/boc2lean` (as `tools/contract-check`). No
@@ -34,11 +34,14 @@ opcodes in the words. `--again`: the JSON, the checks and the page out of the ol
 `tools/boc2lean`, or `bits:0101...`), against the map (`#contract_map_check`, TvmLean/Proofs/Check/MapCheck.lean): random
 messages with the opcodes the map compares, or the bodies `--body`, sent by strangers, by the addresses of the data and by
 `--address`, or the external messages `--message`, as they are and changed a little. Every run that commits must be on exactly one path, with its
-exit code, data and actions.
+exit code, data and actions. `--runs N`: N runs for each path, messages and data built out of the conditions of the path
+(cases.py: the equations solved, signatures made), and which paths they took: the page says of each path whether a run
+takes it.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -51,6 +54,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO / "tools" / "contract-check"))
 sys.path.insert(0, str(HERE))
+import cases  # noqa: E402
 import contract_check as cc  # noqa: E402
 import report  # noqa: E402
 
@@ -124,6 +128,9 @@ def boc_hex(source: str) -> str:
     return bytes(cc.boc2lean.load_source(source)).hex()
 
 
+# the stack of the threads of Lean, KB (address space, used as needed): the proof of a map of hundreds of steps is deep
+STACK = 1048576
+
 ANY_DATA = "fun data => ∃ c : Cell, data = some c ∧ c.special = false"
 
 
@@ -151,7 +158,8 @@ def generate(args, json_path: Path) -> tuple[str, str]:
             f"end {ns}\n", f"set_option Elab.async false in\nfast_twin {ns}.code\n",
             f"namespace {ns}\n\nopen TvmLean TvmLean.Tx TvmLean.Check\n\nset_option vm.fastFacts true\n"]
     only = set(args.only.split(",")) if args.only else None
-    opts = ["maxHeartbeats 0", "maxRecDepth 100000"]
+    # (the kernel on each node as it is made: the exploration goes on without one it refuses)
+    opts = ["maxHeartbeats 0", "maxRecDepth 100000", "Elab.async false"]
     opts += ["check.progress true"] if args.progress else []
     opts += ["check.debug true"] if args.debug else []
     for v, o in [(args.max_steps, "check.maxSteps"), (args.step_heartbeats, "check.stepHeartbeats"), (args.cut, "check.cut"),
@@ -229,12 +237,32 @@ def errors_of(log: str) -> list[str]:
     return ["\n".join(e) for e in out]
 
 
+def runs_of_paths(args, j: dict, out: Path, wrap: list, env: dict, log: Path) -> None:
+    """Runs of the model built out of the conditions of the paths (cases.py) against the map: `<name>.runs.json`."""
+    made, res = out / f"{args.name}.cases.json", out / f"{args.name}.runs.json"
+    res.unlink(missing_ok=True)
+    kinds = {}
+    for m in j["maps"]:
+        k = m["namespace"].split(".")[-1]
+        if k in ("ext", "int"):
+            kinds[k] = cases.cases(m, k == "ext", args.runs)
+    made.write_text(json.dumps(kinds))
+    src = out / f"{args.name}.try.lean"
+    src.write_text(f"import TvmLean.Proofs.Check.MapCheck\nimport {args.name}\n\nset_option maxHeartbeats 0 in\nset_option maxRecDepth 100000 in\n"
+                   f"#contract_map_try TvmLean.Contracts.Mapped.{args.name}.code {json.dumps(str(made))} {json.dumps(str(res))}\n")
+    with open(log, "a") as f:
+        subprocess.run(wrap + ["lake", "env", "sh", "-c", f'LEAN_PATH="$LEAN_PATH:{out}" exec lean --tstack={STACK} "{src}"'], cwd=REPO, env=env,
+                       stdout=f, stderr=subprocess.STDOUT)
+
+
 def write_page(args, js: Path, md: Path, source: str) -> list:
     """The page in each of the languages (the first as `<name>.md`, the others `<name>.<language>.md`); the flags."""
     abi = json.loads(Path(args.abi).read_text()) if args.abi else None
+    runs = js.with_name(js.stem + ".runs.json")
+    runs = json.loads(runs.read_text()) if runs.exists() else None
     flags = []
     for i, lang in enumerate(args.lang.split(",")):
-        text, flags = report.markdown(json.loads(js.read_text()), args.name, source, lang, abi, args.data and Path(args.data).name)
+        text, flags = report.markdown(json.loads(js.read_text()), args.name, source, lang, abi, args.data and Path(args.data).name, runs)
         (md if i == 0 else md.with_suffix(f".{lang}.md")).write_text(text)
     return flags
 
@@ -257,8 +285,10 @@ def main() -> None:
     ap.add_argument("--wrap", default=os.environ.get("CONTRACT_CHECK_WRAP", ""), help="a command the check runs under")
     ap.add_argument("--progress", action="store_true", help="each step in the log as it goes")
     ap.add_argument("--debug", action="store_true", help="why a step fails, in the log")
+    ap.add_argument("--no-native", action="store_true", help="interpret the tactics though they are compiled (`lake build checkNative`)")
     ap.add_argument("--no-check", action="store_true", help="only generate the module")
     ap.add_argument("--check", type=int, metavar="N", help="N concrete runs of each kind of message against the map")
+    ap.add_argument("--runs", type=int, metavar="N", help="N runs of the model for each path, built out of its conditions: is it taken?")
     ap.add_argument("--state", action="append", default=[], metavar="BOC", help="data to run from, for --check (again for more)")
     ap.add_argument("--message", action="append", default=[], metavar="BOC", help="an external message, for --check (again for more)")
     ap.add_argument("--body", action="append", default=[], metavar="BOC", help="a body of an internal message, for --check (again for more)")
@@ -297,8 +327,10 @@ def main() -> None:
     olean = out / f"{args.name}.olean"
     wrap = args.wrap.split() if args.wrap else []
     # the maps, kept as an olean, then what is read out of them
-    cmds = [] if args.again else [["lake", "env", "lean", "--tstack=65536", f"--root={out}", "-o", str(olean), str(lean)]]
-    cmds.append(["lake", "env", "sh", "-c", f'LEAN_PATH="$LEAN_PATH:{out}" exec lean --tstack=65536 "{rlean}"'])
+    with contextlib.redirect_stdout(sys.stderr):
+        native = None if args.again or args.no_native else cc.native_library("lake")
+    cmds = [] if args.again else [["lake", "env", "lean", f"--tstack={STACK}", *([f"--load-dynlib={native}"] if native else []), f"--root={out}", "-o", str(olean), str(lean)]]
+    cmds.append(["lake", "env", "sh", "-c", f'LEAN_PATH="$LEAN_PATH:{out}" exec lean --tstack={STACK} "{rlean}"'])
     t0 = time.time()
     # (appended: the progress lines are written to the standard error by themselves)
     if not args.again:
@@ -337,6 +369,8 @@ def main() -> None:
     if axs - std:
         print(f"NOT MAPPED ({dt:.0f} s): axioms {sorted(axs - std)}")
         sys.exit(1)
+    if args.runs:
+        runs_of_paths(args, j, out, wrap, env, log)
     flags = write_page(args, js, md, args.code)
     n = sum(1 for m in j["maps"] for p in m["paths"] if p["kind"] != "fail")
     holes = [p for m in j["maps"] for p in m["paths"] + [q for l in m["loops"] for q in l["paths"]] if p["kind"] == "unmapped"]
@@ -344,7 +378,9 @@ def main() -> None:
     thm = "every kind of run" if not args.only else f"only {args.only}"
     print(f"{word} ({dt:.0f} s): {n} paths that commit, {len(flags)} flags; the theorem of completeness: {thm}, axioms: "
           f"{', '.join(sorted(axs))}\n  {md}\n  {js}")
-    for line in re.findall(r"^\w+: \d+ runs, .*$", re.sub(r"\n +", " ", now), re.M):
+    now = log.read_bytes()[before:].decode(errors="replace")
+    for line in re.findall(r"^\S*: ?(?:info: |error: )?(\w+: \d+ runs(?:,| made) .*)$|^(\w+: \d+ runs(?:,| made) .*)$", re.sub(r"\n +", " ", now), re.M):
+        line = line[0] or line[1]
         print("  against the model: " + line)
     for p in holes:
         print(f"  not mapped: {p['constructor'].split('.')[-2]}.{p['constructor'].split('.')[-1]}: {p['why'][:300]}")
