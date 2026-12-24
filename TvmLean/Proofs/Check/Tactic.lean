@@ -523,11 +523,13 @@ def unfoldHead? (ty : Expr) (names : Array Name) : MetaM (Option Expr) := do
   return some ty'.headBeta
 
 /-- One step of taking the hypotheses apart: a hypothesis `∃`/`∧` split, an equation of a variable
-substituted, `some a = some b` made `a = b`, a definition of `names` unfolded. -/
+substituted, `some a = some b` made `a = b`, a definition of `names` unfolded. What is known of the state a `COMMIT`
+committed (`hcommitted`: that it was shown good) stays as it is: the steps look for it as a whole (`goodState`), and
+its parts, the cases of the invariant for data not known any more (`generalizeData`), are of no use to the path. -/
 def destructStep (g : MVarId) (names : Array Name) (skip : Array FVarId) : MetaM (Option MVarId) :=
   g.withContext do
   for d in (← getLCtx) do
-    if d.isImplementationDetail || skip.contains d.fvarId then continue
+    if d.isImplementationDetail || skip.contains d.fvarId || d.userName.eraseMacroScopes == `hcommitted then continue
     let ty ← instantiateMVars d.type
     unless ← isProp ty do continue
     if let some ty' ← unfoldHead? ty names then
