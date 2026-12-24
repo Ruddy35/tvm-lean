@@ -1,6 +1,7 @@
 import TvmLean.Proofs.Check.Framed
 import TvmLean.Proofs.Exec.Spec.MsgAddr
 import TvmLean.Proofs.Exec.FramedStdAddr
+import TvmLean.Proofs.Exec.DictErr
 
 /-!
 # Standard addresses and cells the context knows
@@ -62,8 +63,16 @@ namespace TvmLean.Check
 
 open Lean Meta Elab Tactic
 
+/-- A hypothesis that the number of the exception `e` is 2 or more. -/
+def knownReal? (e : Expr) : MetaM (Option Expr) := do
+  let ty ← mkAppM ``LE.le #[toExpr (2 : Int), mkApp (mkConst ``Excno.toInt) e]
+  for d in ← getLCtx do
+    if !d.isImplementationDetail && (← instantiateMVars d.type) == ty then return some d.toExpr
+  return none
+
 /-- `check_known_error`: a hypothesis that the parse of an address fails with a variable `e`
-(`skipStdMessageAddr_error`, `skipMessageAddr_error`): `e` is `cell_und`. Fails if there is none. -/
+(`skipStdMessageAddr_error`, `skipMessageAddr_error`): `e` is `cell_und`; or that an update of a dictionary does
+(`Dict.setRes_real`): its number is 2 or more. Fails if there is none, or it is said already. -/
 elab "check_known_error" : tactic => withMainContext do
   for d in ← getLCtx do
     if d.isImplementationDetail then continue
@@ -82,6 +91,14 @@ elab "check_known_error" : tactic => withMainContext do
         let (h, g) ← (← (← getMainGoal).assert `he (← mkEq b.appArg! (mkConst ``Excno.cellUnd)) pf).intro1P
         replaceMainGoal [← subst g h]
         return
+    -- an update of a dictionary the run knows nothing of: the number of the exception is 2 or more
+    let real? := [(``Dict.setRes, ``Dict.setRes_real), (``Dict.setSetRes, ``Dict.setSetRes_real), (``Dict.setGetRes, ``Dict.setGetRes_real)].find?
+      fun (f, _) => a.isAppOf f
+    if let some (_, lem) := real? then
+      if (← knownReal? b.appArg!).isSome then continue
+      let pf ← mkAppM lem #[d.toExpr]
+      replaceMainGoal [(← (← (← getMainGoal).assert `hreal (← inferType pf) pf).intro1P).2]
+      return
     let lem? := if a.isAppOfArity ``Slice.skipStdMessageAddr 1 then some ``Slice.skipStdMessageAddr_error
       else if a.isAppOfArity ``Slice.skipMessageAddr 2 then some ``Slice.skipMessageAddr_error else none
     let some lem := lem? | continue
