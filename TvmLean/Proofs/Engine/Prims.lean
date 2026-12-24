@@ -32,7 +32,7 @@ theorem Here.same (h : Here Γ x₀ R s x) {y : VmState} (e1 : y.stack = x.stack
     (e10 : y.librariesRefused = x.librariesRefused) (e11 : y.librariesMissed = x.librariesMissed) : Here Γ x₀ R s y := by
   obtain ⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩, h10, h11, h12, h13, h14⟩ := h
   exact ⟨⟨e1.trans h1, e2.trans h2, e3.trans h3, e4.trans h4, e5.trans h5, e6.trans h6, e7.trans h7, by rw [e8]; exact h8,
-    by rw [e9]; exact h9⟩, by rw [e2]; exact h10, e9.trans h11, h12, e10.trans h13, fun hm => e11.trans (h14 hm)⟩
+    by rw [e9]; exact h9⟩, ⟨e9.trans h10.1, (congrArg Regs.c2 e2).trans h10.2.1, e5.trans h10.2.2.1, e6.trans h10.2.2.2.1, e7.trans h10.2.2.2.2.1, e4.trans h10.2.2.2.2.2⟩, e9.trans h11, h12, e10.trans h13, fun hm => e11.trans (h14 hm)⟩
 
 theorem Here.gas (h : Here Γ x₀ R s x) (g : GasLimits) : Here Γ x₀ R s { x with gas := g } :=
   h.same rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
@@ -50,11 +50,11 @@ theorem Here.chkSgn (h : Here Γ x₀ R s x) : Here Γ x₀ R s x.registerChkSgn
 
 /-- The registers and the current continuation changed. -/
 theorem Here.setRegs (h : Here Γ x₀ R s x) {s' : SState} {y : VmState} (e1 : s'.stack = s.stack) (e2 : y.regs = s'.regs)
-    (e3 : y.cc = s'.cc.den) (e8 : s'.ch = s.ch) (hy : y = { x with regs := y.regs, cc := y.cc }) (hc2 : y.regs.c2 = .excQuit) :
+    (e3 : y.cc = s'.cc.den) (e8 : s'.ch = s.ch) (hy : y = { x with regs := y.regs, cc := y.cc }) (hc2 : y.regs.c2 = x.regs.c2) :
     Here Γ x₀ R s' y := by
   obtain ⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩, h10, h11, h12, h13, h14⟩ := h
   rw [hy]
-  exact ⟨⟨h1.trans (by rw [e1]), e2, e3, h4, h5, h6, h7, by rw [e8]; exact h8, h9⟩, hc2, h11, h12, h13, h14⟩
+  exact ⟨⟨h1.trans (by rw [e1]), e2, e3, h4, h5, h6, h7, by rw [e8]; exact h8, h9⟩, ⟨h10.1, hc2.trans h10.2.1, h10.2.2⟩, h11, h12, h13, h14⟩
 
 /-! ## The stack by depth -/
 
@@ -162,26 +162,26 @@ def SState.ret (s : SState) : SCont :=
 theorem Here.setCc (h : Here Γ x₀ R s x) (k : SCont) : Here Γ x₀ R (s.setCc k) { x with cc := k.den } := by
   have h2 := h.den.regs
   cases s
-  exact h.setRegs rfl h2 rfl rfl rfl h.c2
+  exact h.setRegs rfl h2 rfl rfl rfl rfl
 
 theorem Here.setC0 (h : Here Γ x₀ R s x) (k : SCont) :
     Here Γ x₀ R (s.setC0 k) { x with regs := { x.regs with c0 := k.den } } := by
   have h2 := h.den.regs
   have h3 := h.den.cc
   cases s
-  exact h.setRegs rfl (by simp only [h2]; rfl) h3 rfl rfl h.c2
+  exact h.setRegs rfl (by simp only [h2]; rfl) h3 rfl rfl rfl
 
 theorem Here.setC4 (h : Here Γ x₀ R s x) (c : Cell) : Here Γ x₀ R (s.setC4 c) { x with regs := { x.regs with c4 := c } } := by
   have h2 := h.den.regs
   have h3 := h.den.cc
   cases s
-  exact h.setRegs rfl (by simp only [h2]; rfl) h3 rfl rfl h.c2
+  exact h.setRegs rfl (by simp only [h2]; rfl) h3 rfl rfl rfl
 
 theorem Here.setC5 (h : Here Γ x₀ R s x) (c : Cell) : Here Γ x₀ R (s.setC5 c) { x with regs := { x.regs with c5 := c } } := by
   have h2 := h.den.regs
   have h3 := h.den.cc
   cases s
-  exact h.setRegs rfl (by simp only [h2]; rfl) h3 rfl rfl h.c2
+  exact h.setRegs rfl (by simp only [h2]; rfl) h3 rfl rfl rfl
 
 theorem Here.retCont (h : Here Γ x₀ R s x) (hc : s.InCode) : x.retCont = s.ret.den := by
   have h2 := h.den.regs
@@ -193,8 +193,10 @@ theorem Here.retCont (h : Here Γ x₀ R s x) (hc : s.InCode) : x.retCont = s.re
   subst hc
   rfl
 
+theorem Here.after (h : Here Γ x₀ R s x) : After Γ x₀ R s x := ⟨h.den, h.com, h.mll₀, h.refused, h.missed⟩
+
 /-- What `P` says of the instruction's outcome at a good state. -/
-theorem Here.next {n : Nat} (h : Here Γ x₀ R s x) (hl : Later Γ n s) : Next Γ x₀ R n x := ⟨s, h, hl⟩
+theorem Here.next {n : Nat} (h : Here Γ x₀ R s x) (hl : Later Γ n s) : Next Γ x₀ R n x := ⟨s, h.after, hl⟩
 
 /-- An ordinary cell loaded (`VM.loadCellSlice`). -/
 theorem Out.loadCellSlice (h : Here Γ x₀ R s x) {c : Cell} (hc : c.special = false) {Q : Slice → VmState → Prop}
@@ -258,6 +260,8 @@ theorem Out.loadAny (h : Here Γ x₀ R s x) (c : Cell) {Q : Slice → VmState �
 def jumpK (k : SCont) (K : SState → Prop) (s : SState) : Prop :=
   match k with
   | .any _ => False
+  | .clo t c r l => match s with
+    | ⟨l', c0, c1, c2, c3, c4, c5, c7, _, ch⟩ => K ⟨l' ++ l, c0, c1, c2, c3, c4, c5, c7, .code t c r, ch⟩
   | k => K (s.setCc k)
 
 theorem Out.jump {n : Nat} {K : SState → Prop} (hK : ∀ s, K s → Later Γ n s) (h : Here Γ x₀ R s x) {k : SCont}
@@ -268,6 +272,21 @@ theorem Out.jump {n : Nat} {K : SState → Prop} (hK : ∀ s, K s → Later Γ n
   | code r c ρ => rw [SCont.den, VM.run_jump_ordinary]; exact hh.next (hK _ hw)
   | quit n => rw [SCont.den, VM.run_jump_quit]; exact hh.next (hK _ hw)
   | excQuit => rw [SCont.den, VM.run_jump_excQuit]; exact hh.next (hK _ hw)
+  | clo t c ρ l =>
+    obtain ⟨l', c0, c1, c2, c3, c4, c5, c7, cc, ch⟩ := s
+    have hs : denStack l ++ x.stack = denStack (l' ++ l) := by rw [denStack_append, h.den.stack]
+    have key : ∀ g, Next Γ x₀ R n { x with stack := denStack l ++ x.stack, gas := g, cc := (SCont.code t c ρ).den } := by
+      intro g
+      rw [hs]
+      exact (((h.setStack (l' ++ l)).setCc (.code t c ρ)).gas g).next (hK _ hw)
+    rw [SCont.den, VM.run_jump_ordinary_cdata, if_neg (by simp), ← denStack_toArray, VmState.closureStack_mk]
+    simp only [show ¬ (0 : Int) ≤ -1 by decide, false_and, if_false]
+    split
+    · rename_i he
+      have := key x.gas
+      rw [show denStack l = #[] by simpa using he] at this
+      simpa using this
+    · exact key _
   | _ =>
     simp only [SCont.den, VM.run_jump_whileCond, VM.run_jump_whileBody, VM.run_jump_untilBody, VM.run_jump_repeatBody,
       VM.run_jump_againBody, VM.run_jump_envelope]
@@ -344,37 +363,82 @@ theorem later_excQuit {n : Nat} {e : Int} (he : 2 ≤ e) (hc : s.cc = .excQuit) 
   rw [VmState.runCont_continue] at this
   exact this.1
 
-/-- The state after the exception `e` is thrown to the handler `excQuit`. -/
-def SState.thrown (s : SState) (e : Int) : SState := (s.setStack [.int e, .int 0]).setCc .excQuit
+/-- As `later_excQuit` with any argument, for a number the code gives. -/
+theorem later_excArg {n : Nat} {e : Int} {l : List SVal} (he : 2 ≤ e ∧ e ≤ 65535) (hc : s.cc = .excQuit) (hs : s.stack = .int e :: l)
+    (hch : s.ch < freeNestedContJump) : Later Γ n s := by
+  refine ⟨fun m _ x hd h1 h2 => ?_⟩
+  refine runWith_excQuit (cs := x.cstate) (e := e) (s := denStack l) (hd.cc.trans (by rw [hc]; rfl)) (hd.stack.trans (by rw [hs]; rfl))
+    ⟨by omega, he.2⟩ (Nat.lt_of_le_of_lt hd.chain hch) rfl h1 h2 (.all hd.com rfl) ?_
+  have : ¬((~~~ e) = -1 ∨ (~~~ e) = -2) := by rw [VM.int_complement]; omega
+  unfold VmState.haltResult
+  rw [if_neg this]
+  exact hd.com _ rfl
 
-/-- An exception thrown by an instruction (`VM.throwToHandler`): from 2 on it ends the run without a commit; 0 and
-1 are a normal exit. -/
+/-- The state after the exception `e` with the argument `v` is thrown to the handler. -/
+def SState.raised : SState → Int → SVal → SState
+  | ⟨_, c0, c1, c2, c3, c4, c5, c7, _, ch⟩, e, v => ⟨[.int e, v], c0, c1, c2, c3, c4, c5, c7, c2, ch⟩
+
+@[reducible] def SState.thrown (s : SState) (e : Int) : SState := s.raised e (.int 0)
+
+/-- **An exception thrown by an instruction** is fine: that is what is known of the handler. -/
+theorem later_raised {n : Nat} (hH : s.Handled Γ n) {e : Int} {v : SVal} (he : 2 ≤ e) (hv : v = .int 0 ∨ e ≤ 65535) : Later Γ n (s.raised e v) := by
+  obtain ⟨l, c0, c1, c2, c3, c4, c5, c7, cc, ch⟩ := s
+  obtain ⟨hH, hch⟩ := hH
+  simp only at hH hch
+  subst hch
+  have code : ∀ (t : Slice) (c : Code t) (r : SRegs) (l : List SVal) (h : SCont), h.den = c2.den →
+      (∀ (e : Int) (v : Value) (k0 k1 k3 : Continuation) (c4 c5 : Cell) (c7 : List Value), Later Γ n (handlerState t c r l h e v k0 k1 k3 c4 c5 c7)) →
+      Later Γ n ⟨[.int e, v] ++ l, c0, c1, c2, c3, c4, c5, c7, .code t c r, 0⟩ := by
+    intro t c r l h hd hk
+    refine Later.of_den (s' := handlerState t c r l h e v.den c0.den c1.den c3.den c4 c5 (denList c7)) ?_ ?_ rfl (Nat.le_refl 0)
+      (hk e v.den c0.den c1.den c3.den c4 c5 (denList c7))
+    · rfl
+    · unfold handlerState SState.regs
+      simp only [denList_any, hd, SCont.den]
+  unfold Handler HandlerK at hH
+  split at hH
+  · rcases hv with rfl | hv
+    · exact later_excQuit he rfl rfl
+    · exact later_excArg ⟨he, hv⟩ rfl rfl (show 0 < freeNestedContJump by decide)
+  · rename_i t c r
+    exact code t c r [] _ rfl hH
+  · rename_i t c r l
+    exact later_clo (code t c r l _ rfl hH)
+  · exact hH.elim
+
+theorem Here.raised (h : Here Γ x₀ R s x) (e : Int) (v : SVal) :
+    Here Γ x₀ R (s.raised e v) ((x.throwExceptionArg e v.den).consumeGas exceptionGasPrice) := by
+  have h2 : x.regs.c2 = s.c2.den := by rw [h.den.regs]; rfl
+  have := ((h.setStack [.int e, v]).setCc s.c2).gas (x.gas.consume exceptionGasPrice)
+  rw [VM.throwExceptionArg_eq, h2]
+  cases s
+  exact this
+
+theorem Out.raised {n : Nat} (h : Here Γ x₀ R s x) (e : Int) (v : SVal) (hl : Later Γ n (s.raised e v)) :
+    Out x₀ R (ExceptT.run (VM.throwToHandler fun st => st.throwExceptionArg e v.den) x) (fun _ y => Next Γ x₀ R n y) := by
+  have hh := h.raised e v
+  rw [VM.run_throwToHandler]
+  split
+  · exact hh.err' (e := .outOfGas) (by decide)
+  · split
+    · exact hh.err' (e := .stkUnd) (by decide)
+    · exact hh.next hl
+
+/-- An exception thrown by an instruction (`VM.throwToHandler`): from 2 on the handler is known to be fine; 0 and 1 are a normal exit, if the
+handler is the first. -/
 def throwK (e : Int) (K : SState → Prop) (s : SState) : Prop :=
   match decide (2 ≤ e) with
   | true => True
   | false => K (s.thrown e)
 
-theorem Out.throwToHandler {n : Nat} {K : SState → Prop} (hK : ∀ s, K s → Later Γ n s) (h : Here Γ x₀ R s x) {e : Int}
+theorem Out.throwToHandler {n : Nat} {K : SState → Prop} (hK : ∀ s, K s → Later Γ n s) (hH : s.Handled Γ n) (h : Here Γ x₀ R s x) {e : Int}
     (hw : throwK e K s) :
     Out x₀ R (ExceptT.run (VM.throwToHandler fun st => st.throwException e) x) (fun _ y => Next Γ x₀ R n y) := by
-  have hl : Later Γ n (s.thrown e) := by
-    unfold throwK at hw
-    split at hw
-    · rename_i he
-      refine later_excQuit (e := e) (by simpa using he) ?_ ?_
-      · cases s; rfl
-      · cases s; rfl
-    · exact hK _ hw
-  have hh : Here Γ x₀ R (s.thrown e) ((x.throwException e).consumeGas exceptionGasPrice) := by
-    have := ((h.setStack [.int e, .int 0]).setCc .excQuit).gas (x.gas.consume exceptionGasPrice)
-    rw [VM.throwException_eq, h.c2]
-    exact this
-  rw [VM.run_throwToHandler]
-  split
-  · exact hh.err' (by decide)
-  · split
-    · exact hh.err' (by decide)
-    · exact hh.next hl
+  refine Out.raised h e (.int 0) ?_
+  unfold throwK at hw
+  split at hw
+  · rename_i he; exact later_raised hH (by simpa using he) (Or.inl rfl)
+  · exact hK _ hw
 
 end
 

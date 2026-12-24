@@ -122,6 +122,9 @@ inductive SCont
   | againBody (body : SCont)
   /-- A continuation with saved registers around it. -/
   | env (k : SCont) (r : SRegs)
+  /-- The code `c` with saved registers and values that come under the stack when it is entered (`SETCONTVARARGS`, the return from a
+  call that passed some values only), the top first. -/
+  | clo (s : Slice) (c : Code s) (r : SRegs) (l : List SVal)
   /-- Any continuation. -/
   | any (k : Continuation)
 
@@ -161,6 +164,7 @@ def SCont.den : SCont → Continuation
   | .repeatBody b a n => .repeatBody b.den a.den n
   | .againBody b => .againBody b.den
   | .env k r => .envelope k.den r.den OrdCdata.empty
+  | .clo s _ r l => .ordinary s (.quit 0) r.den { stack := (denList l).reverse.toArray, nargs := -1 }
   | .any k => k
 
 def SRegs.den : SRegs → OrdCregs
@@ -184,6 +188,14 @@ theorem denList_eq (l : List SVal) : denList l = l.map SVal.den := by
 def denStack : List SVal → Stack
   | [] => #[]
   | v :: l => (denStack l).push v.den
+
+theorem denStack_toArray (l : List SVal) : denStack l = (denList l).reverse.toArray := by
+  induction l with
+  | nil => rfl
+  | cons v l ih => rw [denStack, ih, denList]; simp
+
+theorem denStack_append (a b : List SVal) : denStack (a ++ b) = denStack b ++ denStack a := by
+  simp only [denStack_toArray, denList_eq]; simp
 
 /-- A state of a run: the stack (the top first), the registers, the current continuation. What it does not
 say (the gas, the loaded cells, the counters) is any. -/

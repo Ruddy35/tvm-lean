@@ -336,7 +336,7 @@ def wThrowIf (neg : Bool) (e : Int) : Wp := fun _ K K' s => popBoolK s.stack fun
     | true => (¬p → K' ((s.setStack l).thrown e)) ∧ (p → K' (s.setStack l))
 
 theorem throwIf_sound {neg : Bool} {e : Int} {Γ : Ctx} {n : Nat} {K K' : SState → Prop} (hK : ∀ s, K s → Later Γ n s)
-    (hK' : ∀ s, K' s → Later Γ n s) {s : SState} {x₀ : VmState} {R : Array BitString} {x : VmState} (h : Here Γ x₀ R s x)
+    (hK' : ∀ s, K' s → Later Γ n s) {s : SState} (hH : s.Handled Γ n) {x₀ : VmState} {R : Array BitString} {x : VmState} (h : Here Γ x₀ R s x)
     (hw : wThrowIf neg e Γ K K' s) :
     Out x₀ R (ExceptT.run (VM.popBool >>= fun b => if b = neg then pure () else VM.throwToHandler fun st => st.throwException e) x)
       (fun _ y => Next Γ x₀ R n y) := by
@@ -350,25 +350,25 @@ theorem throwIf_sound {neg : Bool} {e : Int} {Γ : Ctx} {n : Nat} {K K' : SState
   · rw [decide_eq_true he] at hw
     cases neg with
     | false =>
-      refine Out.ite (fun hp => Out.pure (hh.next (hK _ (hw (by simpa using hp))))) (fun _ => Out.throwToHandler hK hh (ht he K))
+      refine Out.ite (fun hp => Out.pure (hh.next (hK _ (hw (by simpa using hp))))) (fun _ => Out.throwToHandler hK (hH.setStack l) hh (ht he K))
     | true =>
-      refine Out.ite (fun hp => Out.pure (hh.next (hK _ (hw (by simpa using hp))))) (fun _ => Out.throwToHandler hK hh (ht he K))
+      refine Out.ite (fun hp => Out.pure (hh.next (hK _ (hw (by simpa using hp))))) (fun _ => Out.throwToHandler hK (hH.setStack l) hh (ht he K))
   · rw [decide_eq_false he] at hw
     cases neg with
     | false =>
       refine Out.ite (fun hp => Out.pure (hh.next (hK' _ (hw.2 (by simpa using hp)))))
-        (fun hp => Out.throwToHandler hK' hh (ht' he (hw.1 (by simpa using hp))))
+        (fun hp => Out.throwToHandler hK' (hH.setStack l) hh (ht' he (hw.1 (by simpa using hp))))
     | true =>
       refine Out.ite (fun hp => Out.pure (hh.next (hK' _ (hw.2 (by simpa using hp)))))
-        (fun hp => Out.throwToHandler hK' hh (ht' he (hw.1 (by simpa using hp))))
+        (fun hp => Out.throwToHandler hK' (hH.setStack l) hh (ht' he (hw.1 (by simpa using hp))))
 
 theorem throwIfNot_rule (e : Int) : Rule (.throwIfNot e) (wThrowIf true e) := by
   rule_start
-  exact throwIf_sound hK hK' h hw
+  exact throwIf_sound hK hK' hH h hw
 
 theorem throwIf_rule (e : Int) : Rule (.throwIf e) (wThrowIf false e) := by
   rule_start
-  have := throwIf_sound hK hK' h hw
+  have := throwIf_sound hK hK' hH h hw
   have e2 : (fun b : Bool => if b = false then (pure () : VM Unit) else VM.throwToHandler fun st => st.throwException e) =
       fun b => if b = true then (VM.throwToHandler fun st => st.throwException e) else pure () := by
     funext b; cases b <;> rfl
@@ -379,32 +379,13 @@ theorem throwIf_rule (e : Int) : Rule (.throwIf e) (wThrowIf false e) := by
 def wThrow (e : Int) : Wp := fun _ K _ s => throwK e K s
 theorem throw_rule (e : Int) : Rule (.throw e) (wThrow e) := by
   rule_start
-  exact Out.throwToHandler hK h hw
+  exact Out.throwToHandler hK hH h hw
 
-/-- An exception with an argument: from 2 on (a number the code gives) it ends the run without a commit. -/
-theorem later_excArg {Γ : Ctx} {n : Nat} {s : SState} {e : Int} {l : List SVal} (he : 2 ≤ e ∧ e ≤ 65535) (hc : s.cc = .excQuit) (hs : s.stack = .int e :: l)
-    (hch : s.ch < freeNestedContJump) : Later Γ n s := by
-  refine ⟨fun m _ x hd h1 h2 => ?_⟩
-  refine runWith_excQuit (cs := x.cstate) (e := e) (s := denStack l) (hd.cc.trans (by rw [hc]; rfl)) (hd.stack.trans (by rw [hs]; rfl))
-    ⟨by omega, he.2⟩ (Nat.lt_of_le_of_lt hd.chain hch) rfl h1 h2 (.all hd.com rfl) ?_
-  have : ¬((~~~ e) = -1 ∨ (~~~ e) = -2) := by rw [VM.int_complement]; omega
-  unfold VmState.haltResult
-  rw [if_neg this]
-  exact hd.com _ rfl
-
+/-- An exception with an argument, of a number the code gives. -/
 theorem Out.throwArgToHandler {Γ : Ctx} {x₀ : VmState} {R : Array BitString} {s : SState} {x : VmState} {n : Nat} (h : Here Γ x₀ R s x)
-    {e : Int} (he : 2 ≤ e ∧ e ≤ 65535) (hch : s.ch < freeNestedContJump) (v : SVal) :
-    Out x₀ R (ExceptT.run (VM.throwToHandler fun st => st.throwExceptionArg e v.den) x) (fun _ y => Next Γ x₀ R n y) := by
-  have hh : Here Γ x₀ R ((s.setStack [.int e, v]).setCc .excQuit) ((x.throwExceptionArg e v.den).consumeGas exceptionGasPrice) := by
-    have := ((h.setStack [.int e, v]).setCc .excQuit).gas (x.gas.consume exceptionGasPrice)
-    rw [VM.throwExceptionArg_eq, h.c2]
-    exact this
-  rw [VM.run_throwToHandler]
-  split
-  · exact hh.err' (e := .outOfGas) (by decide)
-  · split
-    · exact hh.err' (e := .stkUnd) (by decide)
-    · exact hh.next (later_excArg (l := [v]) he (by cases s; rfl) (by cases s; rfl) (by cases s; exact hch))
+    (hH : s.Handled Γ n) {e : Int} (he : 2 ≤ e ∧ e ≤ 65535) (v : SVal) :
+    Out x₀ R (ExceptT.run (VM.throwToHandler fun st => st.throwExceptionArg e v.den) x) (fun _ y => Next Γ x₀ R n y) :=
+  Out.raised h e v (later_raised hH he.1 (Or.inr he.2))
 
 /-- `THROWARG` with an exception number from 2 on. -/
 def wThrowArg (e : Int) : Wp := fun _ _ _ s => match decide (2 ≤ e ∧ e ≤ 65535) with
@@ -425,7 +406,7 @@ theorem throwArg_rule (e : Int) : Rule (.throwArg e) (wThrowArg e) := by
     have hch : s.ch < 8 := Nat.le_of_ble_eq_true hch
     refine Out.bind (Out.pop (F := fun _ _ => True) h (by unfold popK; split <;> trivial) ?_)
     intro v l _ hh
-    exact Out.throwArgToHandler hh he (by cases s; exact hch) v
+    exact Out.throwArgToHandler hh (hH.setStack _) he v
   · exact hw.elim
 
 /-! ## Messages, signatures, hashes, the slice of so many bits -/

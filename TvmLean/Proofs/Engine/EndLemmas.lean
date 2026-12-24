@@ -2,6 +2,7 @@ import TvmLean.Proofs.Engine.Contexts
 import TvmLean.Proofs.Engine.RulesLast
 import TvmLean.Proofs.Engine.RulesRest
 import TvmLean.Proofs.Engine.RulesMsg
+import TvmLean.Proofs.Engine.RulesStd
 
 /-!
 # The engine: the ends of the paths in the terms of `ran_case`
@@ -27,15 +28,24 @@ theorem storeMaybe_ite (b : Builder) (p : Prop) [Decidable p] (x y : Option Cell
     storeMaybe b (if p then x else y) = if p then storeMaybe b x else storeMaybe b y := by split <;> exact id rfl
 theorem storeSlice_def (b : Builder) (s : Slice) :
     storeSlice b s = { bits := b.bits ++ s.toCellRemaining.bits, refs := b.refs ++ s.toCellRemaining.refs } := by rw [storeSlice]
+theorem storeB_def (b b' : Builder) : storeB b b' = { bits := b.bits ++ b'.bits, refs := b.refs ++ b'.refs } := by rw [storeB]
+theorem finalize_def (b : Builder) : b.finalize = Cell.mkOrdinary b.bits b.refs := id rfl
+theorem stdAt_def (sl : Slice) : StdAt sl = (sl.haveBits 267 = true ∧ sl.readBits 3 = #[true, false, false]) := by rw [StdAt]
 theorem room_def (b : Builder) (s : Slice) :
     Room b s = (b.canExtendBy s.toCellRemaining.bits.size s.toCellRemaining.refs.size = true) := by rw [Room]
 theorem gramsLen_def (c : Cell) (p r : Nat) : gramsLen c p r = bitsToNat (Slice.readBits ⟨c, p, r⟩ 4) := by rw [gramsLen]
 theorem bytesLen_def (n : Nat) : bytesLen n = (natLenBits n + 7) / 8 := by rw [bytesLen]
-theorem twosBits_def (n : Int) (k : Nat) :
-    Engine.twosBits n k = if n ≥ 0 then natToBits n.toNat (k + 1) else natToBits (1 <<< (k + 1) - (-n).toNat) (k + 1) := by
-  rw [Engine.twosBits]
+/-- As a field of a layout has it. -/
+theorem twosBits_def (n : Int) (k : Nat) : Engine.twosBits n k = TvmLean.twosBits n (k + 1) := by
+  rw [Engine.twosBits, TvmLean.twosBits]; split <;> rfl
 theorem trailing_def (c : Cell) (p : Nat) :
     trailing c p = countWhile (c.bits.size - p) (fun i => c.bits[c.bits.size - 1 - i]! == false) 0 := by rw [trailing]
+
+/-- A field read from a cell written out by its parts (`writeCells`), as from one built by the run. -/
+theorem readBits_mk (b : BitString) (r : Array Cell) (sp : Bool) (lm p q n : Nat) :
+    Slice.readBits ⟨⟨b, r, sp, lm⟩, p, q⟩ n = Slice.readBits ⟨Cell.mkOrdinary b r, p, q⟩ n := id rfl
+theorem toCellRemaining_mk (b : BitString) (r : Array Cell) (sp : Bool) (lm p q : Nat) :
+    Slice.toCellRemaining ⟨⟨b, r, sp, lm⟩, p, q⟩ = Slice.toCellRemaining ⟨Cell.mkOrdinary b r, p, q⟩ := id rfl
 
 theorem wfNone_def (n : Nat) : Dict.WF none n = True := eq_true (Dict.WF.empty n)
 

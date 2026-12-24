@@ -62,6 +62,15 @@ theorem atEnd_both {P : Option Cell → Prop} {gv lo : Nat} {libs : Array Cell} 
 theorem atCom_both {P : Option Cell → Prop} {gv lo : Nat} {libs : Array Cell} {mll : Option Nat} {c4 c5 : Cell}
     (h : SafeActs c5) (hp : P (some c4)) : AtCom (keepsCtx P gv lo libs mll) c4 c5 := ⟨hp, h⟩
 
+theorem atEndActs_data {P : Option Cell → Prop} {A : Cell → Cell → Prop} {gv lo : Nat} {libs : Array Cell} {mll : Option Nat} {c4 : Cell}
+    (h : AtEnd (keepsActsCtx P A gv lo libs mll) (-1) c4 Cell.empty) : P (some c4) := h.holds.1
+
+theorem atEndActs_both {P : Option Cell → Prop} {A : Cell → Cell → Prop} {gv lo : Nat} {libs : Array Cell} {mll : Option Nat} {ec : Int}
+    {c4 c5 : Cell} (h : A c4 c5) (hp : P (some c4)) : AtEnd (keepsActsCtx P A gv lo libs mll) ec c4 c5 := ⟨hp, h⟩
+
+theorem atComActs_both {P : Option Cell → Prop} {A : Cell → Cell → Prop} {gv lo : Nat} {libs : Array Cell} {mll : Option Nat}
+    {c4 c5 : Cell} (h : A c4 c5) (hp : P (some c4)) : AtCom (keepsActsCtx P A gv lo libs mll) c4 c5 := ⟨hp, h⟩
+
 /-- An end of `Keeps P` whose action list is known. -/
 theorem atEnd_acts {P : Option Cell → Prop} {gv lo : Nat} {libs : Array Cell} {mll : Option Nat} {ec : Int} {c4 c5 : Cell}
     (h : SafeActs c5) (hp : True → P (some c4) ∧ SafeActs Cell.empty) : AtEnd (keepsCtx P gv lo libs mll) ec c4 c5 :=
@@ -70,6 +79,48 @@ theorem atEnd_acts {P : Option Cell → Prop} {gv lo : Nat} {libs : Array Cell} 
 theorem atCom_acts {P : Option Cell → Prop} {gv lo : Nat} {libs : Array Cell} {mll : Option Nat} {c4 c5 : Cell}
     (h : SafeActs c5) (hp : True → P (some c4) ∧ SafeActs Cell.empty) : AtCom (keepsCtx P gv lo libs mll) c4 c5 :=
   ⟨(hp trivial).1, h⟩
+
+/-- An evaluation stopped at a `match` on the sign of an integer. -/
+theorem int_sign {f g : Nat → Prop} (n : Int) (h : 0 ≤ n → f n.toNat) (h' : ∀ m, n = .negSucc m → g m) :
+    Int.rec (motive := fun _ => Prop) f g n := by
+  cases n with
+  | ofNat m => exact h (Int.natCast_nonneg m)
+  | negSucc m => exact h' m rfl
+
+/-- An evaluation stopped at a `match` on an optional cell. -/
+theorem opt_cases {α : Type} {f : α → Prop} {g : Prop} (o : Option α) (h : o = none → g) (h' : ∀ c, o = some c → f c) :
+    Option.rec (motive := fun _ => Prop) g f o := by
+  cases o with
+  | none => exact h rfl
+  | some c => exact h' c rfl
+
+/-! ## A value taken apart again
+
+A value that was looked at before (`o = some a`) is the same when it is looked at again: no new variable. -/
+
+theorem again_some {o : Option Cell} {a : Cell} {P : Cell → Prop} (h : o = some a) (p : P a) : ∀ b, o = some b → P b := by
+  subst h; intro b hb; cases hb; exact p
+theorem again_ok {o : Except Excno Slice} {a : Slice} {P : Slice → Prop} (h : o = .ok a) (p : P a) : ∀ b, o = .ok b → P b := by
+  subst h; intro b hb; cases hb; exact p
+theorem again_num {v : Value} {a : Int} {P : Int → Prop} (h : v = .int (.num a)) (p : P a) : ∀ b, v = .int (.num b) → P b := by
+  subst h; intro b hb; cases hb; exact p
+theorem again_tuple {v : Value} {a : Array Value} {P : Array Value → Prop} (h : v = .tuple a) (p : P a) : ∀ b, v = .tuple b → P b := by
+  subst h; intro b hb; cases hb; exact p
+theorem again_cell {v : Value} {a : Cell} {P : Cell → Prop} (h : v = .cell a) (p : P a) : ∀ b, v = .cell b → P b := by
+  subst h; intro b hb; cases hb; exact p
+theorem again_slice {v : Value} {a : Slice} {P : Slice → Prop} (h : v = .slice a) (p : P a) : ∀ b, v = .slice b → P b := by
+  subst h; intro b hb; cases hb; exact p
+theorem again_builder {v : Value} {a : Builder} {P : Builder → Prop} (h : v = .builder a) (p : P a) : ∀ b, v = .builder b → P b := by
+  subst h; intro b hb; cases hb; exact p
+
+theorem int_inj {a b : IntVal} (h : Value.int a = Value.int b) : a = b := by cases h; rfl
+
+/-- The action list a run starts with: a name of its own, for the places of a proof where it is the action list. -/
+@[reducible] def emptyActs : Cell := Cell.empty
+
+theorem emptyActs_safe : SafeActs emptyActs := .empty
+
+theorem emptyActs_acts (K : Cell → Prop) : Acts K emptyActs := .empty
 
 /-! ## An action list read from a message
 

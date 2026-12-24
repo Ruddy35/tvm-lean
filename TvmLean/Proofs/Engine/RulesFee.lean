@@ -195,7 +195,7 @@ def wInMsgParam (i : Nat) : Wp := fun _ K _ s =>
   inMsgOk c7 i = true → K (s.setStack (.any (inMsgValue c7 i) :: s.stack))
 
 theorem inMsgParam_rule (i : Nat) : Rule (.tonEnvOp (.inMsgParam i)) (wInMsgParam i) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   rw [Spec.inMsgParam_any, show x.regs.c7 = (denList s.c7).toArray by rw [h.den.regs]; rfl]
   split
   · rename_i hok
@@ -264,7 +264,7 @@ theorem finK_pop {l : List SVal} {f : Int → List SVal → Prop} (h : popK l fu
 theorem fin2_rule {i : Instr} (f : Int → Int → Int) (g : IntVal → IntVal → VM Unit)
     (e : ∀ x, ExceptT.run (execInstr i) x = ExceptT.run (VM.checkUnderflow 2 >>= fun _ => VM.popInt >>= fun y => VM.popInt >>= fun x => g x y) x)
     (e1 : ∀ a b, g (.num a) (.num b) = VM.pushIntQuiet (.num (f a b)) false) : Rule i (wFin2 f) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   rw [e]
   refine Out.bind (Out.checkUnderflow h ?_)
   refine Out.bind (Out.popInt' h rfl (finK_pop hw) ?_)

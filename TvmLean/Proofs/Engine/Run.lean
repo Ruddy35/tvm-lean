@@ -15,13 +15,6 @@ namespace TvmLean.Engine
 
 open TvmLean Framed
 
-open Lean in
-/-- A private constant of a module. -/
-elab "private_const% " m:ident n:ident : term => do
-  let nm := mkPrivateNameCore m.getId n.getId
-  let c ← Lean.Meta.mkConstWithFreshMVarLevels nm
-  return c
-
 /-- The rules of the instructions. -/
 structure Table where
   w : Instr → Wp
@@ -149,7 +142,9 @@ def codeK (T : Table) (Γ : Ctx) (K K' U : SState → Prop) {t : Slice} (c : Cod
     | ⟨l, c0, c1, c2, c3, c4, c5, c7, _, _⟩ => v ≤ Γ.gv →
       sub2K (.code t body .none) (.code f other .none) K' ⟨l, c0, c1, c2, c3, c4, c5, c7, .code _ next .none, 0⟩
   | .commit _ _ v _ next => match s with
-    | ⟨l, c0, c1, c2, c3, c4, c5, c7, _, _⟩ => v ≤ Γ.gv → AtCom Γ c4 c5 ∧ K ⟨l, c0, c1, c2, c3, c4, c5, c7, .code _ next .none, 0⟩
+    | ⟨l, c0, c1, c2, c3, c4, c5, c7, _, _⟩ => match c2 with
+      | .excQuit => v ≤ Γ.gv → AtCom Γ c4 c5 ∧ K ⟨l, c0, c1, c2, c3, c4, c5, c7, .code _ next .none, 0⟩
+      | _ => False
   | .tab _ r t _ v _ idx root n _ body => match s with
     | ⟨l, c0, c1, c2, c3, c4, c5, c7, _, _⟩ => match Nat.ble v Γ.lo with
       | true => tabK idx root n (fun l s => K ((s.setStack l).setCc (.code t body .none))) ⟨l, c0, c1, c2, c3, c4, c5, c7, .code r (.unk r) .none, 0⟩
@@ -163,6 +158,18 @@ def codeK (T : Table) (Γ : Ctx) (K K' U : SState → Prop) {t : Slice} (c : Cod
 /-- The state after a jump of a loop to `k`, without an instruction: one more in the chain. -/
 def SState.hop : SState → SCont → SState
   | ⟨l, c0, c1, c2, c3, c4, c5, c7, _, ch⟩, k => ⟨l, c0, c1, c2, c3, c4, c5, c7, k, Nat.succ ch⟩
+
+/-- `p`, and what an exception goes to is fine: the first handler, or one whose runs are good. -/
+def handledK (K : SState → Prop) (c2 : SCont) (p : Prop) : Prop :=
+  match c2 with
+  | .excQuit => p
+  | h => HandlerK K h ∧ p
+
+theorem handledK_ok {K : SState → Prop} {c2 : SCont} {p : Prop} (h : handledK K c2 p) : HandlerK K c2 ∧ p := by
+  unfold handledK at h
+  split at h
+  · exact ⟨trivial, h⟩
+  · exact h
 
 /-- A loop enters its body `k`, with itself `r` as the return, unless the body has its own `c0`. -/
 def bodyK (k r : SCont) (K : SState → Prop) (s : SState) : Prop :=
@@ -183,9 +190,7 @@ def loopK (k : SCont) (K : SState → Prop) (s : SState) : Prop :=
     | 0 => K (s.hop a)
     | n + 1 => bodyK b (.repeatBody b a n) K s
   | .againBody b => bodyK b (.againBody b) K s
-  | .env k r => enterK r s fun s => match s.c2 with
-    | .excQuit => K (s.hop k)
-    | _ => False
+  | .env k r => enterK r s fun s => handledK K s.c2 (K (s.hop k))
   | _ => False
 
 /-- One step of a run from `s`: see the module docstring. -/
@@ -196,12 +201,11 @@ def stepK (T : Table) (Γ : Ctx) (K K' U : SState → Prop) (s : SState) : Prop 
     | true => match cc with
       | .quit n => endK Γ n c4 c5
       | .excQuit => excK Γ l c4 c5
-      | .code _ c r => enterK r ⟨l, c0, c1, c2, c3, c4, c5, c7, .quit 0, ch⟩ fun s => match s.c2 with
-        | .excQuit => codeK T Γ K K' U c s
+      | .code _ c r => enterK r ⟨l, c0, c1, c2, c3, c4, c5, c7, .quit 0, ch⟩ fun s => handledK K' s.c2 (codeK T Γ K K' U c s)
+      | .clo _ c r l' => match ch with
+        | 0 => enterK r ⟨l ++ l', c0, c1, c2, c3, c4, c5, c7, .quit 0, ch⟩ fun s => handledK K' s.c2 (codeK T Γ K K' U c s)
         | _ => False
-      | k => match c2 with
-        | .excQuit => loopK k K' ⟨l, c0, c1, c2, c3, c4, c5, c7, .quit 0, ch⟩
-        | _ => False
+      | k => handledK K' c2 (loopK k K' ⟨l, c0, c1, c2, c3, c4, c5, c7, .quit 0, ch⟩)
 
 /-- At most `N` steps of a run from `s`, to the next fork; `n` the steps of the VM left. -/
 def run (T : Table) (Γ : Ctx) (n : Nat) (N : Nat) : SState → Prop :=
@@ -261,14 +265,11 @@ theorem enterK_sound {r : SRegs} {s : SState} {f : SState → Prop} (hw : enterK
 
 /-- The state an instruction runs from. -/
 theorem Den.before {l : List SVal} {c0 c1 c2 c3 cc cc' : SCont} {c4 c5 : Cell} {c7 : List SVal} {ch : Nat} {y : VmState}
-    (hd : Den Γ ⟨l, c0, c1, c2, c3, c4, c5, c7, cc, ch⟩ y) (hc2 : c2 = .excQuit) (rest : Slice) (hcc : cc'.den = .plain rest)
+    (hd : Den Γ ⟨l, c0, c1, c2, c3, c4, c5, c7, cc, ch⟩ y) (rest : Slice) (hcc : cc'.den = .plain rest)
     (g : GasLimits) (R : Array BitString) :
     Here Γ (Framed.before y rest g R) R ⟨l, c0, c1, c2, c3, c4, c5, c7, cc', 0⟩ (Framed.before y rest g R) := by
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := hd
-  refine ⟨⟨h1, h2, hcc.symm, h4, h5, h6, h7, Nat.le_refl 0, h9⟩, ?_, rfl, h7, rfl, fun _ => rfl⟩
-  show y.regs.c2 = _
-  rw [h2, SState.regs, hc2]
-  rfl
+  exact ⟨⟨h1, h2, hcc.symm, h4, h5, h6, h7, Nat.le_refl 0, h9⟩, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, h7, rfl, fun _ => rfl⟩
 
 section
 variable {x₀ : VmState} {R : Array BitString} {s : SState} {x : VmState} {t : Slice}
@@ -297,7 +298,7 @@ end
 
 theorem sub_rule {k : SubKind} {i : Instr} {t : Slice} (hk : k.Is i t) (body : Code t) :
     Rule i (fun _ K K' s => subK k (.code t body .none) K K' s) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   cases k with
   | pushCont =>
     subst hk
@@ -429,7 +430,7 @@ theorem Out.loads {x₀ : VmState} {R : Array BitString} {s : SState} {x : VmSta
 
 theorem tab_rule {i : Instr} {idx : Int} {root : Cell} {k : Nat} {t : Slice} (hf : Found i idx root k t) (body : Code t) :
     Rule i (fun _ K _ s => tabK idx root k (fun l s => K ((s.setStack l).setCc (.code t body .none))) s) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   obtain ⟨u, z, key, loads, rfl, hk, hkey, hlook⟩ := hf
   obtain ⟨l, e1, hw⟩ := tabK_eq hw
   have hs : x.stack = (((denStack l).push (.int (.num idx))).push (.cell root)).push (.int (.num (Int.ofNat k))) := by
@@ -440,7 +441,7 @@ theorem tab_rule {i : Instr} {idx : Int} {root : Cell} {k : Nat} {t : Slice} (hf
 
 theorem miss_rule {i : Instr} {idx : Int} {root : Cell} {k : Nat} {z : Bool} (hf : Missing i idx root k z) :
     Rule i (fun _ K _ s => tabK idx root k (fun l s => K (s.setStack (bif z then .int idx :: l else l))) s) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   obtain ⟨u, key, loads, rfl, hk, hkey, hlook⟩ := hf
   obtain ⟨l, e1, hw⟩ := tabK_eq hw
   have hs : x.stack = (((denStack l).push (.int (.num idx))).push (.cell root)).push (.int (.num (Int.ofNat k))) := by
@@ -454,7 +455,7 @@ theorem miss_rule {i : Instr} {idx : Int} {root : Cell} {k : Nat} {z : Bool} (hf
 
 theorem sub2_rule {t f : Slice} (ht : t.cell.special = false ∧ t = Slice.ofCell t.cell) (hf : f.cell.special = false ∧ f = Slice.ofCell f.cell)
     (body : Code t) (other : Code f) : Rule (.ifrefElseRef t f) (fun _ _ K' s => sub2K (.code t body .none) (.code f other .none) K' s) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   vm_open
   refine Out.bind (Out.popBool h hw ?_)
   intro p d l hw hh
@@ -463,29 +464,30 @@ theorem sub2_rule {t f : Slice} (ht : t.cell.special = false ∧ t = Slice.ofCel
   · rw [if_pos (decide_eq_true hp)]; exact refCall hK' hh hc' ht.1 ht.2 body (hw.1 hp)
   · rw [if_neg (by rw [decide_eq_false hp]; decide)]; exact refCall hK' hh hc' hf.1 hf.2 other (hw.2 hp)
 
-theorem codeK_sound {t : Slice} {c : Code t} {s : SState} (hw : codeK T Γ K K' U c s) (hΓ : Γ.Ok) (hc2 : s.c2 = .excQuit)
+theorem codeK_sound {t : Slice} {c : Code t} {s : SState} (hw : codeK T Γ K K' U c s) (hΓ : Γ.Ok) (hH : Handler Γ n s.c2)
     (hK : ∀ s, K s → Later Γ n s) (hK' : ∀ s, K' s → Later Γ n s) (hU : ∀ s, U s → Good Γ n s) {y : VmState}
     (hd : Den Γ (s.setCc (.code t c .none)) y)
     (hch : y.chainJumps < freeNestedContJump) (h1 : y.librariesRefused = #[]) (h2 : y.librariesMissed = #[]) :
     Γ.P (VmState.runWith execInstr n y) := by
   obtain ⟨l, c0, c1, c2, c3, c4, c5, c7, cc, ch⟩ := s
-  simp only at hc2
+  simp only at hH
   have hcc : y.cc = .plain t := hd.cc
+  have hr0 : ∀ (r : Slice) (g : GasLimits) (R : Array BitString), RaiseOk Γ.P n (Framed.before y r g R) := fun r g R =>
+    raiseOk hH (by show y.regs.c2 = _; rw [hd.regs]; rfl) hd.cp hd.gv hd.libs hd.mll hd.com
   have hver' : ∀ (r : Slice) (i : Instr) (v : Nat) (w : Wp) (next : Code r) (h : Dec t i v r), Rule i w →
       (v ≤ Γ.gv → w Γ K K' ⟨l, c0, c1, c2, c3, c4, c5, c7, .code _ next .none, 0⟩) →
       Γ.P (VmState.runWith execInstr n y) := by
     intro r i v w next h hr hw
     by_cases hv : v ≤ Γ.gv
     · have hw := hw hv
-      refine runWith_fine (i := i) (code := t) (rest := r) (cs := y.cstate)
+      refine runWith_fineH (i := i) (code := t) (rest := r) (cs := y.cstate)
         ⟨hcc, hd.cp, h.bits, by rw [h.ver, hd.gv]; exact hv, h.dec, hch, rfl⟩ h1 h2 (.all hd.com rfl) ?_
       intro g R
-      have hh := hd.before (cc' := .code _ next .none) hc2 r rfl g R
-      exact (hr Γ n K K' hΓ hK hK' _ _ R _ hh ⟨_, _, rfl⟩ hw).fine
-    · refine runWith_oldVersion (k := v) (cs := y.cstate) hcc hd.cp h.bits h.ver (by rw [hd.gv]; exact hv) hch rfl h1 h2 ?_ (.all hd.com rfl)
-      rw [hd.regs, SState.regs]
-      show c2.den = _
-      rw [hc2]; rfl
+      have hh := hd.before (cc' := .code _ next .none) r rfl g R
+      refine Out.fine (Γ := Γ) (x₀ := Framed.before y r g R) (hr0 r g R) ?_
+      exact hr Γ n K K' hΓ hK hK' _ _ R _ hh ⟨_, _, rfl⟩ ⟨hH, rfl⟩ hw
+    · exact runWith_oldVersionH (k := v) (cs := y.cstate) hcc hd.cp h.bits h.ver (by rw [hd.gv]; exact hv) hch rfl h1 h2
+        (raiseOk hH (by rw [hd.regs]; rfl) hd.cp hd.gv hd.libs hd.mll hd.com) (.all hd.com rfl)
   have hver : ∀ (r : Slice) (i : Instr) (v : Nat) (w : Wp) (next : Code r) (h : Dec t i v r), Rule i w →
       (match Nat.ble v Γ.lo with
         | true => w Γ K K' ⟨l, c0, c1, c2, c3, c4, c5, c7, .code _ next .none, 0⟩
@@ -499,10 +501,10 @@ theorem codeK_sound {t : Slice} {c : Code t} {s : SState} (hw : codeK T Γ K K' 
   cases c with
   | unk => exact hU _ hw y hd h1 h2
   | ret _ h =>
-    refine runWith_implicitRet (cs := y.cstate) hcc h.1 h.2 hch rfl h1 h2 (.all hd.com rfl) ?_
+    refine runWith_implicitRetH (cs := y.cstate) hcc h.1 h.2 hch rfl h1 h2 (.all hd.com rfl) ?_
     intro g R
-    have hh := hd.before (cc' := .code t (.unk t) .none) hc2 t rfl g R
-    refine Out.fine (Γ := Γ) (x₀ := Framed.before y t g R) ?_
+    have hh := hd.before (cc' := .code t (.unk t) .none) t rfl g R
+    refine Out.fine (Γ := Γ) (x₀ := Framed.before y t g R) (hr0 t g R) ?_
     rw [VM.run_ret]
     have hr : (Framed.before y t g R).regs.c0 = c0.den := by rw [hh.den.regs]; rfl
     rw [hr]
@@ -513,27 +515,29 @@ theorem codeK_sound {t : Slice} {c : Code t} {s : SState} (hw : codeK T Γ K K' 
   | jmpref _ c h next =>
     refine runWith_implicitJmpRef (cs := y.cstate) (c := c) hcc h.bits h.refs h.pos h.cell h.ord hch rfl h1 h2 (.all hd.com rfl) ?_
     intro g lc ll ck m hm
-    have hh := (hd.before (cc' := .code _ next .none) hc2 (Slice.ofCell c) rfl g #[]).den
+    have hh := (hd.before (cc' := .code _ next .none) (Slice.ofCell c) rfl g #[]).den
     exact (hK _ hw).good m hm _ ⟨hh.stack, hh.regs, hh.cc, hh.cp, hh.gv, hh.libs, hh.mll, hh.chain, hh.com⟩ rfl rfl
   | op _ r i v h next => exact hver r i v (T.w i) next h (T.ok i) hw
   | sub2 _ r t' f v h ht hf body other next => exact hver' r _ v _ next h (sub2_rule ht hf body other) hw
   | commit _ r v h next =>
+    unfold codeK at hw
+    simp only at hw
+    split at hw
+    case h_2 => exact hw.elim
     by_cases hv : v ≤ Γ.gv
     · obtain ⟨⟨h1c⟩, hw⟩ := hw hv
       have hr4 : y.regs.c4 = c4 := by rw [hd.regs]; rfl
       have hr5 : y.regs.c5 = c5 := by rw [hd.regs]; rfl
-      have hc2' : y.regs.c2 = .excQuit := by rw [hd.regs, SState.regs]; show c2.den = _; rw [hc2]; rfl
+      have hc2' : y.regs.c2 = .excQuit := by rw [hd.regs]; rfl
       have hP' : ∀ r : StepResult, r.state.cstate = { c4 := y.regs.c4, c5 := y.regs.c5, committed := true } → Γ.P r := by
         rw [hr4, hr5]; exact hΓ.com c4 c5 h1c
       refine runWith_commit (cs := y.cstate) (code := t) (rest := r)
         ⟨hcc, hd.cp, h.bits, by rw [h.ver, hd.gv]; exact hv, h.dec, hch, rfl⟩ h1 h2 hc2' (.all hd.com rfl) (fun r hr _ => hP' r hr) ?_
       intro g lc ll ck m hm
-      have hh := (hd.before (cc' := .code _ next .none) hc2 r rfl g #[]).den
+      have hh := (hd.before (cc' := .code _ next .none) r rfl g #[]).den
       exact (hK _ hw).good m hm _ ⟨hh.stack, hh.regs, hh.cc, hh.cp, hh.gv, hh.libs, hh.mll, hh.chain, hP'⟩ rfl rfl
-    · refine runWith_oldVersion (k := v) (cs := y.cstate) hcc hd.cp h.bits h.ver (by rw [hd.gv]; exact hv) hch rfl h1 h2 ?_ (.all hd.com rfl)
-      rw [hd.regs, SState.regs]
-      show c2.den = _
-      rw [hc2]; rfl
+    · exact runWith_oldVersionH (k := v) (cs := y.cstate) hcc hd.cp h.bits h.ver (by rw [hd.gv]; exact hv) hch rfl h1 h2
+        (raiseOk hH (by rw [hd.regs]; rfl) hd.cp hd.gv hd.libs hd.mll hd.com) (.all hd.com rfl)
   | tab _ r t' i v h idx root k hf body => exact hver r i v _ (.unk r) h (tab_rule hf body) hw
   | miss _ r i v h idx root k z hf next => exact hver r i v _ next h (miss_rule hf) hw
   | sub _ r t' i k v h hk body next => exact hver r i v _ next h (sub_rule hk body) hw
@@ -542,7 +546,7 @@ theorem SState.hop_eq (s : SState) (k : SCont) : (s.hop k).stack = s.stack ∧ (
     (s.hop k).ch = s.ch + 1 := by cases s; exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-- A step that ends with a jump. -/
-theorem once_jumped {s : SState} {k : SCont} {x₀ y : VmState} {R : Array BitString} (h : Here Γ x₀ R s y) (hch : s.ch < freeNestedContJump)
+theorem once_jumped {s : SState} {k : SCont} {x₀ y : VmState} {R : Array BitString} (h : After Γ x₀ R s y) (hch : s.ch < freeNestedContJump)
     (hl : Later Γ n (s.hop k)) :
     (private_const% TvmLean.Proofs.Exec.FineStep TvmLean.Framed.Once) Γ.P n R x₀.maxLibraryLoads (VmState.jumped { y with cc := k.den }) := by
   have hy : ({ y with cc := k.den } : VmState).chainJumps < freeNestedContJump := Nat.lt_of_le_of_lt h.den.chain hch
@@ -556,35 +560,32 @@ theorem once_jumped {s : SState} {k : SCont} {x₀ y : VmState} {R : Array BitSt
     by rw [e4]; exact Nat.succ_le_succ hd.chain, hd.com⟩ rfl rfl
 
 /-- An exception in a chain of jumps: raised, or (in the jump to the handler) the end of the run. -/
-theorem once_raiseInChain {cs : CommittedState} {R : Array BitString} {mll : Option Nat} {y : VmState} {e : Int}
-    (hP : ∀ r : StepResult, r.state.cstate = cs → Γ.P r) (h1 : y.cstate = cs) (h2 : y.librariesRefused = R)
-    (h3 : mll = none → y.librariesMissed = #[]) (he : 2 ≤ e) (hc2 : y.regs.c2 = .excQuit) :
-    (private_const% TvmLean.Proofs.Exec.FineStep TvmLean.Framed.Once) Γ.P n R mll (y.raiseInChain e) := by
+theorem once_raiseInChain {R : Array BitString} {x y : VmState} {e : Int} (hr : RaiseOk Γ.P n x)
+    (hP : ∀ r : StepResult, r.state.cstate = x.cstate → Γ.P r) (h1 : SameEnv x y) (h2 : y.librariesRefused = R)
+    (h3 : x.maxLibraryLoads = none → y.librariesMissed = #[]) (he : 2 ≤ e) : OnceP Γ.P n R x.maxLibraryLoads (y.raiseInChain e) := by
   unfold VmState.raiseInChain
   split
   · refine ⟨h2, h3, Or.inr (Or.inl ⟨_, _, rfl, ?_⟩)⟩
     have : ¬((~~~ e) = -1 ∨ (~~~ e) = -2) := by rw [VM.int_complement]; omega
     unfold VmState.haltResult
     rw [if_neg this]
-    exact hP _ h1
-  · exact (private_const% TvmLean.Proofs.Exec.FineStep TvmLean.Framed.once_raise) (fun r hr _ => hP r hr) h1 h2 h3 he hc2
+    exact hP _ h1.1
+  · exact hr _ _ R h1 h2 h3 he
 
 set_option maxHeartbeats 2000000 in
 theorem loopK_sound {k : SCont} {s : SState} (hw : loopK k K s) (hK : ∀ s, K s → Later Γ n s) {x : VmState}
-    (hd : Den Γ (s.setCc k) x) (hc2 : s.c2 = .excQuit) (hch : s.ch < freeNestedContJump) (h1 : x.librariesRefused = #[])
+    (hd : Den Γ (s.setCc k) x) (hH : Handler Γ n s.c2) (hch : s.ch < freeNestedContJump) (h1 : x.librariesRefused = #[])
     (h2 : x.librariesMissed = #[]) : Γ.P (VmState.runWith execInstr n x) := by
   refine (private_const% TvmLean.Proofs.Exec.FineStep TvmLean.Framed.runWith_once) (cs := x.cstate) rfl h1 h2 (.all hd.com rfl) (fun R => ?_)
   generalize hxR : ({ x with librariesRefused := R, librariesMissed := #[] } : VmState) = x₁
   have hh : Here Γ x₁ R (s.setCc k) x₁ := by
     subst hxR
-    refine ⟨⟨hd.stack, hd.regs, hd.cc, hd.cp, hd.gv, hd.libs, hd.mll, hd.chain, hd.com⟩, ?_, rfl, hd.mll, rfl, fun _ => rfl⟩
-    show x.regs.c2 = _
-    rw [hd.regs]
-    cases s; simp only at hc2; subst hc2; rfl
+    refine ⟨⟨hd.stack, hd.regs, hd.cc, hd.cp, hd.gv, hd.libs, hd.mll, hd.chain, hd.com⟩, ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl, hd.mll, rfl, fun _ => rfl⟩
   have hcc : x₁.cc = k.den := by rw [hh.den.cc]; cases s; rfl
   have hml : x.maxLibraryLoads = x₁.maxLibraryLoads := by subst hxR; rfl
   have hcs : x.cstate = x₁.cstate := by subst hxR; rfl
   have hcom : ∀ r : StepResult, r.state.cstate = x₁.cstate → Γ.P r := by rw [← hcs]; exact hd.com
+  have hr0 : RaiseOk Γ.P n x₁ := raiseOk hH (by rw [hh.den.regs]; cases s; rfl) hh.den.cp hh.den.gv hh.den.libs hh.den.mll hh.den.com
   rw [hml]
   clear hxR hd h1 h2 hcs hml
   -- the body entered
@@ -596,10 +597,10 @@ theorem loopK_sound {k : SCont} {s : SState} (hw : loopK k K s) (hK : ∀ s, K s
     unfold bodyK at hw
     split at hw
     · exact hw.elim
-    · rename_i hb; rw [if_pos (hasC0?_den hb)]; exact once_jumped hy hc (hK _ hw)
+    · rename_i hb; rw [if_pos (hasC0?_den hb)]; exact once_jumped hy.after hc (hK _ hw)
     · rename_i hb
       rw [if_neg (by rw [hasC0?_den hb]; decide)]
-      exact once_jumped (hy.setC0 r) (by cases s'; exact hc) (hK _ hw)
+      exact once_jumped (hy.setC0 r).after (by cases s'; exact hc) (hK _ hw)
   -- the condition popped
   have hpop : ∀ {F : (p : Prop) → Decidable p → List SVal → Prop} {A : Bool → VmState → StepResult},
       popBoolK s.stack F →
@@ -620,7 +621,7 @@ theorem loopK_sound {k : SCont} {s : SState} (hw : loopK k K s) (hK : ∀ s, K s
     intro ho
     rcases r with ⟨e | b, y⟩
     · obtain ⟨e1, e2, e3, e4, e5⟩ := ho
-      exact once_raiseInChain hcom e1 e2 e3 e4 e5
+      exact once_raiseInChain hr0 hcom e5 e2 e3 e4
     · cases b <;> exact ho
   have hs : ∀ l, ((s.setCc k).setStack l).ch = s.ch := by intro l; cases s; rfl
   have hhop : ∀ l k', ((s.setCc k).setStack l).hop k' = (s.setStack l).hop k' := by intro l k'; cases s; rfl
@@ -645,7 +646,7 @@ theorem loopK_sound {k : SCont} {s : SState} (hw : loopK k K s) (hK : ∀ s, K s
     · rw [decide_eq_true hp]
       exact hbody (r := .whileBody c b a) hy (by rw [hs]; exact hch) (by rw [hset]; exact hbd (hw.1 hp))
     · rw [decide_eq_false hp]
-      exact once_jumped hy (by rw [hs]; exact hch) (hK _ (by rw [hhop]; exact hw.2 hp))
+      exact once_jumped hy.after (by rw [hs]; exact hch) (hK _ (by rw [hhop]; exact hw.2 hp))
   | whileBody c b a => exact hbody (r := .whileCond c b a) hh (by cases s; exact hch) (hbd hw)
   | untilBody b a =>
     unfold loopK at hw
@@ -657,20 +658,18 @@ theorem loopK_sound {k : SCont} {s : SState} (hw : loopK k K s) (hK : ∀ s, K s
     intro p d l y hw hy
     by_cases hp : p
     · rw [decide_eq_true hp]
-      exact once_jumped hy (by rw [hs]; exact hch) (hK _ (by rw [hhop]; exact hw.1 hp))
+      exact once_jumped hy.after (by rw [hs]; exact hch) (hK _ (by rw [hhop]; exact hw.1 hp))
     · rw [decide_eq_false hp]
       exact hbody (r := .untilBody b a) hy (by rw [hs]; exact hch) (by rw [hset]; exact hbd (hw.2 hp))
   | repeatBody b a m =>
     cases m with
-    | zero => exact once_jumped hh (by cases s; exact hch) (hK _ (by rw [hhop']; exact hw))
+    | zero => exact once_jumped hh.after (by cases s; exact hch) (hK _ (by rw [hhop']; exact hw))
     | succ m => exact hbody (r := .repeatBody b a m) hh (by cases s; exact hch) (hbd hw)
   | againBody b => exact hbody (r := .againBody b) hh (by cases s; exact hch) (hbd hw)
   | env k r =>
     unfold loopK at hw
     simp only at hw
-    have hw1 : enterK r (s.setCc (.env k r)) fun s => match s.c2 with
-        | .excQuit => K (s.hop k)
-        | _ => False := by
+    have hw1 : enterK r (s.setCc (.env k r)) fun s => handledK K s.c2 (K (s.hop k)) := by
       cases s
       cases r with
       | none => exact hw
@@ -682,17 +681,11 @@ theorem loopK_sound {k : SCont} {s : SState} (hw : loopK k K s) (hK : ∀ s, K s
       (private_const% TvmLean.Proofs.Exec.FineStep TvmLean.Framed.apply_eq)]
     have hg : x₁.ranOutEntering { x₁ with regs := regsWith x₁.regs r.den } = false := VmState.ranOutEntering_self_gas _ _ rfl
     rw [hg, if_neg (by decide)]
-    split at hw2
-    · rename_i hc2'
-      have hy : Here Γ x₁ R (s'.setCc (.code (Slice.ofCell Cell.empty) (.unk _) .none)) (entered x₁ (Slice.ofCell Cell.empty) r.den) := by
-        refine ⟨hd', ?_, hh.com, hh.mll₀, hh.refused, hh.missed⟩
-        rw [hd'.regs]
-        show (s'.setCc _).c2.den = _
-        cases s'; simp only at hc2'; subst hc2'; rfl
-      refine once_jumped hy (by cases s'; cases s; simp only at hch'; subst hch'; exact hch) (hK _ ?_)
-      have : (s'.setCc (.code (Slice.ofCell Cell.empty) (.unk _) .none)).hop k = s'.hop k := by cases s'; rfl
-      rw [this]; exact hw2
-    · exact hw2.elim
+    have hy : After Γ x₁ R (s'.setCc (.code (Slice.ofCell Cell.empty) (.unk _) .none)) (entered x₁ (Slice.ofCell Cell.empty) r.den) :=
+      ⟨hd', hh.com, hh.mll₀, hh.refused, hh.missed⟩
+    refine once_jumped hy (by cases s'; cases s; simp only at hch'; subst hch'; exact hch) (hK _ ?_)
+    have : (s'.setCc (.code (Slice.ofCell Cell.empty) (.unk _) .none)).hop k = s'.hop k := by cases s'; rfl
+    rw [this]; exact (handledK_ok hw2).2
   | _ => exact hw.elim
 
 theorem stepK_sound {s : SState} (hw : stepK T Γ K K' U s) (hΓ : Γ.Ok)
@@ -707,6 +700,23 @@ theorem stepK_sound {s : SState} (hw : stepK T Γ K K' U s) (hΓ : Γ.Ok)
     have hch : ch < freeNestedContJump := Nat.le_of_ble_eq_true hch
     have hchx : x.chainJumps < freeNestedContJump := Nat.lt_of_le_of_lt hd.chain hch
     have hcc := hd.cc
+    -- code entered with its saved registers
+    have code : ∀ {l : List SVal} {t : Slice} {c : Code t} {r : SRegs} {x : VmState},
+        (enterK r ⟨l, c0, c1, c2, c3, c4, c5, c7, .quit 0, ch⟩ fun s => handledK K' s.c2 (codeK T Γ K K' U c s)) →
+        Den Γ ⟨l, c0, c1, c2, c3, c4, c5, c7, .code t c r, ch⟩ x → x.librariesRefused = #[] → x.librariesMissed = #[] →
+        Γ.P (VmState.runWith execInstr n x) := by
+      intro l t c r x hw hd h1 h2
+      have hchx : x.chainJumps < freeNestedContJump := Nat.lt_of_le_of_lt hd.chain hch
+      refine runWith_entered (cs := x.cstate) (code := t) (cregs := r.den) hd.cc hchx rfl (.all hd.com rfl) ?_
+      have hw' : enterK r ⟨l, c0, c1, c2, c3, c4, c5, c7, .code t c r, ch⟩ fun s => handledK K' s.c2 (codeK T Γ K K' U c s) := by
+        cases r with
+        | none => exact hw
+        | mk r0 r1 r2 r3 r4 r5 r7 =>
+          simp only [enterK, optK_eq] at hw ⊢
+          exact hw
+      obtain ⟨s', h3, h4, h5⟩ := enterK_sound hw' hd t c
+      obtain ⟨hH, h3⟩ := handledK_ok h3
+      exact codeK_sound h3 hΓ (hH.mono hK') hK hK' hU h5 hchx h1 h2
     split at hw
     · rename_i k
       exact runWith_quit (cs := x.cstate) (n := k) hcc hchx rfl h1 h2 (.all hd.com rfl)
@@ -722,23 +732,13 @@ theorem stepK_sound {s : SState} (hw : stepK T Γ K K' U s) (hΓ : Γ.Ok)
               (by show x.regs.c5 = _; rw [hd.regs]; rfl) hd.com)
         · exact hw.elim
     · rename_i t c r
-      refine runWith_entered (cs := x.cstate) (code := t) (cregs := r.den) hcc hchx rfl (.all hd.com rfl) ?_
-      have hd' : Den Γ ⟨l, c0, c1, c2, c3, c4, c5, c7, .code t c r, ch⟩ x := hd
-      have hw' : enterK r ⟨l, c0, c1, c2, c3, c4, c5, c7, .code t c r, ch⟩ fun s => match s.c2 with
-        | .excQuit => codeK T Γ K K' U c s
-        | _ => False := by
-        cases r with
-        | none => exact hw
-        | mk r0 r1 r2 r3 r4 r5 r7 =>
-          simp only [enterK, optK_eq] at hw ⊢
-          exact hw
-      obtain ⟨s', h3, h4, h5⟩ := enterK_sound hw' hd' t c
-      split at h3
-      · exact codeK_sound h3 hΓ ‹_› hK hK' hU h5 hchx h1 h2
-      · exact h3.elim
-    · split at hw
-      · exact loopK_sound hw hK' (s := ⟨l, c0, c1, .excQuit, c3, c4, c5, c7, .quit 0, ch⟩) hd rfl hch h1 h2
+      exact code (l := l) hw hd h1 h2
+    · rename_i t c r l'
+      split at hw
+      · exact good_clo (fun x hd h1 h2 => code (l := l ++ l') hw hd h1 h2) x hd h1 h2
       · exact hw.elim
+    · obtain ⟨hH, hw⟩ := handledK_ok hw
+      exact loopK_sound hw hK' (s := ⟨l, c0, c1, c2, c3, c4, c5, c7, .quit 0, ch⟩) hd (hH.mono hK') hch h1 h2
 
 theorem run_later {N : Nat} {s : SState} (hΓ : Γ.Ok) (hw : run T Γ n N s) : Later Γ n s := by
   induction N generalizing s with

@@ -168,9 +168,16 @@ theorem ifnot_rule : Rule .ifnot (wIf true) := by
   · exact Out.call hK' hh (setStack_inCode hc) (hw.1 (by simpa using hp))
   · exact Out.pure (hh.next (hK' _ (hw.2 (by simpa using hp))))
 
+/-- A continuation made current as it is (`IFNOTJMP`): not one with values of its own. -/
+def enterAsIsK (k : SCont) (K : SState → Prop) (s : SState) : Prop :=
+  match k with
+  | .any _ => False
+  | .clo _ _ _ _ => False
+  | k => K (s.setCc k)
+
 def wIfJmp (neg : Bool) : Wp := fun _ _ K' s => popContK s.stack fun k l => popBoolK l fun p _ l => match neg with
   | false => (p → jumpK k K' (s.setStack l)) ∧ (¬p → K' (s.setStack l))
-  | true => (¬p → jumpK k K' (s.setStack l)) ∧ (p → K' (s.setStack l))
+  | true => (¬p → enterAsIsK k K' (s.setStack l)) ∧ (p → K' (s.setStack l))
 
 theorem ifjmp_rule : Rule .ifjmp (wIfJmp false) := by
   rule_start

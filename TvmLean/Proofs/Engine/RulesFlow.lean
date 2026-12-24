@@ -36,7 +36,7 @@ theorem Here.setC1 {Γ : Ctx} {x₀ : VmState} {R : Array BitString} {s : SState
   have h2 := h.den.regs
   have h3 := h.den.cc
   cases s
-  exact h.setRegs rfl (by simp only [h2]; rfl) h3 rfl rfl h.c2
+  exact h.setRegs rfl (by simp only [h2]; rfl) h3 rfl rfl rfl
 
 /-- `RETALT`. -/
 def wRetAlt : Wp := fun _ K _ s => jumpK s.c1 K (s.setC1 (.quit 1))
@@ -117,6 +117,9 @@ def SCont.save (k : SCont) (f : SRegs → Option SRegs) : Option SCont :=
   | .env k r => match f r with
     | some r => some (.env k r)
     | none => none
+  | .clo t c r l => match f r with
+    | some r => some (.clo t c r l)
+    | none => none
   | k => match f .none with
     | some r => some (.env k r)
     | none => none
@@ -163,6 +166,12 @@ theorem save_defineC1 {k k1 k' : SCont} (h : k.save (·.def1 k1) = some k') : k.
       simp only [SCont.den, Continuation.defineC1, Continuation.forceCdata, h1, h2]
     · cases h
   | env k r =>
+    simp only [SCont.save] at h
+    split at h
+    · rename_i hr; cases h; obtain ⟨h1, h2⟩ := def1_den hr
+      simp only [SCont.den, Continuation.defineC1, Continuation.forceCdata, h1, h2]
+    · cases h
+  | clo t c r l =>
     simp only [SCont.save] at h
     split at h
     · rename_i hr; cases h; obtain ⟨h1, h2⟩ := def1_den hr

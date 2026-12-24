@@ -49,7 +49,7 @@ theorem bit_rule {i : Instr} {fl : Prop → Prop → Prop} {d : ∀ p q, Decidab
     (f : IntVal → IntVal → VM Unit)
     (e : ∀ x, ExceptT.run (execInstr i) x = ExceptT.run (VM.checkUnderflow 2 >>= fun _ => VM.popInt >>= fun y => VM.popInt >>= fun x => f y x) x) :
     Rule i (wBit fl d g) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   rw [e]
   refine Out.bind (Out.checkUnderflow h ?_)
   -- both popped as integers

@@ -246,45 +246,126 @@ theorem max_rule : Rule .max (wBin maxVal false) := by
   refine congrArg (VM.popInt >>= ·) (funext fun b => ?_)
   cases a <;> cases b <;> rfl
 
-/-- An instruction of a finite integer: nothing is known of a NaN. -/
-def wFin (f : Int → Int) : Wp := fun _ K _ s => popK s.stack fun v l => finK v fun a => Fits (f a) → K (s.setStack (.int (f a) :: l))
+/-- The number a value is; of a NaN nothing is asked: the instruction raises int_ov. -/
+def numK (v : SVal) (f : Int → Prop) : Prop :=
+  match v with
+  | .int n => f n
+  | .flag p _ => f (if p then -1 else 0)
+  | .any v => ∀ n, v = .int (.num n) → f n
+  | _ => True
+
+theorem numK_ivK {v : SVal} {f : Int → Prop} (h : numK v f) : ivK v fun i => ∀ n, i = .num n → f n := by
+  unfold numK at h
+  unfold ivK
+  cases v with
+  | int n => intro m e; cases e; exact h
+  | flag p d => intro m e; cases e; exact h
+  | nan => intro m e; cases e
+  | any v => exact ⟨fun n e m e' => by cases e'; exact h n e, fun _ m e' => by cases e'⟩
+  | _ => trivial
+
+/-- An instruction of an integer that is not quiet. -/
+def wFin (f : Int → Int) : Wp := fun _ K _ s => popK s.stack fun v l => numK v fun a => Fits (f a) → K (s.setStack (.int (f a) :: l))
 theorem fin_rule {i : Instr} (f : Int → Int) (g : IntVal → VM Unit)
     (e : ∀ x, ExceptT.run (execInstr i) x = ExceptT.run (VM.popInt >>= fun x => g x) x)
-    (e1 : ∀ a, g (.num a) = VM.pushIntQuiet (.num (f a)) false) : Rule i (wFin f) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw
+    (e1 : ∀ a, g (.num a) = VM.pushIntQuiet (.num (f a)) false) (e2 : g .nan = VM.pushIntQuiet .nan false) : Rule i (wFin f) := by
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   rw [e]
-  have hw' : popIntK s.stack fun i l => ∃ a, i = .num a ∧ (Fits (f a) → K (s.setStack (.int (f a) :: l))) := by
+  have hw' : popIntK s.stack fun i l => ∀ a, i = .num a → (Fits (f a) → K (s.setStack (.int (f a) :: l))) := by
     unfold wFin at hw
     cases hl : s.stack with
     | nil => trivial
-    | cons v l => rw [hl] at hw; exact finK_ivK hw
+    | cons v l => rw [hl] at hw; exact numK_ivK hw
   refine Out.bind (Out.popInt' h rfl hw' ?_)
-  rintro i l y ⟨a, rfl, hw⟩ hh
-  rw [e1]
-  refine Out.intLast (K := K) hK hh ?_
-  intro hf
-  simp only [setStack_setStack, setStack_stack]
-  exact hw hf
+  intro i l y hw hh
+  cases i with
+  | nan => rw [e2]; exact Out.intLast (K := K) hK hh (i := .nan) (quiet := false) trivial
+  | num a =>
+    rw [e1]
+    refine Out.intLast (K := K) hK hh ?_
+    intro hf
+    simp only [setStack_setStack, setStack_stack]
+    exact hw a rfl hf
 
 theorem negate_rule : Rule .negate (wFin fun a => -a) := by
-  refine fin_rule _ ?f (fun x => ?h) ?a
+  refine fin_rule _ ?f (fun x => ?h) ?a ?b
   case h => (vm_open; rfl)
   case a => (intro a; rfl)
-theorem lshiftConst_rule (k : Nat) : Rule (.lshiftConst false k) (wFin fun a => a * 2 ^ k) := by
-  refine fin_rule _ ?f (fun x => ?h) ?a
+  case b => rfl
+/-- As `wFin` for a shift, which gave a number for a NaN before global version 14: `nv`. -/
+def wShift (f : Int → Int) (nv : IntVal) : Wp := fun Γ K _ s => popK s.stack fun v l =>
+  numK v (fun a => Fits (f a) → K (s.setStack (.int (f a) :: l))) ∧ match nv with
+    | .nan => True
+    | .num m => match v with
+      | .nan => Γ.gv < 14 → K (s.setStack (.int m :: l))
+      | .any w => w = .int .nan → Γ.gv < 14 → K (s.setStack (.int m :: l))
+      | _ => True
+
+theorem shift_rule {i : Instr} (f : Int → Int) (nv : IntVal) (g : IntVal → VM Unit)
+    (e : ∀ x, ExceptT.run (execInstr i) x = ExceptT.run (VM.popInt >>= fun x => g x) x)
+    (e1 : ∀ a, g (.num a) = VM.pushIntQuiet (.num (f a)) false)
+    (e2 : ∀ x, ExceptT.run (g .nan) x = ExceptT.run (VM.pushIntQuiet (if x.globalVersion ≥ 14 then .nan else nv) false) x) : Rule i (wShift f nv) := by
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
+  rw [e]
+  have hw' : popIntK s.stack fun i l => (∀ a, i = .num a → (Fits (f a) → K (s.setStack (.int (f a) :: l)))) ∧
+      (i = .nan → ∀ m, nv = .num m → Γ.gv < 14 → K (s.setStack (.int m :: l))) := by
+    unfold wShift at hw
+    cases hl : s.stack with
+    | nil => trivial
+    | cons v l =>
+      rw [hl] at hw
+      obtain ⟨h1, h2⟩ := hw
+      have h1 := numK_ivK h1
+      unfold popIntK
+      unfold ivK at h1 ⊢
+      cases v with
+      | int n => exact ⟨h1, fun e => by cases e⟩
+      | flag p d => exact ⟨h1, fun e => by cases e⟩
+      | nan => exact ⟨h1, fun _ m e hg => by subst e; exact h2 hg⟩
+      | any v => exact ⟨fun n e => ⟨h1.1 n e, fun e' => by cases e'⟩, fun e => ⟨h1.2 e, fun _ m e' hg => by subst e'; exact h2 e hg⟩⟩
+      | _ => trivial
+  refine Out.bind (Out.popInt' h rfl hw' ?_)
+  intro i l y hw hh
+  cases i with
+  | nan =>
+    rw [e2]
+    split
+    · exact Out.intLast (K := K) hK hh (i := .nan) (quiet := false) trivial
+    · rename_i hg
+      have hg : Γ.gv < 14 := by rw [← hh.den.gv]; omega
+      cases nv with
+      | nan => exact Out.intLast (K := K) hK hh (i := .nan) (quiet := false) trivial
+      | num m =>
+        refine Out.intLast (K := K) hK hh ?_
+        intro _
+        simp only [setStack_setStack, setStack_stack]
+        exact hw.2 rfl m rfl hg
+  | num a =>
+    rw [e1]
+    refine Out.intLast (K := K) hK hh ?_
+    intro hf
+    simp only [setStack_setStack, setStack_stack]
+    exact hw.1 a rfl hf
+
+theorem lshiftConst_rule (k : Nat) : Rule (.lshiftConst false k) (wShift (fun a => a * 2 ^ k) (.nanLshiftCpp k)) := by
+  refine shift_rule _ _ ?f (fun x => ?h) ?a ?b
   case h => (vm_open; rfl)
   case a => (intro a; rfl)
-theorem rshiftConst_rule (k : Nat) : Rule (.rshiftConst false k) (wFin fun a => floorDivPow2 a k) := by
-  refine fin_rule _ ?f (fun x => ?h) ?a
+  case b => (intro x; exact run_get_bind _ _)
+theorem rshiftConst_rule (k : Nat) : Rule (.rshiftConst false k) (wShift (fun a => floorDivPow2 a k) (.nanRshiftCpp k)) := by
+  refine shift_rule _ _ ?f (fun x => ?h) ?a ?b
   case h => (vm_open; rfl)
   case a => (intro a; rfl)
+  case b => (intro x; exact run_get_bind _ _)
 theorem addInt_rule (k : Int) : Rule (.addInt k) (wFin fun a => a + k) := by
-  refine fin_rule _ ?f (fun x => ?h) ?a
+  refine fin_rule _ ?f (fun x => ?h) ?a ?b
   case h => (vm_open; rfl)
   case a => (intro a; rfl)
+  case b => rfl
 theorem mulInt_rule (k : Int) : Rule (.mulInt k) (wFin fun a => a * k) := by
-  refine fin_rule _ ?f (fun x => ?h) ?a
+  refine fin_rule _ ?f (fun x => ?h) ?a ?b
   case h => (vm_open; rfl)
   case a => (intro a; rfl)
+  case b => rfl
 
 end TvmLean.Engine

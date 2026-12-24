@@ -148,6 +148,9 @@ def partsOf? (c : Expr) (refs : Bool) (first : Bool := false) : MetaM (Option (E
   if c.isAppOfArity ``Cell.mkOrdinary 2 then
     let r := if refs then c.appArg! else c.appFn!.appArg!
     return some (r, ← mkExpectedTypeHint (← mkEqRefl r) (← mkEq (mkApp (mkConst proj) c) r))
+  if c.isAppOfArity ``Cell.mk 4 then
+    let r := c.getArg! (if refs then 1 else 0)
+    return some (r, ← mkExpectedTypeHint (← mkEqRefl r) (← mkEq (mkApp (mkConst proj) c) r))
   hypOf? proj c first
 
 /-- The cell and the positions of a slice written out. -/

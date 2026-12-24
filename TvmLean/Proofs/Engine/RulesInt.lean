@@ -66,7 +66,7 @@ theorem pushInt_rule (i : IntVal) : Rule (.pushInt i) (wPushInt i) := by
 def wPushNum (n : Int) : Wp := fun _ K _ s => K (s.setStack (.int n :: s.stack))
 
 theorem pushPow2_rule (e : Nat) : Rule (.pushPow2 e) (wPushNum (2 ^ e)) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   rw [Spec.pushPow2]
   exact Here.next (h.setStack' (l := .int (2 ^ e) :: s.stack) (l' := x.stack.push _) (by rw [h.den.stack]; rfl)) (hK _ hw)
 
@@ -77,7 +77,7 @@ def wBin (f : IntVal → IntVal → IntVal) (quiet : Bool) : Wp := fun _ K _ s =
 theorem bin_rule {i : Instr} (f : IntVal → IntVal → IntVal) (quiet : Bool)
     (e : ∀ x, ExceptT.run (execInstr i) x = ExceptT.run (VM.checkUnderflow 2 >>= fun _ => VM.popInt >>= fun y => VM.popInt >>= fun x =>
       VM.pushIntQuiet (f x y) quiet) x) : Rule i (wBin f quiet) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   rw [e]
   refine Out.bind (Out.checkUnderflow h ?_)
   refine Out.bind (Out.popInt h hw ?_)
@@ -98,7 +98,7 @@ def wUn (f : IntVal → IntVal) (quiet : Bool) : Wp := fun _ K _ s =>
 
 theorem un_rule {i : Instr} (f : IntVal → IntVal) (quiet : Bool)
     (e : ∀ x, ExceptT.run (execInstr i) x = ExceptT.run (VM.popInt >>= fun x => VM.pushIntQuiet (f x) quiet) x) : Rule i (wUn f quiet) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   rw [e]
   refine Out.bind (Out.popInt h hw ?_)
   intro y l hw hh
@@ -123,7 +123,7 @@ theorem cmp_rule {i : Instr} (p : Int → Int → Prop) [d : ∀ a b, Decidable 
     (e : ∀ x, ExceptT.run (execInstr i) x = ExceptT.run (VM.checkUnderflow 2 >>= fun _ => VM.popInt >>= fun y => VM.popInt >>= fun x =>
       f x y) x) (e1 : ∀ y, f .nan y = VM.pushIntQuiet .nan false) (e2 : ∀ a, f (.num a) .nan = VM.pushIntQuiet .nan false)
     (e3 : ∀ a b, f (.num a) (.num b) = VM.pushSmallInt (if p a b then -1 else 0)) : Rule i (wCmp p d) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   rw [e]
   refine Out.bind (Out.checkUnderflow h ?_)
   refine Out.bind (Out.popInt h hw ?_)
@@ -159,7 +159,7 @@ theorem cmpInt_rule {i : Instr} (p : Int → Int → Prop) [d : ∀ a b, Decidab
     (e : ∀ x, ExceptT.run (execInstr i) x = ExceptT.run (VM.popInt >>= fun x => f x) x)
     (e1 : f .nan = VM.pushIntQuiet .nan false)
     (e3 : ∀ a, f (.num a) = VM.pushSmallInt (if p a k then -1 else 0)) : Rule i (wCmpInt p d k) := by
-  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hw
+  intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   rw [e]
   refine Out.bind (Out.popInt h hw ?_)
   intro x' l hw hh

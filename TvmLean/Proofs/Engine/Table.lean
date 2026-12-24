@@ -1,6 +1,10 @@
+import TvmLean.Proofs.Engine.RulesBig
+import TvmLean.Proofs.Engine.RulesClosure
 import TvmLean.Proofs.Engine.Run
 import TvmLean.Proofs.Engine.RulesLast
 import TvmLean.Proofs.Engine.RulesFee
+import TvmLean.Proofs.Engine.RulesDex
+import TvmLean.Proofs.Engine.RulesStd
 
 /-!
 # The engine: the table of the rules
@@ -26,6 +30,41 @@ def rMulShr (d : Nat) (r : Int) (z : Nat) : RuleOf (.mulShrModConst d r z) :=
   | 2, false => ⟨_, mulModPow2Const_rule r h z⟩
   | d, _ => none' _
 
+def rStd (o : TonEnvInstr) : RuleOf (.tonEnvOp o) :=
+  match o with
+  | .ldStdAddr q => match q with | false => ⟨_, ldStdAddr_rule⟩ | true => none' _
+  | .ldOptStdAddr q => match q with | false => ⟨_, ldOptStdAddr_rule⟩ | true => none' _
+  | .stStdAddr q => match q with | false => ⟨_, stStdAddr_rule⟩ | true => none' _
+  | .stOptStdAddr q => match q with | false => ⟨_, stOptStdAddr_rule⟩ | true => none' _
+  | _ => none' _
+
+def rCellExt (o : CellExtInstr) : RuleOf (.cellExt o) :=
+  match o with
+  | .hashbu => ⟨_, hashbu_rule⟩
+  | .btos => ⟨_, btos_rule⟩
+  | _ => none' _
+
+def rStur (u r q : Bool) (k : Nat) : RuleOf (.stIntFixed u r q k) :=
+  match u, r, q with
+  | true, true, false => ⟨_, stur_rule k⟩
+  | _, _, _ => none' _
+
+def rCellOp (o : CellInstr) : RuleOf (.cellOp o) :=
+  match o with
+  | .sdepth => ⟨_, sdepth_rule⟩
+  | .strefR q => match q with | false => ⟨_, strefR_rule⟩ | true => none' _
+  | _ => none' _
+
+def rDivMod (d : Nat) (r : Int) (a q : Bool) : RuleOf (.divMod d r a q) :=
+  match a, q, h : divOk d r with
+  | false, false, true => ⟨_, divMod_rule d r h⟩
+  | _, _, _ => none' _
+
+def rMulDivMod (d : Nat) (r : Int) (a q : Bool) : RuleOf (.mulDivMod d r a q) :=
+  match a, q, h : divOk d r with
+  | false, false, true => ⟨_, mulDivMod_rule d r h⟩
+  | _, _, _ => none' _
+
 def rTonEnv (o : TonEnvInstr) : RuleOf (.tonEnvOp o) :=
   match o with
   | .now => ⟨_, now_rule⟩
@@ -42,6 +81,9 @@ def rTonEnv (o : TonEnvInstr) : RuleOf (.tonEnvOp o) :=
   | .duePayment => ⟨_, duePayment_rule⟩
   | .getPrecompiledGas => ⟨_, getPrecompiledGas_rule⟩
   | .rawReserve => ⟨_, rawReserve_rule⟩
+  | .configParam o => ⟨_, configParam_rule o⟩
+  | .getGlob k => ⟨_, getGlob_rule k⟩
+  | .setGlob k => ⟨_, setGlob_rule k⟩
   | .inMsgParam i => ⟨_, inMsgParam_rule i⟩
   | .myCode => ⟨_, myCode_rule⟩
   | .incomingValue => ⟨_, incomingValue_rule⟩
@@ -55,13 +97,14 @@ def rTonEnv (o : TonEnvInstr) : RuleOf (.tonEnvOp o) :=
   | .stGrams => ⟨_, stGrams_rule⟩
   | .setCode => ⟨_, setCode_rule⟩
   | .sendRawMsg => ⟨_, sendRawMsg_rule⟩
-  | _ => none' _
+  | o => rStd o
 
 def rCrypto (o : CryptoInstr) : RuleOf (.cryptoOp o) :=
   match o with
   | .hashSU => ⟨_, hashSU_rule⟩
   | .chkSignU => ⟨_, chkSignU_rule⟩
   | .hashCU => ⟨_, hashCU_rule⟩
+  | .chkSignS => ⟨_, chkSignS_rule⟩
   | _ => none' _
 
 def rSetcp (k : Int) : RuleOf (.setcp k) :=
@@ -76,13 +119,17 @@ def rAgain (a : Bool) : RuleOf (.contExt (.again a)) := match a with | false => 
 def rAgainEnd (a : Bool) : RuleOf (.contExt (.againEnd a)) := match a with | false => ⟨_, againEnd_rule⟩ | true => none' _
 def rLoadSliceFixed (p q : Bool) (k : Nat) : RuleOf (.loadSliceFixed p q k) := match q with | false => ⟨_, loadSliceFixed_rule p k⟩ | true => none' _
 def rDictExt (o : DictExtInstr) : RuleOf (.dictExt o) := match o with
+  | .getOptRef i u => ⟨_, getOptRef_rule i u⟩
+  | .setGetOptRef i u => ⟨_, setGetOptRef_rule i u⟩
   | .del i u => ⟨_, dictDel_rule i u⟩
+  | .mutGet i u r m => match m with | .del => ⟨_, delGet_rule i u r⟩ | _ => none' _
   | _ => none' _
 
 
 def rTuple (o : TupleInstr) : RuleOf (.tupleOp o) := match o with
   | .mktuple n => ⟨_, mktuple_rule n⟩
   | .untuple n => ⟨_, untuple_rule n⟩
+  | .index k => ⟨_, index_rule k⟩
   | _ => none' _
 
 def rThrowAny (p c t : Bool) : RuleOf (.throwAny p c t) := match p with
@@ -92,10 +139,31 @@ def rThrowAny (p c t : Bool) : RuleOf (.throwAny p c t) := match p with
     | false, true => none' _
     | true, t => ⟨_, throwAny_rule true t (fun h => by cases h)⟩
 
+def rRepeat (a : Bool) : RuleOf (.contExt (.repeat a)) := match a with | false => ⟨_, repeat_rule⟩ | true => none' _
+
+def rAbs (q : Bool) : RuleOf (.abs q) := match q with | false => ⟨_, abs_rule⟩ | true => none' _
+
+/-- The roundings that there are. -/
+def roundOk (r : Int) : Bool := r == -1 || r == 0 || r == 1
+theorem roundOk_cases {r : Int} (h : roundOk r = true) : r = -1 ∨ r = 0 ∨ r = 1 := by simpa [roundOk, or_assoc] using h
+
+def rCallxArgs (p : Nat) (r : Int) : RuleOf (.callxArgs p r) :=
+  if h : r = -1 then ⟨_, h ▸ callxArgs_rule p⟩ else none' _
+
+def rArithExt (o : ArithExtInstr) : RuleOf (.arithExt o) := match o with
+  | .shrMod m a d r q z => match m, a, d, q, z, h : roundOk r with
+    | false, false, 2, false, some z, true => ⟨_, modPow2Const_rule r (roundOk_cases h) z⟩
+    | _, _, _, _, _, _ => none' _
+  | .shlDivMod d r a q z => match d, a, q, z, h : roundOk r with
+    | 1, false, false, some z, true => ⟨_, shlDivConst_rule r (roundOk_cases h) z⟩
+    | _, _, _, _, _ => none' _
+  | _ => none' _
+
 def rContExt (o : ContExtInstr) : RuleOf (.contExt o) :=
   match o with
   | .condSel => ⟨_, condSel_rule⟩
   | .again a => rAgain a
+  | .repeat a => rRepeat a
   | .jmpDict k => ⟨_, jmpDict_rule k⟩
   | .againEnd a => rAgainEnd a
   | _ => none' _
@@ -239,6 +307,8 @@ noncomputable def rules (i : Instr) : RuleOf i :=
   | .popCtr k => ⟨_, popCtr_rule k⟩
   | .throw e => ⟨_, throw_rule e⟩
   | .throwArg e => ⟨_, throwArg_rule e⟩
+  | .throwArgIf e => ⟨_, throwArgIf_rule e⟩
+  | .throwArgIfNot e => ⟨_, throwArgIfNot_rule e⟩
   | .throwIf e => ⟨_, throwIf_rule e⟩
   | .throwIfNot e => ⟨_, throwIfNot_rule e⟩
   | .loadSliceX p q => rLoadSliceX p q
@@ -257,6 +327,26 @@ noncomputable def rules (i : Instr) : RuleOf i :=
   | .loadInt u p q k => rLoadInt u p q k
   | .contExt o => rContExt o
   | .mulShrModConst d r z => rMulShr d r z
+  | .divMod d r a q => rDivMod d r a q
+  | .mulDivMod d r a q => rMulDivMod d r a q
+  | .pushNegPow2 e => ⟨_, pushNegPow2_rule e⟩
+  | .xor => ⟨_, xor_rule⟩
+  | .cdepth => ⟨_, cdepth_rule⟩
+  | .ldrefRtos => ⟨_, ldrefRtos_rule⟩
+  | .srempty => ⟨_, srempty_rule⟩
+  | .cellOp o => rCellOp o
+  | .cellExt o => rCellExt o
+  | .arithExt o => rArithExt o
+  | .abs q => rAbs q
+  | .bless => ⟨_, bless_rule⟩
+  | .try_ => ⟨_, try_rule⟩
+  | .callxArgs p r => rCallxArgs p r
+  | .setContVarArgs => ⟨_, setContVarArgs_rule⟩
+  | .setContCtr k => ⟨_, setContCtr_rule k⟩
+  | .boolOr => ⟨_, boolOr_rule⟩
+  | .stIntFixed u r q k => rStur u r q k
+  | .sdBeginsX q => ⟨_, sdBeginsX_rule q⟩
+  | .stb r q => match q with | false => ⟨_, stb_rule r⟩ | true => none' _
   | .tonEnvOp o => rTonEnv o
   | .cryptoOp o => rCrypto o
   | i => none' i

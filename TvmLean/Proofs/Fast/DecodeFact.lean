@@ -2,6 +2,7 @@ import TvmLean.Proofs.Fast.Decode
 import TvmLean.Proofs.Fast.Run
 import TvmLean.Proofs.Fast.MadeLemmas
 import TvmLean.Proofs.Exec.Step
+import TvmLean.Proofs.Exec.Tactic
 
 /-!
 # The instruction at a place of a code, by its first byte
@@ -67,6 +68,12 @@ theorem placeEnd {s : Slice} {size pos b v op rem : Nat} {D d : Except Excno (In
   simp only [Prod.mk.injEq] at h
   obtain ⟨h1, h2, h3⟩ := h
   rw [opcode24_head hr (Nat.le_of_ble_eq_true hle), h2, hop, hdec hr h1, h3, hr]
+
+/-- `Exec.decodeExprs` with small cells of its own in the place of the references of the cell: the decoder does not look into
+them, and as terms they are `cellE.refs[k]!`. (A reference written out is the whole code under it, at every place of the code.) -/
+def decodeExprs (cellE : Expr) (s : Slice) : MetaM (Expr × Option (Expr × Expr × Expr)) :=
+  let marks := s.cell.refs.mapIdx fun k _ => Cell.mkOrdinary (natToBits (0x5a5a5a5a00 + k) 40) #[]
+  Exec.decodeExprs cellE { s with cell := { s.cell with refs := marks } }
 
 /-- The numbers of the bits of the cells of codes, proved. -/
 initialize sizeCache : IO.Ref (Std.HashMap Expr (Name × MadeLemmas)) ← IO.mkRef {}
