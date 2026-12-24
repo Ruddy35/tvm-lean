@@ -744,7 +744,9 @@ not fit its store, and the emulator fails (`serialize`, transaction-emulator.cpp
   (the difference is stored) and one that shrinks (the subtraction wraps around below 0, the store
   fails).
 The cells of the storage statistics are the account's (below 2^48 as read) or counted from the cells of
-the new storage: they cannot reach 2^48. -/
+the new storage: they cannot reach 2^48.
+* the storage of a frozen account after its header with the hash of the storage dictionary (parameter 43 from one cell, an
+  extra currency) and a due payment of 8 to 15 bytes (`append_cellslice_bool(new_storage)`, 3725): on both sides of 1023 bits. -/
 def stateCases (x : Ctx) : Array TxCase := Id.run do
   let mut out : Array TxCase := #[]
   let big := 2 ^ 120 - 1
@@ -766,6 +768,11 @@ def stateCases (x : Ctx) : Array TxCase := Id.run do
     (mkAccount 0 a1 (.active accept data0) 1000 1700000000 0 1000 (usedBits := some 0)) (msg 10000000000))
   out := out.push (x.case "state/used-bits/below-root-shrinks"
     (mkAccount 0 a1 (.active accept data0) (2 ^ 32) 1700000000 0 1000 (usedBits := some 0)) (msg 1))
+  let oneCell := withParam x.cfg 43 (Configs.limitsV2 (Configs.defaultsV1 (({} : W).uint 2 8)) (2 ^ 16) (2 ^ 11) 256 256 2 8 1).cell
+  for l in [8, 9, 10, 11, 12, 13, 14, 15] do
+    for (bname, bal) in [("zero", 0), ("ton", 1000000000)] do
+      out := out.push (x.case s!"state/frozen-due{l}/{bname}"
+        (mkAccount 0 a1 (.active accept data0) bal 1700000000 (2 ^ (8 * l - 1)) 1000 extra2) (msg 100000000) oneCell)
   return out
 
 /-- `Transaction::serialize` (transaction.cpp:3746-3860) fails when a field of the transaction does not

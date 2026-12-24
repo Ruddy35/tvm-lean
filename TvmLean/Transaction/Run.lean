@@ -823,11 +823,10 @@ def Compiled.storageStat (t : Tx) (sl : SizeLimits) (storage : Cell) : Option (S
 /-- `Transaction::compute_state` (transaction.cpp:3552-3735): the new `Account` cell, or `none` where C++
 returns `false` (a store of a `FAIL_UNLESS` that does not fit; `serialize` fails and so does the
 emulator, transaction-emulator.cpp:70-73): the balance and the due payment are `Grams` (below 2^120),
-the storage statistics `VarUInteger 7` (below 2^48). The other stores cannot fail: `store_long_bool`
-keeps the low bits of a value (the logical time, the fixed prefix length, the last paid time), and the
-account has at most 1023 bits (an `addr_std` address with an anycast prefix of 30 bits and every other
-field at its largest; an anycast account in workchain 127 has a longer `addr_var` address, which fails
-`accountValid`) and 4 references; the balance of an account written as `account_none` is zero. -/
+the storage statistics `VarUInteger 7` (below 2^48), and the storage goes after them into one cell: a frozen account with
+the hash of its storage dictionary and a due payment and a balance of 13 bytes together does not fit into 1023 bits. The
+other stores cannot fail: `store_long_bool` keeps the low bits of a value (the logical time, the fixed prefix length, the
+last paid time), and the account has at most 4 references; the balance of an account written as `account_none` is zero. -/
 def Tx.computeState (t : Tx) (sl : SizeLimits) : Option (Tx × Cell) := do
   let zero := t.balance = 0 && t.balanceExtra.isNone
   let t := if t.accStatus == .uninit && !t.wasActivated && zero then { t with accStatus := .nonexist, wasCreated := false } else t
@@ -870,6 +869,9 @@ def Tx.computeState (t : Tx) (sl : SizeLimits) : Option (Tx × Cell) := do
     | none => w.uint 0 3
   let w := w.uint t.lastPaid 32
   let w := if t.duePayment ≠ 0 then (w.bool true).grams t.duePayment else w.bool false
+  -- `cb.append_cellslice_bool(new_storage)` (3725): a frozen account with the hash of its storage dictionary and large
+  -- amounts does not fit
+  if w.bits.size + storage.bits.size > 1023 then none
   return (t, (w.slice (Slice.ofCell storage)).cell)
 
 /-- `serialize_compute_phase`. -/
