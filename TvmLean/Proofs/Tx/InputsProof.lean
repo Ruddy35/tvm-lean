@@ -19,7 +19,7 @@ open TvmLean.Proofs.TxTac
 theorem newTx_funds (cfg : Config) (sa inMsg : Cell) (kind : TxKind) (wc : Int) (addr addrBits : BitString)
     (lt now : Nat) (libs : Option Cell) :
     OKe (fun r : Tx × Array StoragePrices × SizeLimits × GasPrices × MsgPrices =>
-        ∃ a, Account.unpack sa wc addr (wc == -1 && cfg.isSpecialSmc addr) = some a ∧
+        ∃ a, Account.load sa wc addr (wc == -1 && cfg.isSpecialSmc addr) = some a ∧
           r.2.1 = cfg.storagePrices.getD #[] ∧ cfg.msgPrices (wc == -1) = some r.2.2.2.2 ∧
           r.1.cfg = cfg ∧ r.1.gv = cfg.globalVersion ∧ r.1.kind = kind ∧ r.1.now = now ∧ r.1.inMsg = inMsg ∧
           r.1.account = { a with blockLt := givenLt a lt - givenLt a lt % 1000000 } ∧
@@ -398,6 +398,15 @@ theorem unpack_wc (sa : Cell) (wc : Int) (addr : BitString) (sp : Bool) :
     have hA := OKo_of (unpackAddress_wc base _ _ _) ‹_›
     exact hA
 
+theorem load_wc (sa : Cell) (wc : Int) (addr : BitString) (sp : Bool) :
+    OKo (fun a : Account => a.workchain = wc) (Account.load sa wc addr sp) := by
+  unfold Account.load
+  tx_vcg
+  all_goals first
+    | rfl
+    | exact unpack_wc _ _ _ _
+    | exact OKo_of (unpack_wc _ _ _ _) ‹_›
+
 /-- The storage and credit phases of a message: the amounts of `Env.ofMsg`. -/
 theorem StorageCreditRun.funds {external : Bool} {gas : GasPrices} {pr : Array StoragePrices} {t u : Tx}
     (h : StorageCreditRun external pr gas t u) (hpr : pr = t.cfg.storagePrices.getD #[])
@@ -479,7 +488,7 @@ theorem msg_env {cfg : Config} {sa inMsg : Cell} {now lt : Nat} {seed : BitStrin
   obtain ⟨a, ha, hpr, hfwd, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15, n16, n17, n18, n19, n20,
     n21, n22, n23, n24⟩ := OKe_of (newTx_funds cfg sa inMsg .ord wc addr addrBits lt now libs) hnew
   dsimp only at hpr hfwd n1 n2 n3 n4 n5 n6 n7 n8 n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19 n20 n21 n22 n23 n24
-  have hwc := OKo_of (unpack_wc sa wc addr _) ha
+  have hwc := OKo_of (load_wc sa wc addr _) ha
   obtain ⟨m, hm, ⟨k1, k2, k3, k4, k5, k6, k7, k8, k9⟩, l1, l2, l3, l4, l5, l6, l7, l8, l9, l10, l11, l12, l13, l14⟩ :=
     OKe_of (OKo_of (unpackInputMsg_funds t0 sl fwd n19 n20 n12 n13 (by rw [n2, n1])
       (by rw [n1, n6]; exact hwc ▸ hfwd)) hin) rfl
@@ -547,7 +556,7 @@ theorem tickTock_env {cfg : Config} {sa : Cell} {isTock : Bool} {now lt : Nat} {
     n21, n22, n23, n24⟩ :=
     OKe_of (newTx_funds cfg sa Cell.empty (if isTock then .tock else .tick) wc addr addrBits lt now libs) hnew
   dsimp only at hpr hfwd n1 n2 n3 n4 n5 n6 n7 n8 n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19 n20 n21 n22 n23 n24
-  have hwc := OKo_of (unpack_wc sa wc addr _) ha
+  have hwc := OKo_of (load_wc sa wc addr _) ha
   obtain ⟨⟨p1, p2, p3, p4, p5, p6, p7, p8, p9⟩, q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13⟩ :=
     OKo_of (storagePhaseRun_funds t0 pr gas false (by rw [n1]; exact hpr) (by rw [n2, n1]) (by rw [n14, n6])) hsp
   obtain ⟨⟨r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r16, r17⟩, hsucc⟩ :=
@@ -664,7 +673,7 @@ theorem msg_env_wf {cfg : Config} {sa inMsg : Cell} {now lt : Nat} {seed : BitSt
   obtain ⟨a, ha, _, hfwd, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15, n16, n17, n18, n19, n20,
     n21, n22, n23, n24⟩ := OKe_of (newTx_funds cfg sa inMsg .ord wc addr addrBits lt now libs) hnew
   dsimp only at hfwd n1 n2 n3 n4 n5 n6 n7 n8 n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19 n20 n21 n22 n23 n24
-  have hwc := OKo_of (unpack_wc sa wc addr _) ha
+  have hwc := OKo_of (load_wc sa wc addr _) ha
   obtain ⟨m, hm, ⟨k1, k2, k3, k4, k5, k6, k7, k8, k9⟩, l1, l2, l3, l4, l5, l6, l7, l8, l9, _⟩ :=
     OKe_of (OKo_of (unpackInputMsg_funds t0 sl fwd n19 n20 n12 n13 (by rw [n2, n1])
       (by rw [n1, n6]; exact hwc ▸ hfwd)) hin) rfl

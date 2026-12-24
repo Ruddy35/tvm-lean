@@ -35,6 +35,12 @@ def abortCases (cfg0 : Cell) (versions : List Nat) : Array TxCase := Id.run do
       out := out.push { c with name := s!"v{v}/abort/special-msg/{mname}" }
       let c := x.case s!"special-msg/{mname}/none" (mkAccount 0 Cov.a1 .none 0 0 0 0) m
       out := out.push { c with name := s!"v{v}/abort/special-msg/{mname}/none" }
+      let act := Cov.active Cov.accept
+      let accs := [("shard", m), ("account", Cell.mkOrdinary act.bits #[m])]
+      for (aname, a) in accs do
+        let msg := Cov.intMsgX (Cov.stdA 0 Cov.a1) 100000000
+        out := out.push { x.case "" a msg with name := s!"v{v}/abort/special-{aname}/{mname}" }
+        out := out.push { x.tt "" a with name := s!"v{v}/abort/special-{aname}/{mname}/tick" }
   return out
 
 /-- The answer of the model to a case the emulator aborts on: `unsupported`, with a reason that says

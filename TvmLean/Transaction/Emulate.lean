@@ -166,12 +166,12 @@ times are `td::uint64`: only a time that wraps around fails (`end_lt` 0 after 2^
 def Tx.commitLtValid (t : Tx) : Bool :=
   t.account.lastTransEndLt ≤ t.startLt && t.startLt < t.endLt
 
-/-- `Account::unpack` of the account at `(wc, addr)`, `fetch_config_params` and the `Transaction`
+/-- The account at `(wc, addr)` (`Account.load`), `fetch_config_params` and the `Transaction`
 constructor (`block_lt` is `lt` rounded down to the block). -/
 def newTx (cfg : Config) (shardAccount inMsg : Cell) (kind : TxKind) (wc : Int) (addr addrBits : BitString)
     (lt now : Nat) (libs : Option Cell) : Except String (Tx × Array StoragePrices × SizeLimits × GasPrices × MsgPrices) := do
   let special := wc == -1 && cfg.isSpecialSmc addr
-  let some account := Account.unpack shardAccount wc addr special | throw "account"
+  let some account := Account.load shardAccount wc addr special | throw "account"
   -- without a logical time the emulator takes the block after the account's last transaction, a
   -- `ton::LogicalTime` (`td::uint64`, transaction-emulator.cpp:42-45)
   let lt := if lt = 0 then (account.lastTransLt / 1000000 + 1) * 1000000 % 2 ^ 64 else lt
@@ -230,10 +230,14 @@ def emulate (configRoot shardAccount inMsg : Cell) (now lt : Nat) (randSeed : Bi
   -- the shard account (emulator-extern.cpp:120-123)
   if shardAccount.levelMask != 0 then
     return .failed "bag of cells has a root with non-zero level"
-  -- the address: of the account, or of the message's destination
-  let some (acc, _, _) := Reader.runExact (do return (← Reader.ref, ← Reader.bits 256, ← Reader.uint 64)) shardAccount
+  -- `vm::load_cell_slice` of the shard account and of the account in it (124, 131), like that of the message
+  if shardAccount.special then return .unsupported "a special shard account cell: vm::load_cell_slice throws (C++ aborts)"
+  -- the address: of the account, or of the message's destination; data after the records is allowed (`tlb::unpack`)
+  let some (acc, _, _) := Reader.run (do return (← Reader.ref, ← Reader.bits 256, ← Reader.uint 64)) shardAccount
     | return .failed "shard account"
+  if acc.special then return .unsupported "a special account cell: vm::load_cell_slice throws (C++ aborts)"
   let accS := Slice.ofCell acc
+  if !accS.haveBits 1 then return .failed "account"
   let addrBits? : Option BitString :=
     if accS.haveBits 1 && (accS.readBits 1)[0]! then
       (Reader.msgAddressInt (accS.advanceBits 1)).map (·.1)
@@ -314,8 +318,11 @@ def emulateTickTock (configRoot shardAccount : Cell) (isTock : Bool) (now lt : N
     return .failed "bag of cells has a root with non-zero level"
   let some cfg := Config.decode configRoot | return .failed "config"
   let cfg := { cfg with prevBlocks }
-  let some (acc, _, _) := Reader.runExact (do return (← Reader.ref, ← Reader.bits 256, ← Reader.uint 64)) shardAccount
+  -- `vm::load_cell_slice` of the shard account and of the account in it (237, 244), outside any `try`
+  if shardAccount.special then return .unsupported "a special shard account cell: vm::load_cell_slice throws (C++ aborts)"
+  let some (acc, _, _) := Reader.run (do return (← Reader.ref, ← Reader.bits 256, ← Reader.uint 64)) shardAccount
     | return .failed "shard account"
+  if acc.special then return .unsupported "a special account cell: vm::load_cell_slice throws (C++ aborts)"
   let accS := Slice.ofCell acc
   if !(accS.haveBits 1 && (accS.readBits 1)[0]!) then return .failed "tick-tock on account_none"
   let some addrBits := (Reader.msgAddressInt (accS.advanceBits 1)).map (·.1) | return .failed "address"

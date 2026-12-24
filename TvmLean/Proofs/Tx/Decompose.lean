@@ -8,7 +8,7 @@ one after the other and end with `Tx.computeState`, which writes the new account
 and `TickTockFinal` name the state of the transaction before `computeState`, with the phases that
 led to it; `emulate_final` and `emulateTickTock_final` show that every transaction the model
 returns has such a decomposition. `newTx_spec` describes the state the transaction starts from: the
-account read from the shard account (`Account.unpack`).
+account read from the shard account (`Account.load`).
 -/
 
 namespace TvmLean.Tx
@@ -23,11 +23,23 @@ def OKout (R : Cell → Cell → Prop) : Outcome → Prop
 /-- The state a transaction starts from (the `Transaction` constructor, `Account::unpack`): the
 account of the shard account, its code, data and status, nothing taken from a message yet. -/
 def StartsFrom (shardAccount : Cell) (cfg : Config) (wc : Int) (addr : BitString) (kind : TxKind) (t : Tx) : Prop :=
-  ∃ a, Account.unpack shardAccount wc addr (wc == -1 && cfg.isSpecialSmc addr) = some a ∧
+  ∃ a, Account.load shardAccount wc addr (wc == -1 && cfg.isSpecialSmc addr) = some a ∧
     t.account = { a with blockLt := t.account.blockLt } ∧ t.newCode = a.code ∧ t.newData = a.data ∧
     t.accStatus = (if a.status == .nonexist then .uninit else a.status) ∧ t.useMsgState = false ∧
     t.wasActivated = false ∧ t.wasFrozen = false ∧ t.computePhase.success = false ∧ t.inMsgState = none ∧
     t.kind = kind ∧ t.cfg = cfg
+
+/-- An account read as active is one `Account.unpack` reads (`account_none` gives an account that does not exist). -/
+theorem load_active (sa : Cell) (wc : Int) (addr : BitString) (sp : Bool) :
+    OKo (fun a : Account => a.status = .active → Account.unpack sa wc addr sp = some a) (Account.load sa wc addr sp) := by
+  unfold Account.load
+  tx_vcg
+  all_goals first
+    | (intro h; cases h; done)
+    | (intro _; assumption)
+    | (cases Account.unpack sa wc addr sp with
+       | none => trivial
+       | some a => exact fun _ => rfl)
 
 theorem newTx_spec (cfg : Config) (shardAccount inMsg : Cell) (kind : TxKind) (wc : Int) (addr addrBits : BitString)
     (lt now : Nat) (libs : Option Cell) :

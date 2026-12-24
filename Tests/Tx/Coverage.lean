@@ -623,6 +623,24 @@ def accountCases (x : Ctx) (perVersion : Bool) : Array TxCase := Id.run do
     out := out.push (x.case "account/dict-hash/mc" (mkAccount (-1) a1 (.active accept data0) 1000000000 1700000000 0 1000
       (dictHash := some h)) (intMsg (-1) a1 100000000 false none #[]))
   else
+    let none0 := mkAccount 0 a1 .none 0 0 0 0
+    let shard (acc : Cell) (bits : BitString := #[]) (refs : Array Cell := #[]) (lt : Nat := 0) : Cell :=
+      Cell.mkOrdinary (natToBits 7 256 ++ natToBits lt 64 ++ bits) (#[acc] ++ refs)
+    let acc0 := none0.refs[0]!
+    for (name, sa) in [("shard-bits", shard acc0 (bits := #[true, false])), ("shard-ref", shard acc0 (refs := #[data0])),
+        ("bits", shard (Cell.mkOrdinary #[false, true, true])), ("ref", shard (Cell.mkOrdinary #[false] #[data0])),
+        ("lt", shard acc0 (lt := 5000000)), ("empty", shard (Cell.mkOrdinary #[])),
+        ("short", Cell.mkOrdinary (natToBits 7 319) #[acc0]), ("no-ref", Cell.mkOrdinary (natToBits 7 320))] do
+      out := out.push (x.case s!"account/none/{name}" sa (intMsg 0 a1 100000000 false none #[]))
+      out := out.push { x.case s!"account/none/{name}/lt0" sa (intMsg 0 a1 100000000 true none #[]) with lt := 0 }
+      out := out.push (x.case s!"account/none/{name}/ext" sa (extMsg 0 a1 none #[]))
+    let act := active accept
+    for (name, sa) in [("shard-bits", Cell.mkOrdinary (act.bits ++ #[true]) act.refs),
+        ("shard-ref", Cell.mkOrdinary act.bits (act.refs.push data0)),
+        ("bits", Cell.mkOrdinary act.bits #[let a := act.refs[0]!; Cell.mkOrdinary (a.bits ++ #[true]) a.refs])] do
+      out := out.push (x.case s!"account/trailing/{name}" sa (intMsg 0 a1 100000000 false none #[]))
+      out := out.push (x.tt s!"account/trailing/{name}/tick" sa)
+    out := out.push (x.tt "account/none/tick" none0)
     out := out.push (x.case "account/addr-var" (mkAccount 1000 a1 (.active accept data0) 1000000000 1700000000 0 1000)
       (intMsg 1000 a1 100000000 false none #[]))
     let sa := active accept

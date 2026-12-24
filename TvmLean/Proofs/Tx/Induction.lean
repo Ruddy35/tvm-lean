@@ -154,9 +154,10 @@ theorem StartsFrom.good {Inv : Option Cell → Option Cell → Prop} {sa : Cell}
     (ha : t₀.accStatus = .active) : Inv t₀.newCode t₀.newData := by
   obtain ⟨a, hu, _, hc, hd, hst, _⟩ := hs
   rw [hc, hd]
-  refine hg _ _ _ a hu ?_
-  rw [hst] at ha
-  cases h : a.status <;> rw [h] at ha <;> first | rfl | cases ha
+  have hact : a.status = .active := by
+    rw [hst] at ha
+    cases h : a.status <;> rw [h] at ha <;> first | rfl | cases ha
+  exact hg _ _ _ a (OKo_of (load_active _ _ _ _) hu hact) hact
 
 /-- `Inv` of the code and data a transaction leaves, from `Inv` of those it starts from. -/
 theorem EffectWith.inv {Lib : LibCond} {Init : Cell → Prop} {Inv : Option Cell → Option Cell → Prop} {t₀ tf : Tx}
