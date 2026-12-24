@@ -1,3 +1,4 @@
+import TvmLean.Proofs.Check.ReduceMatch
 import TvmLean.Proofs.Check.Tactic
 import TvmLean.Proofs.Check.Framed
 import TvmLean.Proofs.Check.Loops
@@ -9,6 +10,7 @@ import TvmLean.Proofs.Check.KnownErrors
 import TvmLean.Proofs.Check.FastStep
 import TvmLean.Proofs.Check.CodeBits
 import TvmLean.Proofs.Check.SliceView
+import TvmLean.Proofs.Check.TailView
 import TvmLean.Proofs.Check.DictVals
 import TvmLean.Proofs.Check.Rules
 import TvmLean.Proofs.Layout.Header
@@ -59,7 +61,7 @@ namespace TvmLean.Check
 open Lean Meta Elab Tactic
 
 register_option map.maxPaths : Nat := {
-  defValue := 2000
+  defValue := 200
   descr := "the most paths `contract_map` (TvmLean/Proofs/Check/Map.lean) unfolds its nodes into; with \
     more, the map is the inductives of the nodes"
 }
@@ -114,47 +116,63 @@ elab "check_map_ref" : tactic => withMainContext do
     return (← getGoals) ++ [neg.mvarId]
   setGoals gs
 
-/-- `check_map_addr`: the goal holds the read of an address (`Slice.skipMessageAddr`, `LDMSGADDR`) of the header of the message,
-which the run knows (`IntHeader.layout`): the global version reads it in full (`MsgAddrOk`), or it is cell_und. -/
-elab "check_map_addr" : tactic => withMainContext do
-  let g ← getMainGoal
-  let t ← instantiateMVars (← g.getType)
-  let some e := t.find? (fun x => x.isAppOfArity ``Slice.skipMessageAddr 2 && !x.hasLooseBVars)
-    | throwError "check_map_addr: no read of an address"
-  let sl ← whnf (e.getArg! 0)
-  unless sl.isAppOfArity ``Slice.mk 3 do throwError "check_map_addr: the slice"
+/-- What the run knows of an address of the header of the message (`IntHeader.layout`) at the slice `sl` (written out): the
+hypothesis `∀ gv, MsgAddrOk gv a ∧ skipMessageAddr s gv = .ok s' ∨ skipMessageAddr s gv = .error cell_und` with `s` this slice. -/
+def headerAddr? (sl : Expr) : MetaM (Option Expr) := do
+  let sl ← whnf sl
+  unless sl.isAppOfArity ``Slice.mk 3 do return none
   let c ← whnfR (sl.getArg! 0)
+  unless c.isFVar && (← linOf (sl.getArg! 2)).isZero do return none
   let p ← linOf (sl.getArg! 1)
-  unless (← linOf (sl.getArg! 2)).isZero do throwError "check_map_addr: past a reference"
-  let gv := e.getArg! 1
   for d in ← getLCtx do
     if d.isImplementationDetail then continue
     let .forallE _ _ b _ := ← instantiateMVars d.type | continue
-    unless b.isAppOfArity ``Or 2 && (b.getArg! 0).isAppOfArity ``Layout.MsgAddrOk 2 do continue
+    unless b.isAppOfArity ``Or 2 do continue
     let some (_, l, _) := (b.getArg! 1).eq? | continue
     unless l.isAppOfArity ``Slice.skipMessageAddr 2 && (l.getArg! 0).isAppOfArity ``Slice.mk 3 do continue
-    let s0 := l.getArg! 0
-    unless s0.getArg! 0 == c && (← linOf (s0.getArg! 1)).beq p do continue
-    let ok := b.getArg! 0 |>.instantiate1 gv
-    -- (known already: the address is read by the steps of the layouts)
-    for d in ← getLCtx do
-      if !d.isImplementationDetail && (← instantiateMVars d.type) == ok then throwError "check_map_addr: known"
-    let (h, g) ← (← g.assert `haddr (b.instantiate1 gv) (mkApp d.toExpr gv)).intro1P
-    let #[s1, s2] ← g.cases h #[{ varNames := [`haddr] }, { varNames := [`haddr] }] | throwError "check_map_addr: cases"
-    let g2 ← s2.mvarId.withContext do
-      let h := s2.fields[0]!
-      let hs ← mkEqSymm (← linEq (s0.getArg! 1) (sl.getArg! 1))
-      let f ← withLocalDeclD `x (mkConst ``Nat) fun x => do
-        mkLambdaFVars #[x] (mkApp2 (mkConst ``Slice.skipMessageAddr) (mkApp3 (mkConst ``Slice.mk) c x (mkNatLit 0)) gv)
-      let pf ← mkEqTrans (← mkCongrArg f hs) h
-      let some (α, _, r) := (← inferType h).eq? | throwError "check_map_addr"
-      let pf ← mkExpectedTypeHint pf (← mkAppOptM ``Eq #[α, e, r])
-      let g' ← replaceTerm s2.mvarId pf
-      g'.tryClear h.fvarId!
-    replaceMainGoal [s1.mvarId, g2]
-    evalTactic (← `(tactic| all_goals dsimp only))
+    if (l.getArg! 0).getArg! 0 == c && (← linOf ((l.getArg! 0).getArg! 1)).beq p then return some d.toExpr
+  return none
+
+/-- `check_map_addr`: a hypothesis says what the read of an address of the header of the message gives
+(`Slice.skipMessageAddr s gv = r`, of `LDMSGADDR`), which the run knows (`headerAddr?`): the global version reads it in full
+(`MsgAddrOk`), and `r` is the slice after it, or it is cell_und. -/
+elab "check_map_addr" : tactic => withMainContext do
+  let g ← getMainGoal
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let some (_, l, _) := (← instantiateMVars d.type).eq? | continue
+    unless l.isAppOfArity ``Slice.skipMessageAddr 2 do continue
+    let some h ← headerAddr? (l.getArg! 0) | continue
+    let inst := mkApp h (l.getArg! 1)
+    let (hc, g1) ← (← g.assert `haddr (← instantiateMVars (← inferType inst)).headBeta inst).intro1P
+    let gs ← g1.cases hc #[{ varNames := [`haddr] }, { varNames := [`haddr] }]
+    let mut out : List MVarId := []
+    for s in gs do
+      let new ← s.mvarId.withContext do
+        let some x := s.fields[0]? | throwError "check_map_addr: cases"
+        let x ← if (← whnfR (← inferType x)).isAppOfArity ``And 2 then mkAppM ``And.right #[x] else pure x
+        let some (α, _, r) := (← instantiateMVars (← inferType x)).eq? | throwError "check_map_addr"
+        let old := s.subst.apply d.toExpr
+        let some (_, _, r') := (← instantiateMVars (← inferType old)).eq? | throwError "check_map_addr"
+        -- (the two slices are the same, their positions written in another way)
+        let some (_, l0, _) := (← instantiateMVars (← inferType x)).eq? | throwError "check_map_addr"
+        let some (_, l1, _) := (← instantiateMVars (← inferType old)).eq? | throwError "check_map_addr"
+        let p0 := (l0.getArg! 0).getArg! 1
+        let p1 := (← whnf (l1.getArg! 0)).getArg! 1
+        let f ← withLocalDeclD `x (mkConst ``Nat) fun y => do
+          mkLambdaFVars #[y] (mkApp2 (mkConst ``Slice.skipMessageAddr) (mkApp3 (mkConst ``Slice.mk) ((l0.getArg! 0).getArg! 0) y (mkNatLit 0)) (l0.getArg! 1))
+        let e ← mkCongrArg f (← linEq p0 p1)
+        let old' ← mkExpectedTypeHint old (← mkAppOptM ``Eq #[α, f.beta #[p1], r'])
+        let pf ← mkEqTrans (← mkEqSymm x) (← mkEqTrans e old')
+        let (hn, g') ← (← s.mvarId.assert `hread (← mkEq r r') pf).intro1P
+        let g' ← g'.tryClear old.fvarId!
+        return (hn, g')
+      let cs ← new.2.cases new.1
+      out := out ++ (cs.toList.map (·.mvarId))
+    replaceMainGoal out
+    evalTactic (← `(tactic| all_goals try dsimp only))
     return
-  throwError "check_map_addr: not of the header"
+  throwError "check_map_addr: no address of the header"
 
 /-- The name of what the run knows of its environment (`check_map_env`): the parameters `c7[0]`, the header of the message,
 the widths of its fields. True of every run of the map, no condition of a path. -/
@@ -191,21 +209,35 @@ elab "check_map_env" : tactic => withMainContext do
 
 /-- One step of the exploration (`check_one_step` without the loop rules, which the exploration takes
 itself, `loopNode`). -/
-syntax "map_one_step" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
-macro_rules
-  | `(tactic| map_one_step [$args,*]) => `(tactic| set_option maxRecDepth 100000 in first
-      | check_known_error
-      | check_std_shape
-      | check_map_ref
-      | check_map_addr
-      | check_extra_step [$args,*]
-      | check_havoc
-      | check_step_finish
-      | (check_split <;> (try vm_prune_cheap) <;> (try check_dict_facts))
-      | check_fast_step [$args,*]
-      | (vm_not_at_loop_head; check_mark_pos; check_step [$args,*])
-      | (vm_not_at_loop_head; vm_fuel <;> try simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt])
-      | (vm_has_run; check_step_simp [$args,*]))
+syntax (name := mapOneStep) "map_one_step" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
+
+@[tactic mapOneStep] def evalMapOneStep : Tactic := fun stx => do
+  let `(tactic| map_one_step [$args,*]) := stx | throwUnsupportedSyntax
+  let alts : Array (String × TSyntax `tactic) := #[
+    ("check_known_error", ← `(tactic| check_known_error)),
+    ("check_std_shape", ← `(tactic| check_std_shape)),
+    ("check_map_ref", ← `(tactic| check_map_ref)),
+    ("check_map_addr", ← `(tactic| check_map_addr)),
+    ("check_extra_step", ← `(tactic| check_extra_step [$args,*])),
+    ("check_havoc", ← `(tactic| check_havoc)),
+    ("check_step_finish", ← `(tactic| check_step_finish)),
+    ("check_reduce_match", ← `(tactic| check_reduce_match)),
+    ("check_split", ← `(tactic| (check_split <;> (try vm_prune_cheap) <;> (try check_dict_facts)))),
+    ("check_fast_step", ← `(tactic| check_fast_step [$args,*])),
+    ("check_step", ← `(tactic| (vm_not_at_loop_head; check_mark_pos; check_step [$args,*]))),
+    ("vm_fuel", ← `(tactic| (vm_not_at_loop_head; vm_fuel <;> try simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt]))),
+    ("check_step_simp", ← `(tactic| (vm_has_run; check_step_simp [$args,*])))]
+  withTheReader Core.Context ({ · with maxRecDepth := 100000 }) do
+    -- (as `first`, with the time each takes, `partTimes`)
+    for (name, tac) in alts do
+      let s ← saveState
+      let ok ← timed name do
+        try evalTactic tac; pure true
+        catch ex => if ex.isMaxHeartbeat then throw ex else s.restore; pure false
+      if ok then
+        timed s!"{name}: done" (pure ())
+        return
+    throwError "map_one_step: no step"
 
 /-- The first step from a loop head (as `check_one_step` after the loop rule). -/
 syntax "map_loop_step" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
@@ -900,15 +932,21 @@ def finishNode (seg : MapSeg) (name : Name) (params : Array Expr) (forced : Opti
 def nodeTheorem (plug : Plug) (ty pf : Expr) : MetaM Expr := do
   -- (assigned, not replaced in the proof: a metavariable with an open part in its value is not instantiated)
   for (h, v) in plug.hyps do h.assign v
-  let pf ← instantiateMVars pf
+  let pf ← timed "map: nodeTheorem: instantiated" (instantiateMVars pf)
   let ty := plug.apply (← instantiateMVars ty)
-  let pf := plug.apply pf
+  let pf ← timed "map: nodeTheorem: Q in its place" (do let pf := plug.apply pf; if pf.isMVar then throwError "contract_map: no proof" else return pf)
   if pf.hasExprMVar then
     let left ← getMVarsNoDelayed pf
     let msgs ← left.mapM fun m => return m!"{(← m.getTag)}: {m}"
     throwError "contract_map: {left.size} parts of the proof left open{MessageData.joinSep msgs.toList "\n"}"
   if (collectFVars {} pf).fvarSet.contains plug.q then throwError "contract_map: `Q` left in the proof"
-  mkAuxTheorem ty pf (zetaDelta := true)
+  try timed "map: nodeTheorem: the theorem" (mkAuxTheorem ty pf (zetaDelta := true))
+  catch ex =>
+    -- (the kernel says not where: the elaborator's checker does)
+    if check.progress.get (← getOptions) then
+      try Meta.check pf
+      catch ex => progressLine s!"the proof of a node is refused:\n{((← ex.toMessageData.toString).take 6000)}"
+    throw ex
 
 /-! ## Cuts -/
 
@@ -999,6 +1037,31 @@ def nodeContext (g : MVarId) (keep : Array Expr := #[]) : MetaM MVarId := do
   g.assign m
   return m.mvarId!
 
+/-- `omega` for the comparison `ty` of steps left, of the hypotheses that compare its variables only: the context of a run
+has hundreds, which `omega` would read each time. -/
+def stepsLess? (ty : Expr) : TacticM (Option Expr) := do
+  let mut vars := (collectFVars {} ty).fvarSet
+  let mut hyps : Array Expr := #[]
+  for d in (← getLCtx).foldr (fun d a => a.push d) #[] do
+    if d.isImplementationDetail then continue
+    let hty ← instantiateMVars d.type
+    unless (hty.isAppOfArity ``LT.lt 4 || hty.isAppOfArity ``LE.le 4 || hty.isAppOfArity ``Eq 3) &&
+      (hty.getAppArgs[0]!).isConstOf ``Nat do continue
+    let vs := (collectFVars {} hty).fvarIds
+    unless vs.size ≤ 3 && vs.any (vars.contains ·) do continue
+    hyps := hyps.push d.toExpr
+    for v in vs do vars := vars.insert v
+  let hs := hyps.reverse
+  let all := (collectFVars {} (← mkForallFVars hs ty)).fvarIds.map mkFVar
+  unless ← all.allM fun x => return (← inferType x).isConstOf ``Nat do return none
+  let closed ← mkForallFVars (all ++ hs) ty
+  if closed.hasFVar || closed.hasMVar then return none
+  withLCtx {} {} do
+    let m ← mkFreshExprSyntheticOpaqueMVar closed
+    let ok := (← tryTac m.mvarId! (← `(tactic| (intros; omega))) 50000) matches some []
+    unless ok do return none
+    return some (mkAppN (← instantiateMVars m) (all ++ hs))
+
 /-- The hypothesis `ih : ∀ m, m < n → stmt m` of a loop for the runs of fewer than `f` steps, `f ≤ n`: its type
 `∀ m, m < f → stmt m` and its proof. -/
 def ihFor (ih : LocalDecl) (f : Expr) : TacticM (Expr × Expr) := do
@@ -1007,10 +1070,14 @@ def ihFor (ih : LocalDecl) (f : Expr) : TacticM (Expr × Expr) := do
     withLocalDeclD `hm (← mkAppM ``LT.lt #[m, f]) fun hm => do
       let .forallE _ _ b _ := ← instantiateMVars ih.type | throwError "contract_map: the hypothesis of a loop"
       let .forallE _ lt stmt _ := b.instantiate1 m | throwError "contract_map: the hypothesis of a loop"
-      let p ← mkFreshExprSyntheticOpaqueMVar lt
-      let ok := (← tryTac p.mvarId! (← `(tactic| omega)) 50000) matches some []
-      unless ok do throwError "contract_map: the steps left in a loop{indentD m!"{p}"}"
-      let pf := mkApp2 ih.toExpr m (← instantiateMVars p)
+      let p ← match ← stepsLess? lt with
+        | some p => pure p
+        | none =>
+          let p ← mkFreshExprSyntheticOpaqueMVar lt
+          let ok := (← tryTac p.mvarId! (← `(tactic| omega)) 50000) matches some []
+          unless ok do throwError "contract_map: the steps left in a loop{indentD m!"{p}"}"
+          instantiateMVars p
+      let pf := mkApp2 ih.toExpr m p
       return (← mkForallFVars #[m, hm] stmt, ← mkLambdaFVars #[m, hm] pf)
 
 /-- The names of the hypotheses of loops, the outermost first. -/
@@ -1206,9 +1273,9 @@ def exploreNode (memo : MapMemo) (loops : List LoopCtx) (ihs : Array Expr) (r : 
     let name ← newNodeName memo
     let pos ← describePos tag
     let t0 ← IO.monoMsNow
-    let (node, plug) ← finishNode seg name params none 0 pos
+    let (node, plug) ← timed "map: finishNode" (finishNode seg name params none 0 pos)
     let t1 ← IO.monoMsNow
-    let thm ← nodeTheorem plug ty m
+    let thm ← timed "map: nodeTheorem" (nodeTheorem plug ty m)
     if check.progress.get (← getOptions) then
       progressLine s!"{t0 - memo.start} ms: a node of {(← seg.leaves.get).size} ends: its inductive {t1 - t0} ms, its theorem {(← IO.monoMsNow) - t1} ms"
     memo.nodes.modify (·.push { node with thm := thm.getAppFn.constName! })
@@ -1235,7 +1302,7 @@ def cutNode (memo : MapMemo) (seg : MapSeg) (g : MVarId) (events : Array MapEven
   let some (_, r) := mapsToParts? t | throwError "contract_map: not a run"
   let (lam, vals) ← genRun r
   let (key, h) ← lambdaTelescope lam fun _ body => cutKey body
-  if ← reuseNode memo seg g events r key h then return
+  if ← timed "map: reuseNode" (reuseNode memo seg g events r key h) then return
   let mctx0 ← getMCtx
   -- in a loop: with the hypotheses of the loops around, for the steps of the node
   let loops := if holdsLoop r then seg.loops else []
@@ -1288,26 +1355,30 @@ def loopHoleTypes : List Name :=
 /-- The state `a` (over the variables `xs`) with the parts where it differs from `b` made new unknowns
 (metavariables, collected with the pair they stand for): the same constructors, the same terms, a new unknown elsewhere if its
 type is that of a value (`loopHoleTypes`, an array of bytes or bits). Fails where the shapes differ (a continuation,
-a stack of another size). -/
-def antiUnify (xs : Array Expr) : (depth : Nat) → (a b : Expr) → (name : Name) →
+a stack of another size). `o` is `a` as it was before the loop: since then the run may have learnt what a variable of it is
+(put in its place in `a`); the result is over the variables of `o`. -/
+def antiUnify (xs : Array Expr) : (depth : Nat) → (o a b : Expr) → (name : Name) →
     StateRefT (Array (Expr × Expr × Expr)) MetaM Expr
-  | 0, _, _, _ => throwError "contract_map: too deep"
-  | depth + 1, a, b, name => do
-    if a == b || xs.contains a then return a
+  | 0, _, _, _, _ => throwError "contract_map: too deep"
+  | depth + 1, o, a, b, name => do
+    if a == b || xs.contains a then return o
     let env ← getEnv
     if let (.const f _, .const f' _) := (a.getAppFn, b.getAppFn) then
-      if f == f' && a.getAppNumArgs == b.getAppNumArgs &&
+      if f == f' && a.getAppNumArgs == b.getAppNumArgs && o.getAppFn == a.getAppFn && o.getAppNumArgs == a.getAppNumArgs &&
           (env.isConstructor f || f == ``Array.push || f == ``List.toArray) then
         let mut args := #[]
-        for ((x, y), i) in (a.getAppArgs.zip b.getAppArgs).zipIdx do
+        for ((w, x, y), i) in (o.getAppArgs.zip (a.getAppArgs.zip b.getAppArgs)).zipIdx do
           -- the names a report shows: the position of a slice, the action list
           let nm := if f == ``Slice.mk && i == 1 then `pos else if f == ``Slice.mk && i == 2 then `ref
             else if f == ``Regs.mk && i == 5 then `acts else if f == ``Regs.mk && i == 4 then `newData else `x
-          args := args.push (← antiUnify xs depth x y nm)
+          args := args.push (← antiUnify xs depth w x y nm)
         return mkAppN a.getAppFn args
-    if ← withReducible (isDefEq a b) then return a
-    if let some (_, _, u) := (← get).find? fun (x, y, _) => x == a && y == b then return u
+    if ← withReducible (isDefEq a b) then return o
     let ty ← instantiateMVars (← inferType a)
+    -- (the empty array written in another way)
+    if ty.isAppOfArity ``Array 1 && !a.hasFVar && !b.hasFVar && !a.hasMVar && !b.hasMVar then
+      if ← withDefault (isDefEq a b) then return o
+    if let some (_, _, u) := (← get).find? fun (x, y, _) => x == a && y == b then return u
     let ok := match ty.getAppFn with
       | .const n _ => loopHoleTypes.contains n || (n == ``Array &&
           (ty.appArg!.isConstOf ``UInt8 || ty.appArg!.isConstOf ``Bool ||
@@ -1344,27 +1415,39 @@ def againAt (seg : MapSeg) (l : LoopCtx) (g : MVarId) (events : Array MapEvent) 
   let some (_, r) := mapsToParts? t | return false
   let some ih := (← getLCtx).findFromUserName? l.ih | return false
   let s ← saveState
-  let (ms, _, concl) ← forallMetaTelescope (← instantiateMVars ih.type)
-  let some (Qn, r') := mapsToParts? concl | return false
-  if ← withReducible (isDefEq r' r) then
-    let mut ok := true
-    for m in ms do
-      if ← m.mvarId!.isAssigned then continue
-      if ← isProp (← inferType m) then ok := ok && (← loopSide m.mvarId!) else ok := false
-    if ok then
-      callLeaf seg g (← instantiateMVars (mkAppN ih.toExpr ms)) (← instantiateMVars Qn)
-        (if l.q == seg.q then .again else .outer) events
-      return true
-  s.restore
+  -- by the hypothesis, its run unified with this one
+  let byIh (tr : TransparencyMode) : TacticM Bool := do
+    let (ms, _, concl) ← forallMetaTelescope (← instantiateMVars ih.type)
+    let some (Qn, r') := mapsToParts? concl | return false
+    if ← withTransparency tr (isDefEq r' r) then
+      let mut ok := true
+      for m in ms do
+        if ← m.mvarId!.isAssigned then continue
+        if ← isProp (← inferType m) then ok := ok && (← loopSide m.mvarId!) else ok := false
+      if ok then
+        callLeaf seg g (← instantiateMVars (mkAppN ih.toExpr ms)) (← instantiateMVars Qn)
+          (if l.q == seg.q then .again else .outer) events
+        return true
+    s.restore
+    return false
+  if ← byIh .reducible then return true
   -- the head of this loop with other parts: the more general head
   let S' := r.getArg! 2
+  let .forallE _ _ (.forallE _ _ stmt _) _ := ← instantiateMVars ih.type | return false
+  let stmt := stmt.instantiateRev #[r.getArg! 1, mkConst ``True.intro]
   let r? ← lambdaTelescope l.lam fun xs body => do
-    let S := body.getArg! 2
+    -- the head as it was before the loop, and as the run knows it here (its hypothesis)
+    let O := body.getArg! 2
+    let mut concl ← instantiateForall stmt xs
+    if concl.isArrow then concl := concl.bindingBody!
+    let some (_, r') := mapsToParts? concl | return none
+    let S := r'.getArg! 2
     let cc ← whnfR (← mkAppM ``VmState.cc #[S])
     let cc' ← whnfR (← mkAppM ``VmState.cc #[S'])
     unless ← withReducible (isDefEq cc cc') do return none
-    let (P, st) ← (antiUnify xs 100000 S S' `x).run #[]
-    if st.isEmpty then throwError "contract_map: a loop's head"
+    let (P, st) ← (antiUnify xs 100000 O S S' `x).run #[]
+    -- (the same head but for a closed term written in another way)
+    if st.isEmpty then return some (mkConst ``True)
     let us := st.map (·.2.2)
     let body' := mkApp3 body.getAppFn (body.getArg! 0) (body.getArg! 1) P
     let olds := xs.filter fun x => P.containsFVar x.fvarId!
@@ -1380,6 +1463,9 @@ def againAt (seg : MapSeg) (l : LoopCtx) (g : MVarId) (events : Array MapEvent) 
       names := names.push m
     return some (names.zipIdx.foldl (fun e (n, i) => renameBinder e i n) lam)
   let some lam' := r? | return false
+  if lam'.isConst then
+    if ← byIh .default then return true
+    throwError "contract_map: a loop's head"
   l.widen.set (some lam')
   return true
 
@@ -1528,6 +1614,8 @@ def exploreMap (memo : MapMemo) (step loopStep : TSyntax `tactic) (cut : Nat) (s
     let mut work : Array (MVarId × Nat × Array MapEvent × Bool) :=
       goals.toArray.reverse.map (·, 0, #[], first)
     let progress := check.progress.get (← getOptions)
+    -- the run of the last goal, and how many steps in a row have left it as it was (they add hypotheses, no more)
+    let mut idle : UInt64 × Nat := (0, 0)
     for i in [0:100000000] do
       let some (g, n, events, first) := work.back? | break
       work := work.pop
@@ -1544,7 +1632,11 @@ def exploreMap (memo : MapMemo) (step loopStep : TSyntax `tactic) (cut : Nat) (s
       if check.debug.get (← getOptions) && i % 64 == 63 then
         progressLine s!"the goal at step {i}:\n{((toString (← ppGoal g)).takeRight 3000)}"
       unless isRun do
-        unless ← finishMapLeaf seg g events do unmappedLeaf seg g "the end of the run is not a halt" events
+        unless ← finishMapLeaf seg g events do
+          if progress then
+            let heads (e : Expr) : Array Name := e.getAppArgs.map (·.getAppFn.constName?.getD `_)
+            progressLine s!"not a halt: {r.getAppFn.constName?} {heads r} {(r.getAppArgs.map heads).toList}\n{((toString (← ppGoal g)).takeRight 1500)}"
+          unmappedLeaf seg g "the end of the run is not a halt" events
         continue
       -- an exception that ends the run with nothing committed
       if isDeadRun r then
@@ -1557,7 +1649,7 @@ def exploreMap (memo : MapMemo) (step loopStep : TSyntax `tactic) (cut : Nat) (s
           continue
       let clean := r.isAppOfArity ``VmState.runWith 3
       -- loops
-      let atHead ← if clean && !first then g.withContext (atLoopHead r) else pure false
+      let atHead ← if clean && !first then timed "map: atLoopHead" (g.withContext (atLoopHead r)) else pure false
       if atHead then
         let s ← saveState
         let done ← try againLeaf seg g events catch ex => do
@@ -1579,7 +1671,7 @@ def exploreMap (memo : MapMemo) (step loopStep : TSyntax `tactic) (cut : Nat) (s
         | 0 => unmappedLeaf seg g "too many loops one after another" events
         continue
       -- cuts
-      let posKey? ← runPosKey? g
+      let posKey? ← timed "map: runPosKey" (runPosKey? g)
       let positions ← memo.positions.get
       let mut atJoin := false
       if let some k := posKey? then
@@ -1589,9 +1681,7 @@ def exploreMap (memo : MapMemo) (step loopStep : TSyntax `tactic) (cut : Nat) (s
           atJoin := (n ≥ 1 && positions.contains k) || (n ≥ max 2 (cut / 4) && seen)
       let leftLoop := !seg.loops.isEmpty && !holdsLoop r && clean && !first
       -- (a state that is not written out yet: cut later)
-      let ready ← if clean then g.withContext do return (← observing? (genRun r)).isSome else pure false
-      if progress && clean && !ready then progressLine s!"the state is not written out: {← ends r}"
-      if ready && !first && ((cut != 0 && n ≥ cut) || atJoin || leftLoop) then
+      if clean && !first && ((cut != 0 && n ≥ cut) || atJoin || leftLoop) && (← g.withContext (observing? (genRun r))).isSome then
         match depth with
         | d + 1 =>
           if let some k := posKey? then memo.positions.modify (·.insert k)
@@ -1615,6 +1705,10 @@ def exploreMap (memo : MapMemo) (step loopStep : TSyntax `tactic) (cut : Nat) (s
         unmappedLeaf seg g "the time of `map.seconds` used up" events
         continue
       memo.budget.set (b - 1)
+      idle := if idle.1 == t.hash then (idle.1, idle.2 + 1) else (t.hash, 0)
+      if idle.2 > 32 then
+        unmappedLeaf seg g "an instruction whose steps change nothing" events
+        continue
       -- what the step runs, for the report
       let mut event? : Option MapEvent := none
       if clean then
@@ -1625,7 +1719,7 @@ def exploreMap (memo : MapMemo) (step loopStep : TSyntax `tactic) (cut : Nat) (s
       let some (Q, _) := mapsToParts? t | throwError "contract_map: not a run"
       mapHooks.set (some (stepHooks seg memo.clock events old Q (← describePos (← g.getTag))))
       let ends := (← seg.leaves.get).size
-      match ← tryTac g (if first then loopStep else step) stepHb with
+      match ← timed "map: the step" (tryTac g (if first then loopStep else step) stepHb) with
       | some gs =>
         let mut new := #[]
         for g' in gs do
@@ -1635,11 +1729,11 @@ def exploreMap (memo : MapMemo) (step loopStep : TSyntax `tactic) (cut : Nat) (s
           let events ← match event? with
             | some e => pure (if (← runPosKey? g') == posKey? && (← runPosKey? g').isSome then events else events.push e)
             | none => pure events
-          let g' ← forgetGas g'
-          let g' ← if seg.loops.isEmpty then pure g' else tightenIhs g'
+          let g' ← timed "map: forgetGas" (forgetGas g')
+          let g' ← if seg.loops.isEmpty then pure g' else timed "map: tightenIhs" (tightenIhs g')
           -- (a tactic that names its goals anew loses the code position: that of the step before)
           if (← describePos (← g'.getTag)) == "(unknown)" then g'.setTag (← g.getTag)
-          new := new.push (← markConds memo.clock old g', n + 1, events, false)
+          new := new.push (← timed "map: markConds" (markConds memo.clock old g'), n + 1, events, false)
         work := work ++ new.reverse
       | none =>
         seg.leaves.modify (·.extract 0 ends)
@@ -1698,6 +1792,9 @@ structure MapAcc where
   binders : Array (Bool × Option Nat) := #[]
   trail : Array (Nat ⊕ MapEvent) := #[]
   via : Array Name := #[]
+  /-- The paths "the state of `COMMIT` stays, whatever the exit code" of the nodes gone through (`MapHooks.commit`): the
+  constructor, the variables and conditions up to the node, the type of the node's end (over its own). -/
+  stays : Array (Name × Array Expr × Expr) := #[]
 
 /-- The conditions and the events of an end of a node in their order (the times of one node are of one
 clock), the binders of the path counted from `base`. -/
@@ -1740,24 +1837,61 @@ def NodeLeaf.rest? (l : NodeLeaf) (nodes : Std.HashMap Name MapNode) (body : Exp
 def MapAcc.accepted (acc : MapAcc) : Bool :=
   acc.trail.any fun | .inr e => e.what == "ACCEPT" || e.what == "SETGASLIMIT" | _ => false
 
+/-- Whether the outcome `body` of an end with the variables and conditions `fs` is "this state is committed, whatever the exit
+code": the exit code is a variable of its own. -/
+def isStay (l : NodeLeaf) (fs : Array Expr) (body : Expr) : Bool :=
+  l.kind == .commit && !body.isForall && body.getAppNumArgs ≥ 3 && fs.contains (body.getAppArgs[body.getAppNumArgs - 3]!)
+
+/-- The end "this state is committed, whatever the exit code" with the outcome `body`, on a path with the conditions `hyps`, as
+one of those met before on it (`stays`): a node cut after a `COMMIT` says it anew. The constructor and its arguments. -/
+def stayAgain? (stays : Array (Name × Array Expr × Expr)) (hyps : Array Expr) (body : Expr) :
+    MetaM (Option (Name × Array Expr)) := do
+  let last (e : Expr) : Array Expr := e.getAppArgs.extract (e.getAppNumArgs - 3) e.getAppNumArgs
+  for (ctor, pre, ty) in stays.reverse do
+    let s ← saveState
+    let (ms, _, c) ← forallMetaTelescope ty
+    let mut ok := true
+    for (a, b) in (last c).zip (last body) do ok := ok && (← withReducible (isDefEq a b))
+    for m in ms do
+      if !ok || (← m.mvarId!.isAssigned) then continue
+      let t ← instantiateMVars (← inferType m)
+      ok := false
+      unless ← isProp t do continue
+      for h in hyps do
+        let ht ← inferType h
+        if ← pure (← isProp ht) <&&> withReducible (isDefEq t ht) then
+          m.mvarId!.assign h
+          ok := true
+          break
+    if ok then
+      let args ← ms.mapM instantiateMVars
+      s.restore
+      return some (ctor, pre ++ args)
+    s.restore
+  return none
+
 /-- The ends of the node `name` applied to `args` gone through, one after another: `k` of the path so
 far (with the variables and conditions of the end added), the end and its outcome, for every end that
-is not another node (not a loop), which is gone through in its place. An end that commits nothing is listed once,
+is not another node (not a loop), which is gone through in its place; it gives the constructor of the path. An end that says
+again that the state of a `COMMIT` stays is passed over (`stayAgain?`). An end that commits nothing is listed once,
 on the first path that comes there (once more if that had not accepted its gas and another has): `seen`. -/
 def walkNode (nodes : Std.HashMap Name MapNode) (seen : IO.Ref (Std.HashSet (Name × Nat × Bool)))
-    (k : MapAcc → NodeLeaf → Expr → MetaM Unit) :
+    (k : MapAcc → NodeLeaf → Expr → MetaM Name) :
     (depth : Nat) → (name : Name) → (args : Array Expr) → MapAcc → MetaM Unit
   | 0, _, _, _ => throwError "contract_map: the nodes are too deep"
   | depth + 1, name, args, acc => do
     let some node := nodes[name]? | throwError "contract_map: no node {name}"
+    let mut stays := acc.stays
     for (l, i) in node.leaves.zipIdx do
       if l.kind == .fail then
         let key := (name, i, acc.accepted)
         if (← seen.get).contains key then continue
         seen.modify (·.insert key)
       let ty ← instantiateForall l.type (args.extract 0 node.nparams)
-      forallBoundedTelescope ty (some (l.nvars + l.nconds)) fun fs body => do
-        let acc := l.acc acc fs
+      let before := stays
+      let stay? ← forallBoundedTelescope ty (some (l.nvars + l.nconds)) fun fs body => do
+        let pre := acc.fs
+        let acc := { l.acc acc fs with stays := before }
         -- a node in a loop: its other arguments by equations
         let pats ← if node.nidx == 0 then pure #[] else
           forallTelescope body fun _ concl => return concl.getAppArgs.extract node.nparams (node.nparams + node.nidx)
@@ -1766,8 +1900,15 @@ def walkNode (nodes : Std.HashMap Name MapNode) (seen : IO.Ref (Std.HashSet (Nam
           let acc := { acc with fs := acc.fs ++ hs, binders := acc.binders ++ hs.map fun _ => (true, none)
                                 trail := (Array.range hs.size).map (fun i => .inl (acc.fs.size + i)) ++ acc.trail }
           match ← l.rest? nodes body with
-          | some (c, args') => walkNode nodes seen k depth c args' acc
-          | none => k acc l body
+          | some (c, args') =>
+            walkNode nodes seen k depth c args' acc
+            return none
+          | none =>
+            let stay := isStay l fs body
+            if stay && (← stayAgain? before acc.fs body).isSome then return none
+            let ctor ← k acc l body
+            return if stay && hs.isEmpty then some (ctor, pre, ty) else none
+      if let some s := stay? then stays := stays.push s
 
 /-- `body`, the outcome of an end of a node, with the inductive `path` applied to `ps` in the place of
 the node in its conclusion. -/
@@ -1779,9 +1920,9 @@ def pathOutcome (path : Name) (ps : Array Expr) (body : Expr) : MetaM Expr :=
 /-- Proves that the node `name` applied to `args` is in `path` applied to `ps`: by cases, the ends in
 the order of `walkNode`, the constructors of `path` numbered by `count`. -/
 def pathProof (nodes : Std.HashMap Name MapNode) (path : Name) (ps : Array Expr) (count : IO.Ref Nat) :
-    (depth : Nat) → (name : Name) → (args : Array Expr) → (acc : Array Expr) → MetaM Expr
-  | 0, _, _, _ => throwError "contract_map: the nodes are too deep"
-  | depth + 1, name, args, acc => do
+    (depth : Nat) → (name : Name) → (args : Array Expr) → (acc : Array Expr) → (stays : Array (Name × Array Expr × Expr)) → MetaM Expr
+  | 0, _, _, _, _ => throwError "contract_map: the nodes are too deep"
+  | depth + 1, name, args, acc, stays0 => do
     let some node := nodes[name]? | throwError "contract_map: no node {name}"
     let int := mkConst ``Int
     let cell := mkConst ``Cell
@@ -1789,10 +1930,12 @@ def pathProof (nodes : Std.HashMap Name MapNode) (path : Name) (ps : Array Expr)
       withLocalDeclD `h (mkAppN (mkConst name) (args ++ #[e, a, b])) fun h => do
         let motive ← mkLambdaFVars #[e, a, b, h] (mkAppN (mkConst path) (ps ++ #[e, a, b]))
         let mut minors := #[]
+        let mut stays := stays0
         for l in node.leaves do
           if l.kind == .fail then continue
           let ty ← instantiateForall l.type args
-          let minor ← forallBoundedTelescope ty (some (l.nvars + l.nconds)) fun fs body => do
+          let before := stays
+          let (minor, stay?) ← forallBoundedTelescope ty (some (l.nvars + l.nconds)) fun fs body => do
             let sub? := match l.kind with
               | .call c => if (nodes[c]?).any (!·.loop) then some c else none
               | _ => none
@@ -1800,11 +1943,18 @@ def pathProof (nodes : Std.HashMap Name MapNode) (path : Name) (ps : Array Expr)
             | some c => forallBoundedTelescope body (some 4) fun es _ => do
                 let ht ← inferType es[3]!
                 let args' := ht.getAppArgs.extract 0 (ht.getAppNumArgs - 3)
-                let p ← pathProof nodes path ps count depth c args' (acc ++ fs)
-                mkLambdaFVars (fs ++ es) (p.beta es)
+                let p ← pathProof nodes path ps count depth c args' (acc ++ fs) before
+                return (← mkLambdaFVars (fs ++ es) (p.beta es), none)
             | none => forallTelescope body fun es _ => do
+                let stay := isStay l fs body
+                if stay then
+                  if let some (ctor, args) ← stayAgain? before (acc ++ fs) body then
+                    return (← mkLambdaFVars fs (mkAppN (mkConst ctor) (ps ++ args)), none)
                 let k ← count.modifyGet fun k => (k + 1, k + 1)
-                mkLambdaFVars (fs ++ es) (mkAppN (mkConst (path ++ Name.mkSimple s!"p{k}")) (ps ++ acc ++ fs ++ es))
+                let ctor := path ++ Name.mkSimple s!"p{k}"
+                return (← mkLambdaFVars (fs ++ es) (mkAppN (mkConst ctor) (ps ++ acc ++ fs ++ es)),
+                  if stay then some (ctor, acc, ty) else none)
+          if let some s := stay? then stays := stays.push s
           minors := minors.push minor
         let casesOn := mkCasesOnName name
         let lvls := (← getConstInfo casesOn).levelParams.map fun _ => levelZero
@@ -1830,17 +1980,48 @@ def collectPaths (nodes : Std.HashMap Name MapNode) (root path : Name) (ps : Arr
         let k ← count.modifyGet fun k => (k + 1, k + 1)
         pure (if named then path ++ Name.mkSimple s!"p{k}" else l.ctor)
       out.modify (·.push { kind := l.kind, ctor, type := ty, binders := acc.binders, trail := acc.trail,
-                           via := acc.via, pos := l.pos })) 1000 root ps {}
+                           via := acc.via, pos := l.pos })
+      return ctor) 1000 root ps {}
   catch ex => unless ← over.get do throw ex
   if ← over.get then return none
   return some (← out.get)
+
+/-- How many paths that commit the node `name` unfolds into, those that say again that the state of a `COMMIT` stays not counted, and
+how many ends in all (`walkNode` goes through each): by the nodes, before they are gone through. -/
+def countPaths (nodes : Std.HashMap Name MapNode) (memo : IO.Ref (Std.HashMap Name (Nat × Nat))) :
+    (depth : Nat) → (name : Name) → BaseIO (Nat × Nat)
+  | 0, _ => return (0, 0)
+  | depth + 1, name => do
+    if let some r := (← memo.get)[name]? then return r
+    let some node := nodes[name]? | return (0, 0)
+    let mut paths := 0
+    let mut ends := 0
+    for l in node.leaves do
+      match l.kind with
+      | .call c =>
+        if (nodes[c]?).any (!·.loop) then
+          let (p, e) ← countPaths nodes memo depth c
+          paths := paths + p; ends := ends + e
+        else paths := paths + 1; ends := ends + 1
+      | .fail => ends := ends + 1
+      | _ =>
+        let concl := l.type.getForallBody
+        let stay := l.kind == .commit && l.type.getNumHeadForalls == l.nvars + l.nconds && concl.getAppNumArgs ≥ 3 &&
+          (concl.getAppArgs[concl.getAppNumArgs - 3]!).isBVar
+        paths := paths + (if stay then 0 else 1); ends := ends + 1
+    memo.modify (·.insert name (paths, ends))
+    return (paths, ends)
 
 /-- The nodes unfolded into the paths of the run, from the root node: the inductive `path` with a constructor
 for each and the proof that the root node is in it, a function of the parameters `ps`. With more than
 `map.maxPaths` paths, `none`. -/
 def flattenNode (nodes : Std.HashMap Name MapNode) (root path : Name) (ps : Array Expr) :
     MetaM (Option (Array MapPath × Expr)) := do
-  let some paths ← collectPaths nodes root path ps true (map.maxPaths.get (← getOptions)) | return none
+  let most := map.maxPaths.get (← getOptions)
+  let (n, ends) ← countPaths nodes (← IO.mkRef {}) 1000 root
+  if check.progress.get (← getOptions) then progressLine s!"{nodes.size} nodes: {n} paths that commit, {ends} ends in all"
+  if n > most || ends > 20 * most then return none
+  let some paths ← collectPaths nodes root path ps true most | return none
   let outTy := mkForall `exit .default (mkConst ``Int) (mkForall `c4 .default (mkConst ``Cell)
     (mkForall `c5 .default (mkConst ``Cell) (mkSort levelZero)))
   let indTy ← mkForallFVars ps outTy
@@ -1849,7 +2030,7 @@ def flattenNode (nodes : Std.HashMap Name MapNode) (root path : Name) (ps : Arra
   addDecl (.inductDecl [] ps.size [{ name := path, type := indTy, ctors }] false)
   mkRecOn path
   mkCasesOn path
-  let pf ← pathProof nodes path ps (← IO.mkRef 0) 1000 root ps #[]
+  let pf ← pathProof nodes path ps (← IO.mkRef 0) 1000 root ps #[] #[]
   return some (paths, ← mkLambdaFVars ps pf)
 
 /-- `check_map_layouts`: every cell known to be ordinary (`c.special = false`: the message, the data) whose bits
@@ -1967,6 +2148,9 @@ open Command in
       let ty ← instantiateMVars (← mkForallFVars xs ty)
       let pf ← instantiateMVars (← mkLambdaFVars xs pf)
       addDecl (.thmDecl { name := ns ++ `complete, levelParams := [], type := ty, value := pf })
+      if check.progress.get opts then
+        let parts := (← partTimes.get).toArray.qsort fun a b => a.2.2 > b.2.2
+        for (what, n, ns) in parts.extract 0 40 do progressLine s!"  {what}: {n} times, {ns / 1000000} ms"
       let t1 ← IO.monoMsNow
       let steps := budget0 - (← memo.budget.get)
       modifyEnv (mapExt.addEntry · {

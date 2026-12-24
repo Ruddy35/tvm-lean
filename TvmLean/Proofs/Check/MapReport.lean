@@ -18,7 +18,8 @@ Lean term beside each:
   `["+", ...]` and the like, `["hash", cell]`, `["c", cell]`, `["cell", fields, references]` (a cell written out, each field
   `[length, term]`), `["slice", cell, offset, reference]`, `["app", function, arguments...]` (anything else);
 * conditions: `["=", a, b]`, `["<", a, b]`, `["≤", a, b]`, `["and", ...]`, `["or", ...]`, `["not", c]`, `["sig", hash, signature,
-  key]`, `["std", slice]` (a standard address there), `["bits", cell, n]` (at least `n` bits), ...
+  key]`, `["std", slice]` (a standard address there), `["bits", cell, n]` (at least `n` bits), `["found", instruction, [taken...],
+  [left...]]` (what an instruction left on the stack for what it took: the value of a dictionary), ...
 
 The trees are a reading, no proof: the theorem is about the terms.
 -/
@@ -280,6 +281,29 @@ def bitsOfCell? (c : Ctx) (e : Expr) : Option String := do
   guard (e.isAppOfArity ``Cell.bits 1)
   c.cells[strip e.appArg!]?
 
+unsafe def evalInstrUnsafe (e : Expr) : MetaM Instr := evalExpr Instr (mkConst ``Instr) e
+
+/-- The value of the closed instruction `e`. -/
+@[implemented_by evalInstrUnsafe] opaque evalInstr (e : Expr) : MetaM Instr
+
+/-- The name of an instruction for the report: `Instr.pretty`, but that of the dictionaries written out. -/
+def instrName : Instr → String
+  | .dictExt op =>
+    let k (intKey unsigned : Bool) : String := if !intKey then "" else if unsigned then "U" else "I"
+    match op with
+    | .del i u => s!"DICT{k i u}DEL"
+    | .mutGet i u r m => s!"DICT{k i u}{match m with | .set => "SET" | .replace => "REPLACE" | .add => "ADD" | .del => "DEL"}GET{if r then "REF" else ""}"
+    | .mutGetB i u m => s!"DICT{k i u}{match m with | .set => "SET" | .replace => "REPLACE" | .add => "ADD"}GETB"
+    | .getOptRef i u => s!"DICT{k i u}GETOPTREF"
+    | .setGetOptRef i u => s!"DICT{k i u}SETGETOPTREF"
+    | .subdictGet i u rp => s!"SUBDICT{k i u}{if rp then "RP" else ""}GET"
+    | .pfxSet m => s!"PFXDICT{match m with | .set => "SET" | .replace => "REPLACE" | .add => "ADD"}"
+    | .pfxDel => "PFXDICTDEL"
+    | .pfxGet .getQ => "PFXDICTGETQ"
+    | .pfxGet .get => "PFXDICTGET"
+    | op => (Instr.dictExt op).pretty
+  | i => i.pretty
+
 mutual
 
 /-- A cell as a tree. -/
@@ -299,6 +323,9 @@ def cellTree (c : Ctx) : (depth : Nat) → Expr → MetaM Json
       return arr "between" #[a, b]
     if e.isAppOfArity ``getElem! 8 && (e.getArg! 6).isAppOfArity ``Cell.refs 1 then
       return arr "ref" #[← cellTree c d (e.getArg! 6).appArg!, ← term c d (e.getArg! 7)]
+    -- (a reference of a cell whose references have a name of their own)
+    if e.isAppOfArity ``getElem! 8 then
+      if let some (.arr #[.str "refs", x]) := c.names[strip (e.getArg! 6)]? then return arr "ref" #[x, ← term c d (e.getArg! 7)]
     if e.isAppOfArity ``Slice.cell 1 then return ← sliceTree c d e.appArg!
     other c d e
 
@@ -457,6 +484,7 @@ def term (c : Ctx) : (depth : Nat) → Expr → MetaM Json
     if e.isAppOfArity ``getElem! 8 then
       if (e.getArg! 6).isAppOfArity ``Cell.refs 1 then return ← cellTree c d e
       return arr "at" #[← term c d (e.getArg! 6), ← term c d (e.getArg! 7)]
+    if e.isAppOfArity ``Cell.refs 1 then return arr "refs" #[← cellTree c d e.appArg!]
     if e.isAppOfArity ``inMsgValue 2 then return arr "inmsg" #[← term1 c d e.appArg!]
     if e.isAppOfArity ``paramValue 2 then return arr "param" #[← term1 c d e.appArg!]
     if e.isAppOfArity ``Excno.toInt 1 && e.appArg!.isConst then
@@ -543,6 +571,12 @@ def cond (c : Ctx) : (depth : Nat) → Expr → MetaM Json
     if e.isAppOfArity ``Slice.haveRefs 2 then return arr "haverefs" #[← sliceTree c d (e.getArg! 0), ← term c d (e.getArg! 1)]
     if e.isAppOfArity ``isValidStdMsgAddr 1 then return arr "std" #[← term c d (e.getArg! 0)]
     if e.isAppOfArity ``Builder.canExtendBy 3 || e.isAppOfArity ``Cell.refsDepthOk 1 then return arr "room" #[]
+    -- what an instruction made of entries of the stack (a value of a dictionary)
+    if e.isAppOfArity ``Framed.Found 3 then
+      let entries (l : Expr) : MetaM Json := do
+        let some (_, es) := l.listLit? | return Json.arr #[]
+        return Json.arr (← es.toArray.mapM fun v => do if v.isConst then pure (arr "null" #[]) else term c d v)
+      return arr "found" #[toJson (instrName (← evalInstr (e.getArg! 0))), ← entries (e.getArg! 1), ← entries (e.getArg! 2)]
     if e.isAppOfArity ``MsgAddrOk 2 then return arr "anyaddr" #[← term c d (e.getArg! 1)]
     if e.isAppOfArity ``Addr.Ok 1 then return arr "width" #[]
     if e.isConstOf ``True then return arr "true" #[]
@@ -835,6 +869,18 @@ def pathJson (run : MapRun) (p : MapPath) (known : Array (Option Json) := #[]) :
         let some ty := (v.conds[k]?).join | continue
         let raw ← plain ty 4000
         if let some (_, a, b) := ty.eq? then
+          -- the address the fast step of `REWRITESTDADDR` read, or none
+          if a.isAppOfArity ``Slice.stdAddr 2 then
+            let sT ← sliceTree c 64 (a.getArg! 0)
+            if b.isAppOfArity ``Option.some 2 && b.appArg!.isAppOfArity ``Prod.mk 4 then
+              for (v, w) in [(strip (b.appArg!.getArg! 2), "workchain"), (strip (b.appArg!.getArg! 3), "account")] do
+                let t := arr w #[sT]
+                if v.isFVar && !c.names.contains v then
+                  c := { c with names := c.names.insert v t }
+                  trail := trail.push (Json.mkObj [("def", t), ("raw", toJson raw)])
+                else trail := trail.push (Json.mkObj [("cond", arr "=" #[t, ← term c 64 v]), ("raw", toJson raw)])
+            else trail := trail.push (Json.mkObj [("cond", arr "not" #[arr "std" #[sT]]), ("raw", toJson raw)])
+            continue
           if let some s := parsedAddr? a then
             let sT ← sliceTree c 64 s
             if b.isAppOfArity ``Except.ok 3 && b.appArg!.isAppOfArity ``Prod.mk 4 then
@@ -853,6 +899,16 @@ def pathJson (run : MapRun) (p : MapPath) (known : Array (Option Json) := #[]) :
             c := { c with names := c.names.insert x nm }
             trail := trail.push (Json.mkObj [("def", nm), ("raw", toJson raw)])
             continue
+        -- the parts of an address that `REWRITESTDADDR`, `REWRITEVARADDR` read: names of what they are
+        if ty.isAppOfArity ``Framed.Found 3 then
+          if (instrName (← evalInstr (ty.getArg! 0))).startsWith "REWRITE" then
+            if let (some (_, [s]), some (_, wc :: a :: _)) := ((ty.getArg! 1).listLit?, (ty.getArg! 2).listLit?) then
+              let sT ← sliceTree c 64 s
+              for (v, w) in [(strip wc, "workchain"), (strip a, "account")] do
+                if v.isFVar && !c.names.contains v then
+                  c := { c with names := c.names.insert v (arr w #[sT]) }
+                  trail := trail.push (Json.mkObj [("def", arr w #[sT]), ("raw", toJson raw)])
+              continue
         trail := trail.push (Json.mkObj [("cond", ← cond c 64 ty), ("raw", toJson raw)])
     for (f, e) in c.written do c := { c with same := c.same.push (arr "=" #[f, ← term { c with addrs := #[] } 64 e]) }
     trail := (c.same.map fun s => Json.mkObj [("cond", s), ("raw", toJson "the layouts of the cells")]) ++ trail
@@ -922,7 +978,7 @@ def loopRuns (run : MapRun) : MetaM (Array (MapNode × Array MapPath)) := do
           let head ← forallTelescope body fun _ concl => return concl.getAppArgs.extract n.nloops (n.nparams + n.nidx)
           let node := mkAppN (mkConst n.name) qs
           let acc := l.acc {} fs
-          let add (acc : MapAcc) (l : NodeLeaf) (body : Expr) : MetaM Unit := do
+          let add (acc : MapAcc) (l : NodeLeaf) (body : Expr) : MetaM Name := do
             -- a loop in this one
             if let .call c := l.kind then
               if let some m := table[c]? then
@@ -936,9 +992,10 @@ def loopRuns (run : MapRun) : MetaM (Array (MapNode × Array MapPath)) := do
               return if (← inferType es[3]!).headBeta.isAppOf n.name then .again else .outer
             ends.modify (·.push { kind, ctor := l.ctor, type := ty, binders := acc.binders,
                                   trail := acc.trail, via := acc.via, pos := l.pos })
+            return l.ctor
           match ← l.rest? table body with
           | some (c, args) => walkNode table seen add 1000 c args acc
-          | none => add acc l body
+          | none => discard <| add acc l body
     out.modify (·.push (n, ← ends.get))
   return ← out.get
 where
