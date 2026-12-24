@@ -304,6 +304,17 @@ def data_of_a_layout():
 
 
 @test()
+def data_bounds_a_parameter():
+    # wallet v5: the seqno is at least `n`; `n` is the seqno the account has
+    f = str(EXAMPLES / "layout" / "wallet5.lean")
+    check(f"{CODES}#wallet5.code", f, "--only", "runs_tt", "--data", f"{CODES}#wallet5.data", code=0,
+          want=(r"satisfies the invariant \(proved\), with key = .*, n = 0",), never=("WARNING",))
+    data = boc("1" + field(7, 32) + field(5, 32) + field(KEY, 256) + "0")
+    check(f"{CODES}#wallet5.code", f, "--only", "runs_tt", "--data", data, code=0,
+          want=(r"satisfies the invariant \(proved\), with key = .*wid = 5, n = 7",), never=("WARNING",))
+
+
+@test()
 def warned_without_data():
     check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_tt", code=0, want=("PROVED", "WARNING: no data"))
 
