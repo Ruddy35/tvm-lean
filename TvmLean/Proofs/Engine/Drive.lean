@@ -35,7 +35,7 @@ theorem missing_mk {idx : Int} {root : Cell} {n : Nat} {u : Bool} (z : Bool) {ke
     Missing (.dictGetExec u false z) idx root n z := ⟨u, key, loads, rfl, hn, hkey, hlook⟩
 
 /-- The pieces of code decoded, by their start and the key of the method: constants of the environment of a theorem. -/
-initialize codeCache : IO.Ref (Std.HashMap (Expr × Int) Expr) ← IO.mkRef {}
+initialize codeCache : IO.Ref (Std.HashMap (Expr × Int) (Expr × MadeLemmas)) ← IO.mkRef {}
 
 /-- A constant of the environment for `v : ty`: the terms that name it stay small. -/
 def auxDef (base : Name) (ty v : Expr) : MetaM Expr := do
@@ -61,14 +61,13 @@ def sliceOrd (t : Expr) : MetaM Expr := do
   mkAppM ``And.intro #[ord, ← mkExpectedTypeHint (← mkEqRefl t) (← mkEq t (← mkAppM ``Slice.ofCell #[cell]))]
 
 /-- The constants made of the cells of continuations, by the terms the decoder gives. -/
-initialize contCache : IO.Ref (Std.HashMap Expr (Expr × Expr)) ← IO.mkRef {}
+initialize contCache : IO.Ref (Std.HashMap Expr (Expr × Expr × MadeLemmas)) ← IO.mkRef {}
 
 /-- The code `t` of a `PUSHCONT` as the decoder gives it, `Slice.ofCell (Cell.mkOrdinary (bits read from the code) refs)`, of the value
 `v`: as a cell of its own, a constant whose bits are written out, with the proof that it is `t`. The bits of a continuation in
 a continuation would else be read again from those around it at every place. -/
 def contCell? (t : Expr) (v : Slice) : MetaM (Option (Expr × Expr)) := do
-  if let some r := (← contCache.get)[t]? then
-    if r.1.getUsedConstants.all (← getEnv).contains && r.2.getUsedConstants.all (← getEnv).contains then return some r
+  if let some (t', pf, made) := (← contCache.get)[t]? then if ← made.still then return some (t', pf)
   let (``Slice.ofCell, #[c]) := t.getAppFnArgs | return none
   let (``Cell.mkOrdinary, #[bits, refs]) := c.getAppFnArgs | return none
   let lit := toExpr v.cell.bits
@@ -78,7 +77,8 @@ def contCell? (t : Expr) (v : Slice) : MetaM (Option (Expr × Expr)) := do
   let f ← withLocalDeclD `b (← inferType bits) fun b => do mkLambdaFVars #[b] (mkApp t.appFn! (mkApp2 c.getAppFn b refs))
   let t' := mkApp t.appFn! cell
   let pf ← mkExpectedTypeHint (← mkCongrArg f h) (← mkEq t t')
-  contCache.modify (·.insert t (t', pf))
+  let made ← madeLemmas #[t', pf]
+  contCache.modify (·.insert t (t', pf, made))
   return some (t', pf)
 
 /-- The kind of an instruction that carries code: with the code and the proof of `SubKind.Is`; `v?` the instruction's value. -/
@@ -137,7 +137,7 @@ the code after it not decoded; `dict` the dictionary on the stack (`DICTPUSHCONS
 def buildCode (o : BuildOpts) (s : Expr) (dict : Option (Expr × Nat) := none) (left : Nat := o.max) (fuel : Nat := 10000) : MetaM Expr := do
   let fuel + 1 := fuel | throwError "buildCode: a code too long"
   if left == 0 && dict.isNone then return mkApp (mkConst ``Code.unk) s
-  if left == o.max then if let some c := (← codeCache.get)[(s, o.key)]? then if (← getEnv).contains c.constName! then return c
+  if left == o.max then if let some (c, made) := (← codeCache.get)[(s, o.key)]? then if ← made.still then return c
   let ty := mkApp (mkConst ``Code) s
   let t0 ← IO.monoMsNow
   let sv ← Check.codeValue s
@@ -195,7 +195,9 @@ def buildCode (o : BuildOpts) (s : Expr) (dict : Option (Expr × Nat) := none) (
           pure (mkAppN (mkConst ``Code.op) #[s, f.rest, f.instr, v, h, next])
   trc s!"built {((← ppExpr s).pretty.take 60).replace "\n" " "} {(← IO.monoMsNow) - t0}"
   let c ← auxDef `code ty r
-  if left == o.max then codeCache.modify (·.insert (s, o.key) c)
+  if left == o.max then
+    let made ← madeLemmas #[c]
+    codeCache.modify (·.insert (s, o.key) (c, made))
   return c
 where
   /-- The lookup in the dictionary, the cells written as subterms of it. -/

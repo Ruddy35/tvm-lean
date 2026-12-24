@@ -202,6 +202,46 @@ run_meta Lean.addDecl (.thmDecl { name := `cheat, levelParams := [], type := Lea
 
 
 @test()
+def kept_proofs_after_a_state_put_back():
+    """The proofs that the steps keep of the places of the code name lemmas; when a state is put back (a step that fails, a
+    loop run to see what it changes) a name may go to another lemma: the kept proof must not be used then."""
+    src = WORK / "KeptProofs.lean"
+    src.write_text("""import TvmLean.Proofs.Check.FastStep
+open Lean Meta Elab Tactic TvmLean TvmLean.Check
+/-- `PUSH 2; INC; DEC` and `PUSH 2; DEC; INC`. -/
+def codeA : Cell := Cell.mkOrdinary (natToBits 0x22a4a5 24) #[]
+def codeB : Cell := Cell.mkOrdinary (natToBits 0x22a5a4 24) #[]
+set_option Elab.async false in
+fast_twin codeA
+set_option Elab.async false in
+fast_twin codeB
+set_option vm.fastFacts true
+set_option Elab.async false in
+theorem kept : True := by
+  run_tac
+    let facts (cell : Name) (bit : Nat) : MetaM CodeFacts :=
+      codeFacts (mkApp3 (mkConst ``Slice.mk) (mkConst cell) (mkRawNatLit bit) (mkRawNatLit 0))
+    let good (f : CodeFacts) : MetaM Bool := do
+      let env ← getEnv
+      return #[f.bitsNe, f.verEq, f.dec].all fun h => (Kernel.check env {} h).isOk
+    -- (all but one of the lemmas of the last place are made before)
+    for (c, b) in #[(``codeA, 0), (``codeA, 8), (``codeB, 0)] do discard <| facts c b
+    let s ← saveState
+    let f ← facts ``codeB 8
+    s.restore
+    -- the name of its lemma, given to another
+    discard <| mkAuxLemma [] (← mkEq (mkNatLit 1000) (mkNatLit 1000)) (← mkEqRefl (mkNatLit 1000))
+    if ← good f then throwError "the name was not given to another lemma: nothing is tested"
+    unless ← good (← facts ``codeB 8) do throwError "a kept proof names another lemma"
+    logInfo "KEPT PROOFS GOOD"
+  trivial
+""")
+    out = subprocess.run(["lake", "env", "lean", "--tstack=65536", str(src)], cwd=REPO, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True)
+    assert out.returncode == 0 and "KEPT PROOFS GOOD" in out.stdout, out.stdout[-2000:]
+
+
+@test()
 def printed_axioms_are_not_read():
     fake = SORRY + """
 #eval IO.println "'TvmLean.Contracts.Checked.Fake.reachable' depends on axioms: [propext]"

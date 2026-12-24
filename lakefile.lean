@@ -58,7 +58,7 @@ lean_lib TvmLeanProofs where
     `TvmLean.Proofs.WF.Exec.Dict, `TvmLean.Proofs.WF.All, `TvmLean.Proofs.Fast.Twin,
     `TvmLean.Proofs.Fast.Bits, `TvmLean.Proofs.Fast.Sha256, `TvmLean.Proofs.Fast.Sha512,
     `TvmLean.Proofs.Fast.Hash, `TvmLean.Proofs.Fast.Dispatch, `TvmLean.Proofs.Fast.Run,
-    `TvmLean.Proofs.Fast.Checkpoint, `TvmLean.Proofs.Fast.Wallet3, `TvmLean.Proofs.Fast.DecodeFact,
+    `TvmLean.Proofs.Fast.Checkpoint, `TvmLean.Proofs.Fast.Wallet3, `TvmLean.Proofs.Fast.MadeLemmas, `TvmLean.Proofs.Fast.DecodeFact,
     `TvmLean.Proofs.Engine.Case, `TvmLean.Proofs.Engine.Contexts, `TvmLean.Proofs.Engine.Drive,
     `TvmLean.Proofs.Engine.EndLemmas, `TvmLean.Proofs.Engine.DictWF,
     `TvmLean.Proofs.Engine.Fallback, `TvmLean.Proofs.Engine.Prims, `TvmLean.Proofs.Engine.RulesBits,
