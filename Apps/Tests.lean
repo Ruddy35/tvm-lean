@@ -3,6 +3,7 @@ import Tests.Harness.Cli
 import Tests.Harness.Runner
 import Tests.Harness.OpcodeCheck
 import Tests.Harness.CaseFile
+import Tests.Harness.Splice
 
 namespace TvmLeanTestsApp
 
@@ -16,6 +17,9 @@ def main (args : List String) : IO UInt32 := do
   if let some names := opts.dumpCases? then
     Tests.CaseFile.dumpSuiteCases (← Tests.registeredSuites) Tests.suiteOracleCases (names.splitOn ",")
     return 0
+  if let some (n, seed) := opts.splice? then
+    let cases := (← Tests.registeredSuites).flatMap Tests.suiteOracleCases
+    return (if (← Tests.Splice.run cases n seed) == 0 then 0 else 1)
   if let some path := opts.casesFile? then
     let fails ← Tests.CaseFile.runCaseFile path (opts.jobs?.getD 8)
     return (if fails == 0 then 0 else 1)

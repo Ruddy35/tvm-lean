@@ -43,6 +43,11 @@ def parseCliArgs (args : List String) (opts : RunnerOpts := {}) : IO RunnerOpts 
       parseCliArgs rest { opts with opcodeShare := true }
   | "--dump-cases" :: names :: rest =>
       parseCliArgs rest { opts with dumpCases? := some names }
+  | "--splice" :: ns :: rest => do
+      let [n, seed] := ns.splitOn "/" | throw (IO.userError s!"--splice: expected count/seed, got {ns}")
+      let n ← parsePositiveNatArg "--splice" n
+      let seed ← parsePositiveNatArg "--splice" seed
+      parseCliArgs rest { opts with splice? := some (n, seed) }
   | "--cases-file" :: path :: rest =>
       parseCliArgs rest { opts with casesFile? := some path }
   | "--" :: rest =>

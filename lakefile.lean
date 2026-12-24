@@ -203,6 +203,7 @@ lean_lib TvmLeanTests where
     `Tests.Harness.Runner,
     `Tests.Harness.Cli,
     `Tests.Harness.CaseFile,
+    `Tests.Harness.Splice,
     `Tests.Harness.OpcodeCheck,
     `Tests.Harness.Coverage,
     `Tests.Harness.Gen.Arith,
