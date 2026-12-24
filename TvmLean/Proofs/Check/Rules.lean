@@ -159,18 +159,23 @@ open TvmLean.Tx
 /-- The runs of `code` in every environment of a kind in `K` and a global version in `G`, from data satisfying
 `P`, for any gas limits, libraries, limits, loaded cells and number of steps: a run that commits leaves data
 satisfying `P`, an action list satisfying `A` (`fun _ => SafeActs`: `SENDRAWMSG` and `RAWRESERVE` actions only; `fun e => Acts
-(K e)`: every `SETCODE` installs a code satisfying `K e`), and satisfies the rule `R`. -/
-def RunsRule (code : Cell) (P : Option Cell → Prop) (A : Env → Cell → Prop) (R : Env → Cell → Cell → Cell → Prop)
+(K e)`: every `SETCODE` installs a code satisfying `K e`), and satisfies the rule `R`. `cell`: the code cell of the account,
+which `MYCODE` gives: `code`, or its library cell. -/
+def RunsRuleOf (cell code : Cell) (P : Option Cell → Prop) (A : Env → Cell → Prop) (R : Env → Cell → Cell → Cell → Prop)
     (K : MsgKind → Prop) (G : Nat → Prop) : Prop :=
   ∀ e : Env, K e.kind → e.WF → G e.gv → ∀ data : Option Cell, P data →
-    ∀ params : Array Value, e.Params code params →
+    ∀ params : Array Value, e.Params cell params →
     ∀ (gl gm gc : Int) (libs : Array Cell) (mdd : Nat) (mll : Option Nat) (lc : Array (Array UInt8)) (fuel : Nat),
       KeepsActs P (fun c4 c5 => A e c5 ∧ R e (data.getD Cell.empty) c4 c5) (VmState.runWith execInstr fuel
         (start code (data.getD Cell.empty) e.stack (.tuple params) gl gm gc e.gv libs mdd mll lc))
 
+/-- `RunsRuleOf` of an account whose code is the ordinary cell `code`. -/
+abbrev RunsRule (code : Cell) : (Option Cell → Prop) → (Env → Cell → Prop) → (Env → Cell → Cell → Cell → Prop) →
+    (MsgKind → Prop) → (Nat → Prop) → Prop := RunsRuleOf code code
+
 /-- The runs of any global version, of some. -/
-theorem RunsRule.anyVersion {code : Cell} {P : Option Cell → Prop} {A : Env → Cell → Prop} {R : Env → Cell → Cell → Cell → Prop}
-    {K : MsgKind → Prop} {G : Nat → Prop} (h : RunsRule code P A R K (0 ≤ ·)) : RunsRule code P A R K G :=
+theorem RunsRuleOf.anyVersion {cell code : Cell} {P : Option Cell → Prop} {A : Env → Cell → Prop} {R : Env → Cell → Cell → Cell → Prop}
+    {K : MsgKind → Prop} {G : Nat → Prop} (h : RunsRuleOf cell code P A R K (0 ≤ ·)) : RunsRuleOf cell code P A R K G :=
   fun e hk hwf _ => h e hk hwf (Nat.zero_le _)
 
 /-- Tick-tock (`RunsRule`). -/
@@ -179,23 +184,27 @@ def TickTock (k : MsgKind) : Prop := k = .tick ∨ k = .tock
 /-- A code that never changes: no `SETCODE`. -/
 theorem noCode_of {c5 : Cell} (h : SafeActs c5) : ∀ c, ActionIn c5 (.setCode c) → False := h.noSetCode
 
-/-- **The obligation of an invariant and a rule from the runs of each kind of transaction.** -/
-theorem keepsRule_of {C : Cell} {P : Option Cell → Prop} {A : Env → Cell → Prop} {K : Env → Cell → Prop}
+/-- **The obligation of an invariant and a rule from the runs of each kind of transaction**, for an account whose code cell
+`L` runs the code `C` (`RunsCode`: `C` itself, or a code kept in a library). -/
+theorem keepsRule_of {Lib : LibCond} {L C : Cell} {P : Option Cell → Prop} {A : Env → Cell → Prop} {K : Env → Cell → Prop}
     {R : Env → Cell → Cell → Cell → Prop}
-    (hC : C.special = false) (hA : ∀ e c5, A e c5 → ∀ c, ActionIn c5 (.setCode c) → K e c)
-    (hext : RunsRule C P A R (· = .external) (4 ≤ ·)) (hextOld : RunsRule C P A R (· = .external) (· < 4))
-    (hint : RunsRule C P A R (· = .internal) (4 ≤ ·)) (hintOld : RunsRule C P A R (· = .internal) (· < 4))
-    (htt : RunsRule C P A R TickTock (4 ≤ ·)) (httOld : RunsRule C P A R TickTock (· < 4)) : KeepsRule C P K R := by
+    (hC : RunsCode Lib L C) (hA : ∀ e c5, A e c5 → ∀ c, ActionIn c5 (.setCode c) → K e c)
+    (hext : RunsRuleOf L C P A R (· = .external) (4 ≤ ·)) (hextOld : RunsRuleOf L C P A R (· = .external) (· < 4))
+    (hint : RunsRuleOf L C P A R (· = .internal) (4 ≤ ·)) (hintOld : RunsRuleOf L C P A R (· = .internal) (· < 4))
+    (htt : RunsRuleOf L C P A R TickTock (4 ≤ ·)) (httOld : RunsRuleOf L C P A R TickTock (· < 4)) : KeepsRuleWith Lib L P K R := by
   intro e data c4 c5 hwf hP hr
   obtain ⟨st, ⟨gv, libs, stack, c7, gl, gm, gc, mdd, mll, -, rfl⟩, ⟨hs, ⟨params, hc7, hpar⟩, hgv⟩, hcomm, -,
-    rfl, rfl⟩ := hr
+    rfl, rfl, hl⟩ := hr
   replace hs : stack = e.stack := hs
   replace hgv : gv = e.gv := hgv
   replace hc7 : c7 = .tuple params := by
     have h : (#[c7] : Array Value) = #[.tuple params] := hc7
     exact (List.cons.inj (congrArg Array.toList h)).1
   subst hs hgv hc7
-  rw [convertCodeCell_ordinary C e.gv libs hC] at hcomm ⊢
+  rcases hC.start (gv := e.gv) (libs := libs) hl with hc | hno
+  rotate_left
+  · rw [vmFinal_eq, hno] at hcomm; cases hcomm
+  rw [hc] at hcomm ⊢
   have hst : ({ computePhaseInit C (data.getD Cell.empty) e.stack #[.tuple params] gl gm gc e.gv with
       libraries := libs, maxDataDepth := mdd, maxLibraryLoads := mll } : VmState) =
       start C (data.getD Cell.empty) e.stack (.tuple params) gl gm gc e.gv libs mdd mll #[] := rfl
@@ -676,7 +685,7 @@ syntax (name := ranRule) "ran_rule" " [" Lean.Parser.Tactic.simpArg,* "]" (check
       let k : TSyntax `num := ⟨l.raw[2]⟩
       loops' := loops'.push (← `(checkLoopInv| (loop $k := $nm)))
     let loops := loops'
-    evalTactic (← `(tactic| unfold TvmLean.Check.RunsRule))
+    evalTactic (← `(tactic| (try unfold TvmLean.Check.RunsRule); unfold TvmLean.Check.RunsRuleOf))
     let (_, gr) ← (← getMainGoal).introN 16
       [`e, `hkind, `hwf, `hgv, `data, `hP, `params, `hpar, `gl, `gm, `gc, `libs, `mdd, `mll, `lc, `fuel]
     replaceMainGoal [gr]

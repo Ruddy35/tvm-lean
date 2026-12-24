@@ -13,20 +13,23 @@ namespace TvmLean.Check
 
 open TvmLean.Tx
 
-theorem keepsRuleFor_of {k : MsgKind → Prop} {C : Cell} {P : Option Cell → Prop} {A : Env → Cell → Prop} {K : Env → Cell → Prop}
+theorem keepsRuleFor_of {Lib : LibCond} {k : MsgKind → Prop} {L C : Cell} {P : Option Cell → Prop} {A : Env → Cell → Prop} {K : Env → Cell → Prop}
     {R : Env → Cell → Cell → Cell → Prop}
-    (hC : C.special = false) (hA : ∀ e c5, A e c5 → ∀ c, ActionIn c5 (.setCode c) → K e c)
-    (h : RunsRule C P A R k (4 ≤ ·)) (hOld : RunsRule C P A R k (· < 4)) : KeepsRuleFor k C P K R := by
+    (hC : RunsCode Lib L C) (hA : ∀ e c5, A e c5 → ∀ c, ActionIn c5 (.setCode c) → K e c)
+    (h : RunsRuleOf L C P A R k (4 ≤ ·)) (hOld : RunsRuleOf L C P A R k (· < 4)) : KeepsRuleForWith Lib k L P K R := by
   intro e data c4 c5 hkind hwf hP hr
   obtain ⟨st, ⟨gv, libs, stack, c7, gl, gm, gc, mdd, mll, -, rfl⟩, ⟨hs, ⟨params, hc7, hpar⟩, hgv⟩, hcomm, -,
-    rfl, rfl⟩ := hr
+    rfl, rfl, hl⟩ := hr
   replace hs : stack = e.stack := hs
   replace hgv : gv = e.gv := hgv
   replace hc7 : c7 = .tuple params := by
     have h : (#[c7] : Array Value) = #[.tuple params] := hc7
     exact (List.cons.inj (congrArg Array.toList h)).1
   subst hs hgv hc7
-  rw [convertCodeCell_ordinary C e.gv libs hC] at hcomm ⊢
+  rcases hC.start (gv := e.gv) (libs := libs) hl with hc | hno
+  rotate_left
+  · rw [vmFinal_eq, hno] at hcomm; cases hcomm
+  rw [hc] at hcomm ⊢
   have hst : ({ computePhaseInit C (data.getD Cell.empty) e.stack #[.tuple params] gl gm gc e.gv with
       libraries := libs, maxDataDepth := mdd, maxLibraryLoads := mll } : VmState) =
       start C (data.getD Cell.empty) e.stack (.tuple params) gl gm gc e.gv libs mdd mll #[] := rfl

@@ -577,16 +577,26 @@ theorem VmStart.Facts.starts {gas : GasPrices} {seed : BitString} {u : Tx} {st :
 /-! ## The run in its environment -/
 
 /-- `Ran` in the environment `e`: a committed run of the compute phase from a state of `VmStart` of the code
-`code` and the data `data` whose stack, `c7` and global version are those of `e`. -/
-def RanIn (e : Env) (code : Cell) (data : Option Cell) (c4 c5 : Cell) : Prop :=
+`code` and the data `data` whose stack, `c7` and global version are those of `e`, and whose global version and library collections satisfy
+`Lib`. -/
+def RanInWith (Lib : LibCond) (e : Env) (code : Cell) (data : Option Cell) (c4 c5 : Cell) : Prop :=
   ∃ st, VmStart code (data.getD Cell.empty) st ∧ e.Starts code st ∧ (vmFinal st).cstate.committed = true ∧
-    (vmFinal st).gas.gasCredit = 0 ∧ c4 = (vmFinal st).cstate.c4 ∧ c5 = (vmFinal st).cstate.c5
+    (vmFinal st).gas.gasCredit = 0 ∧ c4 = (vmFinal st).cstate.c4 ∧ c5 = (vmFinal st).cstate.c5 ∧
+    Lib.Of st.globalVersion st.libraries
+
+/-- `RanInWith` with any libraries. -/
+abbrev RanIn : Env → Cell → Option Cell → Cell → Cell → Prop := RanInWith .any
+
+theorem RanInWith.ranIn {Lib : LibCond} {e : Env} {code : Cell} {data : Option Cell} {c4 c5 : Cell}
+    (h : RanInWith Lib e code data c4 c5) : RanIn e code data c4 c5 := by
+  obtain ⟨st, h1, h2, h3, h4, h5, h6, _⟩ := h
+  exact ⟨st, h1, h2, h3, h4, h5, h6, LibCond.of_any _ _⟩
 
 /-- A run in an environment is a run. -/
 theorem RanIn.ran {e : Env} {code : Cell} {data : Option Cell} {c4 c5 : Cell} (h : RanIn e code data c4 c5)
     (hw : e.WF) : Ran code data c4 c5 := by
-  obtain ⟨st, hs, hst, hc, hg, h4, h5⟩ := h
-  refine ⟨st, hs, hc, hg, h4, h5, ?_⟩
+  obtain ⟨st, hs, hst, hc, hg, h4, h5, hl⟩ := h
+  refine ⟨st, hs, hc, hg, h4, h5, ?_, hl⟩
   intro bal val msg body ext he
   have hs := hst.stack.symm.trans he
   unfold Env.stack at hs

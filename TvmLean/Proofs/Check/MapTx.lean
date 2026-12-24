@@ -64,7 +64,7 @@ theorem ran_on_map {C : Cell} {P : Option Cell → Prop} {ext extOld int intOld 
       ∃ params exit, e.Params C params ∧ OnMap ext extOld int intOld tt ttOld e data params exit c4 c5 := by
   intro e data c4 c5 hwf hP hr
   obtain ⟨st, ⟨gv, libs, stack, c7, gl, gm, gc, mdd, mll, -, rfl⟩, ⟨hs, ⟨params, hc7, hpar⟩, hgv⟩, hcomm, -,
-    rfl, rfl⟩ := hr
+    rfl, rfl, -⟩ := hr
   replace hs : stack = e.stack := hs
   replace hgv : gv = e.gv := hgv
   replace hc7 : c7 = .tuple params := by
@@ -104,11 +104,11 @@ committed run did (`Untouched`: the account as it was, nothing sent but a bounce
 that code is `C` and the data satisfied `P`, the new data `c4` and the action list `c5`, which gave the messages sent and
 the new code, are those of a path of `M`. -/
 def TxOnMap (C : Cell) (P : Option Cell → Prop) (M : MapOf) (e : Env) (t₀ tf : Tx) : Prop :=
-  Untouched t₀ tf ∨ ∃ code data c4 c5, TookEffect e code data c4 c5 t₀ tf ∧
+  Untouched t₀ tf ∨ ∃ code data c4 c5, TookEffect .any e code data c4 c5 t₀ tf ∧
     (code = C → P data → ∃ params exit, e.Params C params ∧ M e data params exit c4 c5)
 
 theorem Complete.tx {C : Cell} {P : Option Cell → Prop} {M : MapOf} (h : Complete C P M) {e : Env} {t₀ tf : Tx}
-    (ht : Untouched t₀ tf ∨ ∃ code data c4 c5, TookEffect e code data c4 c5 t₀ tf) : TxOnMap C P M e t₀ tf := by
+    (ht : Untouched t₀ tf ∨ ∃ code data c4 c5, TookEffect .any e code data c4 c5 t₀ tf) : TxOnMap C P M e t₀ tf := by
   refine ht.imp id fun ⟨code, data, c4, c5, ht⟩ => ⟨code, data, c4, c5, ht, ?_⟩
   rintro rfl hP
   exact h e data c4 c5 ht.1 hP ht.2.2.1
@@ -121,7 +121,7 @@ theorem Complete.emulate {inMsg : Cell} (h : Complete C P M) (hcfg : configOf co
     (hrun : EmulateRun cfg sa inMsg now lt seed libs tf sl) :
     ∃ e wc addr t₀, msgEnv configRoot sa inMsg now lt prevBlocks = some e ∧ StartsFrom sa cfg wc addr .ord t₀ ∧
       TxOnMap C P M e t₀ tf := by
-  obtain ⟨e, wc, addr, t₀, he, hst, ht⟩ := hrun.txEffect hcfg
+  obtain ⟨e, wc, addr, t₀, he, hst, ht⟩ := hrun.txEffect hcfg (LibsOf.trivial _ _ _ _)
   exact ⟨e, wc, addr, t₀, he, hst, h.tx ht⟩
 
 /-- **A tick or tock transaction is on the map** (`Complete.emulate`). -/
@@ -129,7 +129,7 @@ theorem Complete.tickTock {isTock : Bool} (h : Complete C P M) (hcfg : configOf 
     (hrun : TickTockRun cfg sa isTock now lt seed libs tf sl) :
     ∃ e wc addr t₀, tickTockEnv configRoot sa isTock now lt prevBlocks = some e ∧
       StartsFrom sa cfg wc addr (if isTock then .tock else .tick) t₀ ∧ TxOnMap C P M e t₀ tf := by
-  obtain ⟨e, wc, addr, t₀, he, hst, ht⟩ := hrun.txEffect hcfg
+  obtain ⟨e, wc, addr, t₀, he, hst, ht⟩ := hrun.txEffect hcfg (LibsOf.trivial _ _ _ _)
   exact ⟨e, wc, addr, t₀, he, hst, h.tx ht⟩
 
 end TvmLean.Check

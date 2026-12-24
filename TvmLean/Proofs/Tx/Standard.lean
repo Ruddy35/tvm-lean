@@ -178,13 +178,16 @@ def CounterGuard (s : Place) (w q : Nat) (e : Env) (old new _actions : Cell) : P
 
 /-- The message `inMsg` takes effect on the shard account `sa`: the model runs a transaction (`emulate`'s, at some time,
 logical time, ...) that ends in the account `acc`, and in it a committed run of the account's code on this external
-message. -/
-def Accepts (configRoot sa inMsg : Cell) (now lt : Nat) (seed : BitString) (libs : Option Cell) (prevBlocks : Value)
+message, whose VM satisfies `Lib`. -/
+def AcceptsWith (Lib : LibCond) (configRoot sa inMsg : Cell) (now lt : Nat) (seed : BitString) (libs : Option Cell) (prevBlocks : Value)
     (acc : Cell) : Prop :=
   ∃ e cfg wc addr t₀ tf sl t', msgEnv configRoot sa inMsg now lt prevBlocks = some e ∧ e.kind = .external ∧
     configOf configRoot prevBlocks = some cfg ∧ StartsFrom sa cfg wc addr .ord t₀ ∧
     EmulateRun cfg sa inMsg now lt seed libs tf sl ∧ tf.computeState sl = some (t', acc) ∧
-    ∃ code data c4 c5, TookEffect e code data c4 c5 t₀ tf
+    ∃ code data c4 c5, TookEffect Lib e code data c4 c5 t₀ tf
+
+/-- `AcceptsWith` with any libraries. -/
+abbrev Accepts : Cell → Cell → Cell → Nat → Nat → BitString → Option Cell → Value → Cell → Prop := AcceptsWith .any
 
 /-- No deployment. -/
 @[reducible] def NoDeploy : Cell → Prop := fun _ => False
@@ -202,24 +205,24 @@ theorem msgEnv_body {configRoot sa sa' inMsg : Cell} {now lt now' lt' : Nat} {pb
 
 section
 
-variable {configRoot : Cell} {C : Cell} {P : Option Cell → Prop} {R : Env → Cell → Cell → Cell → Prop} {s : Place} {w q : Nat}
+variable {Lib : LibCond} {configRoot : Cell} {C : Cell} {P : Option Cell → Prop} {R : Env → Cell → Cell → Cell → Prop} {s : Place} {w q : Nat}
 
 /-- The invariant "the data satisfies `P` and its counter is at least `n`". -/
 @[reducible] def FromCount (P : Option Cell → Prop) (s : Place) (n : Nat) (data : Option Cell) : Prop :=
   P data ∧ n ≤ s.num (data.getD Cell.empty)
 
-theorem KeepsRule.fromCount {K : Env → Cell → Prop} (hrun : KeepsRule C P K R)
-    (hR : ∀ e old new a, R e old new a → CounterGuard s w q e old new a) (n : Nat) : KeepsRule C (FromCount P s n) K R := by
+theorem KeepsRuleWith.fromCount {K : Env → Cell → Prop} (hrun : KeepsRuleWith Lib C P K R)
+    (hR : ∀ e old new a, R e old new a → CounterGuard s w q e old new a) (n : Nat) : KeepsRuleWith Lib C (FromCount P s n) K R := by
   intro e data c4 c5 hwf ⟨hP, hn⟩ hran
   obtain ⟨h4, hk, hr⟩ := hrun e data c4 c5 hwf hP hran
   exact ⟨⟨h4, Nat.le_trans hn (hR _ _ _ _ hr).1⟩, hk, hr⟩
 
 /-- The first time: the message carried the counter `n` of the data, which is greater in the account left. -/
-theorem counted_once {K : Env → Cell → Prop} (hrun : KeepsRule C P K R)
+theorem counted_once {K : Env → Cell → Prop} (hrun : KeepsRuleWith Lib C P K R)
     (hR : ∀ e old new a, R e old new a → CounterGuard s w q e old new a)
     {sa inMsg : Cell} (hg : Good (CodeData C P) sa)
     {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {acc : Cell}
-    (h1 : Accepts configRoot sa inMsg now lt seed libs prevBlocks acc)
+    (h1 : AcceptsWith Lib configRoot sa inMsg now lt seed libs prevBlocks acc)
     (hdep1 : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK NoDeploy tf)
     {hash : BitString} (hh : hash.size = 256) (lt' : Nat) :
     ∃ e n, msgEnv configRoot sa inMsg now lt prevBlocks = some e ∧ bitsToNat ((e.body.advanceBits q).readBits w) = n ∧
@@ -243,13 +246,13 @@ theorem counted_once {K : Env → Cell → Prop} (hrun : KeepsRule C P K R)
     exact ⟨h4, hlt⟩
 
 /-- Ever after: a message that carries the counter `n` takes no effect on an account whose counter is greater. -/
-theorem not_counted_again {K : Env → Cell → Prop} (hrun : KeepsRule C P K R)
+theorem not_counted_again {K : Env → Cell → Prop} (hrun : KeepsRuleWith Lib C P K R)
     (hR : ∀ e old new a, R e old new a → CounterGuard s w q e old new a) {n : Nat} {sa sa' inMsg : Cell} {e : Env}
     {now lt : Nat} {prevBlocks : Value} (he : msgEnv configRoot sa inMsg now lt prevBlocks = some e)
     (hb : bitsToNat ((e.body.advanceBits q).readBits w) = n) (hg : Good (CodeData C (FromCount P s (n + 1))) sa')
     {now' lt' : Nat} {seed' : BitString} {libs' : Option Cell} {prevBlocks' : Value} {acc' : Cell}
     (hdep : ∀ tf sl, EmulateFinal configRoot sa' inMsg now' lt' seed' libs' tf sl → DeployOK NoDeploy tf) :
-    ¬Accepts configRoot sa' inMsg now' lt' seed' libs' prevBlocks' acc' := by
+    ¬AcceptsWith Lib configRoot sa' inMsg now' lt' seed' libs' prevBlocks' acc' := by
   rintro ⟨e', cfg', wc', addr', t₀', tf', sl', _, he', hk', hcfg', hst', hf', _, code', data', c4', c5', hwf', hsrc', hran', _⟩
   obtain ⟨hcode', hp', hn'⟩ := hsrc'.inv
     (Inv := fun code data => code = some C ∧ FromCount P s (n + 1) data)
@@ -264,20 +267,20 @@ theorem not_counted_again {K : Env → Cell → Prop} (hrun : KeepsRule C P K R)
 invariant `P` and obey a rule from which `CounterGuard s w q` follows, and let `inMsg` take effect on a shard account
 where the invariant holds, leaving the account `acc`. Then in every shard account reachable from it by transactions, with
 any messages at any time, without a deployment, `inMsg` does not take effect, unless it deploys the account anew itself. -/
-theorem no_replay (hrun : KeepsRule C P (fun _ _ => False) R)
+theorem no_replay (hrun : KeepsRuleWith Lib C P (fun _ _ => False) R)
     (hR : ∀ e old new a, R e old new a → CounterGuard s w q e old new a)
     {sa inMsg : Cell} (hg : Good (CodeData C P) sa)
     {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {acc : Cell}
-    (h1 : Accepts configRoot sa inMsg now lt seed libs prevBlocks acc)
+    (h1 : AcceptsWith Lib configRoot sa inMsg now lt seed libs prevBlocks acc)
     (hdep1 : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK NoDeploy tf)
     {hash : BitString} (hh : hash.size = 256) {lt' : Nat} {sa' : Cell}
-    (h : Reachable configRoot NoDeploy (· = shardAccountCell acc hash lt') sa')
+    (h : ReachableWith Lib configRoot NoDeploy (· = shardAccountCell acc hash lt') sa')
     {now' lt2 : Nat} {seed' : BitString} {libs' : Option Cell} {prevBlocks' : Value} {acc' : Cell}
     (hdep2 : ∀ tf sl, EmulateFinal configRoot sa' inMsg now' lt2 seed' libs' tf sl → DeployOK NoDeploy tf) :
-    ¬Accepts configRoot sa' inMsg now' lt2 seed' libs' prevBlocks' acc' := by
+    ¬AcceptsWith Lib configRoot sa' inMsg now' lt2 seed' libs' prevBlocks' acc' := by
   obtain ⟨e, n, he, hb, hg1⟩ := counted_once hrun hR hg h1 hdep1 hh lt'
   refine not_counted_again hrun hR he hb ?_ hdep2
-  refine Reachable.good_rule (Start := (· = shardAccountCell acc hash lt')) (fun sa hs => ?_) (fun _ _ h => h.elim)
+  refine ReachableWith.good_rule (Start := (· = shardAccountCell acc hash lt')) (fun sa hs => ?_) (fun _ _ h => h.elim)
     (hrun.fromCount hR (n + 1)) (fun _ _ h => h.elim) h
   rw [hs]
   exact fun wc addr sp a hu ha => ⟨(hg1 wc addr sp a hu ha).1.resolve_right fun ⟨_, _, _, h⟩ => h, (hg1 wc addr sp a hu ha).2⟩
@@ -285,21 +288,21 @@ theorem no_replay (hrun : KeepsRule C P (fun _ _ => False) R)
 /-- **An external message that took effect once never does again while the code is `C`** (`no_replay` for a code that may
 install others): in every shard account reachable by transactions followed from accounts with the code `C`, and whose code is
 `C` still, `inMsg` does not take effect. Of what an installed code does nothing is known. -/
-theorem no_replay_while {K : Env → Cell → Prop} (hrun : KeepsRule C P K R)
+theorem no_replay_while {K : Env → Cell → Prop} (hrun : KeepsRuleWith Lib C P K R)
     (hR : ∀ e old new a, R e old new a → CounterGuard s w q e old new a)
     {sa inMsg : Cell} (hg : Good (CodeData C P) sa)
     {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {acc : Cell}
-    (h1 : Accepts configRoot sa inMsg now lt seed libs prevBlocks acc)
+    (h1 : AcceptsWith Lib configRoot sa inMsg now lt seed libs prevBlocks acc)
     (hdep1 : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK NoDeploy tf)
     {hash : BitString} (hh : hash.size = 256) {lt' : Nat} {sa' : Cell}
-    (h : ReachableWhile configRoot NoDeploy (· = shardAccountCell acc hash lt') C sa')
+    (h : ReachableWhileWith Lib configRoot NoDeploy (· = shardAccountCell acc hash lt') C sa')
     (hcode : Good (fun code' _ => code' = some C) sa')
     {now' lt2 : Nat} {seed' : BitString} {libs' : Option Cell} {prevBlocks' : Value} {acc' : Cell}
     (hdep2 : ∀ tf sl, EmulateFinal configRoot sa' inMsg now' lt2 seed' libs' tf sl → DeployOK NoDeploy tf) :
-    ¬Accepts configRoot sa' inMsg now' lt2 seed' libs' prevBlocks' acc' := by
+    ¬AcceptsWith Lib configRoot sa' inMsg now' lt2 seed' libs' prevBlocks' acc' := by
   obtain ⟨e, n, he, hb, hg1⟩ := counted_once hrun hR hg h1 hdep1 hh lt'
   refine not_counted_again hrun hR he hb ?_ hdep2
-  exact ReachableWhile.good_now (Start := (· = shardAccountCell acc hash lt')) (fun sa hs => by rw [hs]; exact hg1)
+  exact ReachableWhileWith.good_now (Start := (· = shardAccountCell acc hash lt')) (fun sa hs => by rw [hs]; exact hg1)
     (fun _ _ h => h.elim) (hrun.fromCount hR (n + 1)) h hcode
 
 end

@@ -338,6 +338,9 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
                     "paths": [dict(p.j, id=p.id) for p in paths]}
     m = re.search(r"the code ([0-9a-f]{64})", printed)
     result["hash"] = m.group(1) if m else ""
+    # what the theorems assume beyond the model (`--as-library`): shown beside the verdict
+    result["library"] = "--as-library" in extra
+    result["assumed"] = []
     say(f"the probe {'passed' if ok else 'did NOT finish every path'}: {len(paths)} path(s) that commit, {time.time() - t0:.0f} s")
     failed = set() if ok else {k for k in KIND if f"== runs_{k} " in printed}
     if not ok:
@@ -369,6 +372,7 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
             part["turns"].append({"seconds": round(time.time() - t1), "form": form, "rules": [r.name for r in now], "proved": ok})
             if ok:
                 part["proved"], part["module"] = True, str(work / f"{module}.lean")
+                result["assumed"] = re.findall(r"^  assumed: (.+)$", printed, re.M)
                 for r in now:
                     r.status = "shown"
                 break

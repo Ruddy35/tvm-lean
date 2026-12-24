@@ -17,6 +17,8 @@ The fields:
 * `only`: the kinds of transaction checked with `--only`, null for all of them; `theorems`: the names proved;
 * `data`: null (no `--data`), or whether the account's data is proved to satisfy the invariant (`false`: the theorem says
   nothing of this account, and the exit status is 1 even if it is `PROVED`);
+* `assumed`: what the theorems assume beyond the model, each a sentence for people: empty, or with `--as-library` what
+  the libraries of every transaction have under the hash of the code, and its global version. Whoever shows the verdict shows these beside it;
 * `paths`: every path not proved, each with
   `run` (`runs_intAll`, ..., or `runs_int` with `--by-version`), `transaction` (that kind of transaction in words), `end` (one of `ENDS`), `text`;
   `place` in words and, taken apart, `cell` (the path of references from the code: `code.refs[0]!.refs[1]!`), `bit`,

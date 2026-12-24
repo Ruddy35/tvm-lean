@@ -506,6 +506,68 @@ theorem runWith_implicitJmpRef {cs : CommittedState} {st : VmState} {code : Slic
           rw [VmState.registerCellLoad_eq]
           exact h g lc ll ck n hn
 
+private theorem once_jmpRef {cs : CommittedState} {P : StepResult → Prop} (hP : ∀ r : StepResult, r.state.cstate = cs → P r)
+    {fuel : Nat} {R : Array BitString} {mll : Option Nat} {s : VmState} {code : Slice} {c : Cell} (hcom : s.cstate = cs)
+    (hr : s.librariesRefused = R) (hm : s.librariesMissed = #[]) (hmll : s.maxLibraryLoads = mll) (hc2 : s.regs.c2 = .excQuit)
+    (hpos : code.refPos < code.cell.refs.size) (hc : code.cell.refs[code.refPos]! = c)
+    (h : ∀ root, (libraryResolveLoads s.libraries s.globalVersion c R).2 = .ok root → ∀ g lc ll ck n, n < fuel →
+      P (VmState.runWith execInstr n (onward { s with cc := .plain (Slice.ofCell root) } g lc ll ck))) :
+    Once P fuel R mll (s.jmpRefStep code) := by
+  unfold VmState.jmpRefStep
+  by_cases h0 : decide (s.gas.remaining < 0) = true
+  · rw [if_pos h0]; exact once_outOfGas hP hcom hr fun _ => hm
+  rw [if_neg h0, if_pos hpos, hc]
+  dsimp only
+  obtain ⟨hf, hfm⟩ := LoadFrame.registerCellLoads s (.cell c :: (s.libraryLoads c).toList)
+  generalize s.registerCellLoads (.cell c :: (s.libraryLoads c).toList) = A at hf hfm
+  obtain ⟨st1, ex⟩ := A
+  dsimp only at hf hfm ⊢
+  have h1 : st1.cstate = cs := by rw [hf]; exact hcom
+  have h2 : st1.librariesRefused = R := by rw [hf]; exact hr
+  have h3 : mll = none → st1.librariesMissed = #[] := fun hn => (hfm (hmll.trans hn)).trans hm
+  have h4 : st1.regs.c2 = .excQuit := by rw [hf]; exact hc2
+  have h5 : st1.libraries = s.libraries := by rw [hf]
+  have h6 : st1.globalVersion = s.globalVersion := by rw [hf]
+  split
+  · exact once_outOfGas hP h1 h2 h3
+  · have hres : (libraryResolveLoads st1.libraries st1.globalVersion c st1.librariesRefused).2 =
+        (libraryResolveLoads s.libraries s.globalVersion c R).2 := by rw [h5, h6, h2]
+    rw [hres]
+    split
+    · rename_i root hroot
+      split
+      · exact once_outOfGas hP h1 h2 h3
+      · refine once_continue h2 h3 fun g lc ll ck n hn => ?_
+        have e : onward { st1 with cc := .ordinary (Slice.ofCell root) (.quit 0) OrdCregs.empty OrdCdata.empty } g lc ll ck =
+            onward { s with cc := .plain (Slice.ofCell root) } g lc ll ck := by
+          rw [hf]; rfl
+        rw [e]
+        exact h root hroot g lc ll ck n hn
+    · rename_i e he
+      rw [libraryResolveLoadsAux_error _ _ _ _ _ _ _ he]
+      exact once_raise hP h1 h2 h3 (by decide) h4
+
+/-- **The implicit `JMPREF` to any cell `c`**, a library cell too: the run goes on in what `c` loads as
+(`libraryResolveLoads`: the root of its library, whatever libraries `R` the step refuses), or it ends with an exception
+(gas, a library that is missing) that commits nothing. -/
+theorem runWith_implicitJmpRef_any {cs : CommittedState} {st : VmState} {code : Slice} {c : Cell} (hcc : st.cc = .plain code)
+    (hbits : code.bitsRemaining = 0) (hrefs : code.refsRemaining ≠ 0) (hpos : code.refPos < code.cell.refs.size)
+    (hc : code.cell.refs[code.refPos]! = c) (hchain : st.chainJumps < freeNestedContJump) (hc2 : st.regs.c2 = .excQuit)
+    (hcom : st.cstate = cs) (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[])
+    {P : StepResult → Prop} (hP : ∀ r : StepResult, r.state.cstate = cs → P r) {fuel : Nat}
+    (h : ∀ R root, (libraryResolveLoads st.libraries st.globalVersion c R).2 = .ok root → ∀ g lc ll ck n, n < fuel →
+      P (VmState.runWith execInstr n (onward (before st (Slice.ofCell root) g #[]) g lc ll ck))) :
+    P (VmState.runWith execInstr fuel st) := by
+  refine runWith_once hcom hr hm hP (fun R => ?_)
+  rw [VmState.stepOnceWith_implicitJmpRef' execInstr { st with librariesRefused := R, librariesMissed := #[] } code (.quit 0) OrdCregs.empty _ hcc hbits rfl hrefs]
+  rw [VmState.applyCregsCdata_empty,
+    VmState.countJump_of_lt { st with librariesRefused := R, librariesMissed := #[] } hchain,
+    VmState.enter_empty { st with librariesRefused := R, librariesMissed := #[] } _ hchain]
+  split
+  · exact once_outOfGas hP hcom rfl fun _ => rfl
+  · refine once_jmpRef hP hcom rfl rfl rfl hc2 hpos hc fun root hroot g lc ll ck n hn => ?_
+    exact h R root hroot g lc ll ck n hn
+
 private theorem stepOnce_quit (s : VmState) {n : Int} (h : s.cc = .quit n) (hc : s.chainJumps < freeNestedContJump) :
     s.stepOnceWith execInstr = .halt (~~~ n) { s with chainJumps := s.chainJumps + 1 } := by
   generalize hT : StepResult.halt (~~~ n) { s with chainJumps := s.chainJumps + 1 } = T
