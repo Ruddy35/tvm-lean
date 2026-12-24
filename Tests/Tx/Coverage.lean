@@ -125,6 +125,33 @@ def withWorkchain (cfg : Cell) (wc : Nat) (accept : Bool) : Cell := Id.run do
   | .ok (some root, _, _, _) => withParam cfg 12 ((({} : W).bool true).ref root).cell
   | _ => cfg
 
+/-- Descriptions of a workchain in parameter 12 at the limits of `WorkchainDescr` (block.tlb:654-685): one that breaks a
+constraint makes `Config::unpack` fail (`unpack_workchain_list_ext`, mc-config.cpp:502-520), whatever the transaction. -/
+def workchainDescrs : List (String × BitString) :=
+  let descr (tag mms mn mx basic flags : Nat) (format : W) (tail : BitString := #[]) : BitString :=
+    ((((((((({} : W).uint tag 8).uint 5 32).uint mms 8).uint mn 8).uint mx 8).uint basic 1).uint 3 2).uint flags 13).bits ++
+      Array.replicate 544 true ++ format.bits ++ tail
+  let wb := ((({} : W).uint 1 4).uint 0xffffffff 32).uint 0 64
+  let ext (mn mx st id : Nat) := ((((({} : W).uint 0 4).uint mn 12).uint mx 12).uint st 12).uint id 32
+  let v2 (tag depth : Nat) := ((({} : W).uint tag 4).uint 7 128).uint depth 8 |>.bits
+  [("ok", descr 0xa6 0 0 60 1 0 wb), ("splits", descr 0xa6 60 60 60 1 0 wb), ("trailing", descr 0xa6 0 0 60 1 0 wb #[true]),
+   ("tag", descr 0xa5 0 0 60 1 0 wb), ("monitor", descr 0xa6 2 1 60 1 0 wb), ("min-max", descr 0xa6 0 3 2 1 0 wb),
+   ("max61", descr 0xa6 0 0 61 1 0 wb), ("flags", descr 0xa6 0 0 60 1 1 wb), ("format", descr 0xa6 0 0 60 0 0 wb),
+   ("format-tag", descr 0xa6 0 0 60 1 0 (({} : W).uint 2 4 |>.uint 0 96)), ("short", (descr 0xa6 0 0 60 1 0 wb).pop),
+   ("ext", descr 0xa6 0 0 60 0 0 (ext 64 1023 1023 1)), ("ext-basic", descr 0xa6 0 0 60 1 0 (ext 64 1023 1023 1)),
+   ("ext-min63", descr 0xa6 0 0 60 0 0 (ext 63 1023 1 1)), ("ext-min-max", descr 0xa6 0 0 60 0 0 (ext 100 99 1 1)),
+   ("ext-max1024", descr 0xa6 0 0 60 0 0 (ext 64 1024 1 1)), ("ext-step1024", descr 0xa6 0 0 60 0 0 (ext 64 65 1024 1)),
+   ("ext-id0", descr 0xa6 0 0 60 0 0 (ext 64 65 0 0)), ("ext-step0", descr 0xa6 0 0 60 0 0 (ext 64 65 0 1)),
+   ("v2", descr 0xa7 0 0 60 1 0 wb (v2 0 63)), ("v2-ext", descr 0xa7 0 0 60 0 0 (ext 64 64 0 5) (v2 0 0)),
+   ("v2-depth64", descr 0xa7 0 0 60 1 0 wb (v2 0 64)), ("v2-timings", descr 0xa7 0 0 60 1 0 wb (v2 1 0)),
+   ("v2-short", descr 0xa7 0 0 60 1 0 wb (v2 0 0).pop), ("v2-as-v1", descr 0xa7 0 0 60 1 0 wb)]
+
+/-- Parameter 12 with the description `bits` of workchain `wc`. -/
+def withWorkchainDescr (cfg : Cell) (wc : Nat) (bits : BitString) : Cell :=
+  match dictSetBuilderWithCells ((Config.decode cfg).bind (·.workchains)) (natToBits wc 32) { bits, refs := #[] } .set with
+  | .ok (some root, _, _, _) => withParam cfg 12 ((({} : W).bool true).ref root).cell
+  | _ => cfg
+
 /-- Parameter 12 with workchain `wc` not accepting messages. -/
 def withClosedWorkchain (cfg : Cell) (wc : Nat) : Cell := withWorkchain cfg wc false
 
@@ -190,6 +217,21 @@ def configCases (x : Ctx) : Array TxCase := Id.run do
   let msg := intMsg 0 a1 100000000 false none #[]
   let mcAcc := mkAccount (-1) a1 (.active accept data0) 1000000000 1700000000 0 1000
   let mcMsg := intMsg (-1) a1 100000000 false none #[]
+  -- parameter 0 with a reference (only its size in bits is checked), of 255 and 257 bits, absent
+  out := out.push (x.case "config/p0-ref" mcAcc mcMsg (withParam x.cfg 0 (Cell.mkOrdinary x.cfgAddr #[bad])))
+  out := out.push (x.case "config/p0-short" mcAcc mcMsg (withParam x.cfg 0 (Cell.mkOrdinary x.cfgAddr.pop)))
+  out := out.push (x.case "config/p0-long" mcAcc mcMsg (withParam x.cfg 0 (Cell.mkOrdinary (x.cfgAddr.push true))))
+  out := out.push (x.case "config/no-p0" mcAcc mcMsg (withoutParam x.cfg 0))
+  for (name, d) in workchainDescrs do
+    out := out.push (x.case s!"config/p12/{name}" (active accept) msg (withWorkchainDescr x.cfg 5 d))
+  -- a precompiled contract of parameter 45 whose record has data after it is none (`tlb::csr_unpack`)
+  out := out.push (x.case "config/p45" (active acceptC7) msg (withPrecompiled x.cfg [(acceptC7, 100)]))
+  out := out.push (x.case "config/p45-tail" (active acceptC7) msg (withPrecompiled x.cfg [(acceptC7, 100)] #[true]))
+  if let some (_, d) := workchainDescrs.head? then
+    out := out.push (x.case "config/p12/wc-invalid" (active accept) msg (withWorkchainDescr x.cfg (2 ^ 31) d))
+    out := out.push (x.case "config/p12/wc-min" (active accept) msg (withWorkchainDescr x.cfg (2 ^ 31 + 1) d))
+  out := out.push (x.case "config/no-p12" (active accept) msg (withoutParam x.cfg 12))
+  out := out.push (x.case "config/p12-empty" (active accept) msg (withParam x.cfg 12 (({} : W).bool false).cell))
   for n in [18, 20, 21, 24, 25, 14] do
     out := out.push (x.case s!"config/no-p{n}" (active accept) msg (withoutParam x.cfg n))
     -- parameter 18 a dictionary with an entry of another tag (a malformed dictionary makes

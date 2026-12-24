@@ -150,32 +150,10 @@ def parseOutAction (node : Cell) : Option OutAction := do
 
 /-! ## Workchains (parameter 12) -/
 
-structure WorkchainInfo where
-  acceptMsgs : Bool
-  minAddrLen : Nat
-  maxAddrLen : Nat
-  addrLenStep : Nat
-
-/-- `WorkchainInfo::unpack` of `workchain#a6` / `workchain_v2#a7` (the fields the destination checks
-use). -/
+/-- `Config::get_workchain_info`. -/
 def Config.workchain (cfg : Config) (wc : Int) : Option WorkchainInfo := do
   let v ← dictGet cfg.workchains (natToBits ((wc % (2 ^ 32 : Int)).toNat) 32)
-  let (info, _) ← (do
-      let tag ← Reader.uint 8
-      if tag != 0xa6 && tag != 0xa7 then Reader.fail
-      let _ ← Reader.bits (32 + 8 + 8 + 8)
-      let basic ← Reader.bool
-      let _ ← Reader.bool
-      let accept ← Reader.bool
-      let _ ← Reader.bits (13 + 256 + 256 + 32)
-      if basic then return ({ acceptMsgs := accept, minAddrLen := 256, maxAddrLen := 256, addrLenStep := 256 } : WorkchainInfo)
-      else
-        if (← Reader.uint 4) != 0 then Reader.fail
-        let mn ← Reader.uint 12
-        let mx ← Reader.uint 12
-        let st ← Reader.uint 12
-        return { acceptMsgs := accept, minAddrLen := mn, maxAddrLen := mx, addrLenStep := st }) v
-  return info
+  (WorkchainInfo.read v).map (·.1)
 
 def WorkchainInfo.validAddrLen (w : WorkchainInfo) (len : Nat) : Bool :=
   len ≥ w.minAddrLen && len ≤ w.maxAddrLen &&

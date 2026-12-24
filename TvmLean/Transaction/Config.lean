@@ -92,6 +92,57 @@ structure SizeLimits where
   maxTotalMsgBits : Nat := 2 ^ 21 * 5 / 2
   maxTotalMsgCells : Nat := 2 ^ 13 * 5 / 2
 
+/-- C++ `WorkchainInfo` (parameter 12), the fields the destination checks use. -/
+structure WorkchainInfo where
+  acceptMsgs : Bool
+  minAddrLen : Nat
+  maxAddrLen : Nat
+  addrLenStep : Nat
+
+/-- `WorkchainInfo::unpack` (mc-config.cpp:2211-2274) of `workchain#a6` or `workchain_v2#a7` with the constraints of
+their records (block.tlb:654-685; `WorkchainDescr::unpack` and `WorkchainFormat::skip` generated from it); data after the
+record is allowed (`tlb::unpack`). -/
+def WorkchainInfo.read : Reader WorkchainInfo := do
+  let tag ← Reader.uint 8
+  if tag != 0xa6 && tag != 0xa7 then Reader.fail
+  let _ ← Reader.uint 32
+  let monitorMinSplit ← Reader.uint 8
+  let minSplit ← Reader.uint 8
+  let maxSplit ← Reader.uint 8
+  if monitorMinSplit > minSplit || minSplit > maxSplit || maxSplit > 60 then Reader.fail
+  let basic ← Reader.bool
+  let _ ← Reader.bool
+  let accept ← Reader.bool
+  if (← Reader.uint 13) != 0 then Reader.fail
+  let _ ← Reader.bits (256 + 256 + 32)
+  -- `format:(WorkchainFormat basic)`: `wfmt_basic#1` or `wfmt_ext#0`; the tag of the first is only told from the second's
+  -- (`get_tag` is `bselect(4, 3)`, the largest tag not above it: `skip` does not check it again)
+  let info ← if basic then do
+      if (← Reader.uint 4) == 0 then Reader.fail
+      let _ ← Reader.bits (32 + 64)
+      pure ({ acceptMsgs := accept, minAddrLen := 256, maxAddrLen := 256, addrLenStep := 256 } : WorkchainInfo)
+    else do
+      if (← Reader.uint 4) != 0 then Reader.fail
+      let mn ← Reader.uint 12
+      let mx ← Reader.uint 12
+      let st ← Reader.uint 12
+      if mn < 64 || mn > mx || mx > 1023 || st > 1023 then Reader.fail
+      if (← Reader.uint 32) < 1 then Reader.fail
+      pure { acceptMsgs := accept, minAddrLen := mn, maxAddrLen := mx, addrLenStep := st }
+  if tag == 0xa7 then
+    -- `split_merge_timings:WcSplitMergeTimings` (`wc_split_merge_timings#0`), `persistent_state_split_depth:(## 8)`
+    if (← Reader.uint 4) != 0 then Reader.fail
+    let _ ← Reader.bits (4 * 32)
+    if (← Reader.uint 8) > 63 then Reader.fail
+  return info
+
+/-- `Config::unpack_workchain_list_ext` (mc-config.cpp:502-520): every entry of the dictionary is a workchain's
+description, and none is that of `workchainInvalid`. -/
+def workchainsValid (workchains : Option Cell) : Bool :=
+  match dictEntries workchains 32 with
+  | none => false
+  | some es => es.all fun (key, v) => bitsToNat key != 2 ^ 31 && (WorkchainInfo.read v).isSome
+
 /-- The configuration: the dictionary and what C++ unpacks from it. -/
 structure Config where
   root : Cell
@@ -117,12 +168,13 @@ def param (cfg : Config) (n : Nat) : Option Cell := do
   if v.haveRefs 1 then some v.cell.refs[v.refPos]! else none
 
 /-- `decode_config` and `Config::unpack` (`needWorkchainInfo | needSpecialSmc | needCapabilities`):
-parameter 0 of 256 bits; parameter 8 read exactly if present. -/
+parameter 0 of 256 bits (references are allowed, emulator-extern.cpp:77); parameter 12, if present, a dictionary of workchain
+descriptions; parameter 8 read exactly if present. -/
 def decode (root : Cell) : Option Config := do
   let base : Config := { root, configAddr := #[], globalVersion := 0, capabilities := 0, specialSmc := none,
                          workchains := none }
   let p0 ← base.param 0
-  if p0.bits.size != 256 || p0.refs.size != 0 then none
+  if p0.bits.size != 256 then none
   let (gv, caps) ←
     match base.param 8 with
     | none => some (0, 0)
@@ -134,6 +186,7 @@ def decode (root : Cell) : Option Config := do
     -- `vm::Dictionary(load_cell_slice_ref(param), 256)`: the HashmapE in the parameter's cell
     Reader.run Reader.hashmapE c |>.join
   let wcs := (base.param 12).bind fun c => Reader.run Reader.hashmapE c |>.join
+  if !workchainsValid wcs then none
   return { base with configAddr := p0.bits, globalVersion := gv, capabilities := caps, specialSmc := special,
                      workchains := wcs }
 

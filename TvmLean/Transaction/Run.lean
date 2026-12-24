@@ -625,6 +625,19 @@ def Tx.payGas (t : Tx) (gas : GasPrices) (cp : ComputePhase) : Except String (Tx
   if fees > t.balance then throw "gas fees above balance"
   return ({ t with totalFees := t.totalFees + fees, balance := t.balance - fees }, { cp with gasFees := fees })
 
+/-- `gas_usage` of `code` in parameter 45 (`PrecompiledContractsConfig::get_contract`, mc-config.cpp:2488-2502), for an
+ordinary transaction: the value is the whole record (`tlb::csr_unpack`). -/
+def Tx.precompiledUsage (t : Tx) (code : Cell) : Except String (Option Nat) :=
+  if t.kind != .ord then .ok none else
+  match dictLookup t.cfg.precompiledList (bytesToBits code.hashBytes) with
+  | .error _ => .error "a malformed list of precompiled contracts: vm::Dictionary::lookup throws (C++ aborts)"
+  | .ok none => .ok none
+  | .ok (some v) =>
+      match (do if (← Reader.uint 8) != 0xb0 then Reader.fail
+                Reader.uint 64 : Reader Nat) v with
+      | some (g, r) => .ok (if r.bitsRemaining == 0 && r.refsRemaining == 0 then some g else none)
+      | none => .ok none
+
 /-- `Transaction::prepare_compute_phase` (no precompiled contract has an implementation: a
 precompiled code runs the VM with the gas limits of the configuration, its gas usage reported).
 `Except.error` for a path not modelled, `.ok none` where C++ fails (a precompiled contract out of gas). -/
@@ -694,13 +707,7 @@ def Tx.computePhaseRun (t : Tx) (gas : GasPrices) (sl : SizeLimits) (blockSeed :
       if t0.gasFeesNegative gas cp0 then return none
       let (t1, cp1) ← t0.payGas gas cp0
       return some { t1 with computePhase := cp1 }
-  let precompiled : Option Nat :=
-    if t.kind != .ord then none else
-    (dictGet t.cfg.precompiledList (bytesToBits code.hashBytes)).bind fun v =>
-      match (do if (← Reader.uint 8) != 0xb0 then Reader.fail
-                Reader.uint 64 : Reader Nat) v with
-      | some (g, _) => some g
-      | none => none
+  let precompiled ← t.precompiledUsage code
   let (gl, gm, gc) := (t.computePhase.gasLimit, t.computePhase.gasMax, t.computePhase.gasCredit)
   let (gl, gm, gc) ← match precompiled with
     | none => pure (gl, gm, gc)

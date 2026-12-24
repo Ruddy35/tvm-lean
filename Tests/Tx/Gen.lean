@@ -30,10 +30,10 @@ def withBlackhole (cfg : Cell) (addr : BitString) : Cell :=
 
 /-- The configuration with parameter 45 (`precompiled_contracts_config#c0`) listing the code hashes
 with their `gas_usage`. -/
-def withPrecompiled (cfg : Cell) (list : List (Cell × Nat)) : Cell := Id.run do
+def withPrecompiled (cfg : Cell) (list : List (Cell × Nat)) (tail : BitString := #[]) : Cell := Id.run do
   let mut root : Option Cell := none
   for (code, g) in list do
-    match dictSetBuilderWithCells root (bytesToBits code.hashBytes) { bits := natToBits 0xb0 8 ++ natToBits g 64, refs := #[] } .set with
+    match dictSetBuilderWithCells root (bytesToBits code.hashBytes) { bits := natToBits 0xb0 8 ++ natToBits g 64 ++ tail, refs := #[] } .set with
     | .ok (r, _, _, _) => root := r
     | .error _ => pure ()
   let p45 := (({} : W).uint 0xc0 8).maybeRef root |>.cell
