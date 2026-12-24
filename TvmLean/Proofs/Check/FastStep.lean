@@ -1,4 +1,5 @@
 import TvmLean.Proofs.Check.Framed
+import TvmLean.Proofs.Check.FastDispatch
 import TvmLean.Proofs.Exec.FineStep
 import TvmLean.Proofs.Exec.FineDict
 import TvmLean.Proofs.Exec.FineMinMax
@@ -40,67 +41,6 @@ outcome is no `if` of written-out states.
 namespace TvmLean.Check
 
 open Lean Meta Elab Tactic
-
-theorem good_of_none {P : Option Cell → Prop} {A : Cell → Cell → Prop} {cs : CommittedState} (h : cs.committed = false) :
-    cs.committed = true → P (some cs.c4) ∧ A cs.c4 cs.c5 := fun h' => absurd (h.symm.trans h') Bool.false_ne_true
-
-theorem good_of_commit {P : Option Cell → Prop} {A : Cell → Cell → Prop} {cs : CommittedState}
-    (h : P (some cs.c4) ∧ A cs.c4 cs.c5) : cs.committed = true → P (some cs.c4) ∧ A cs.c4 cs.c5 := fun _ => h
-
-/-- A result that commits nothing more than `cs` keeps `P` if `cs` does. -/
-theorem keeps_of_cstate {P : Option Cell → Prop} {cs : CommittedState}
-    (h : cs.committed = true → P (some cs.c4) ∧ SafeActs cs.c5) (r : StepResult) (hr : r.state.cstate = cs) :
-    Keeps P r := by
-  intro h'
-  rw [hr] at h' ⊢
-  exact h h'
-
-theorem keepsActs_of_cstate {P : Option Cell → Prop} {A : Cell → Cell → Prop} {cs : CommittedState}
-    (h : cs.committed = true → P (some cs.c4) ∧ A cs.c4 cs.c5) (r : StepResult) (hr : r.state.cstate = cs) :
-    KeepsActs P A r := by
-  intro h'
-  rw [hr] at h' ⊢
-  exact h h'
-
-/-- A result that commits nothing more than `cs`, which nothing committed, satisfies `MapsTo`. -/
-theorem mapsTo_of_cstate_none {κ : Kept} {Q : Int → Cell → Cell → Prop} {cs : CommittedState} (h : cs.committed = false)
-    (r : StepResult) (hr : r.state.cstate = cs) : MapsTo κ Q r :=
-  mapsTo_of_not_committed r (by rw [hr]; exact h)
-
-/-- A result that commits nothing more than `cs` satisfies `MapsTo` if `Q` holds of `cs` with any exit code. -/
-theorem mapsTo_of_cstate {κ : Kept} {Q : Int → Cell → Cell → Prop} {cs : CommittedState}
-    (h : ∀ x, Q x cs.c4 cs.c5) (r : StepResult) (hr : r.state.cstate = cs) : MapsTo κ Q r := by
-  intro _
-  rw [hr]
-  exact h _
-
-/-- What the exploration of the behaviour map (TvmLean/Proofs/Check/Map.lean, goals `MapsTo`) is told by a fast
-step: its predicate `Q` is a variable whose cases it collects. -/
-structure MapHooks where
-  /-- A proof of `∀ x, Q x c4 c5` for the goal `t` and the state `c4`, `c5` that a `COMMIT` of the path committed. -/
-  commit : (t c4 c5 : Expr) → MetaM Expr
-  /-- An exception that ends the run of the goal's predicate, with the number `e` (an `Int`), under the
-  hypotheses of the current context. -/
-  dead : (e : Expr) → MetaM Unit
-  /-- How many ends there are, and back to as many (a step that fails did not say anything). -/
-  mark : IO Nat
-  reset : Nat → IO Unit
-
-initialize mapHooks : IO.Ref (Option MapHooks) ← IO.mkRef none
-
-/-- Says to the map (`MapHooks.dead`) that a run ends with the exception `e`, if `pred` is that of a map. -/
-def sayDead (pred e : Expr) : MetaM Unit := do
-  if pred.isAppOf ``MapsTo then
-    if let some h ← mapHooks.get then h.dead e
-
-/-- `MapHooks.mark`, `MapHooks.reset`, of the map if there is one. -/
-def deadMark : IO Nat := do
-  match ← mapHooks.get with
-  | some h => h.mark
-  | none => return 0
-
-@[inherit_doc deadMark] def deadReset (n : Nat) : IO Unit := do
-  if let some h ← mapHooks.get then h.reset n
 
 /-- The simplifier of the steps: the lemmas and procedures of `check_step_simp` with the hints. -/
 structure StepSimp where
@@ -146,7 +86,7 @@ def codeFacts (code : Expr) : MetaM CodeFacts := do
   let bitsE ← mkAppM ``Slice.bitsRemaining #[code]
   let opE ← mkAppM ``Slice.opcode24 #[code]
   let all ← timed "code by the kernel" (do
-    Exec.kernelEq (← mkAppM ``Prod.mk #[bitsE, ← mkAppM ``Prod.mk #[opE, decodeE]])
+    closedEq (← mkAppM ``Prod.mk #[bitsE, ← mkAppM ``Prod.mk #[opE, decodeE]])
       (← mkAppM ``Prod.mk #[mkNatLit b, ← mkAppM ``Prod.mk #[opcode, decE]]))
   let parts ← mkAppOptM ``Framed.code_facts #[code, mkNatLit b, opcode, decE, all]
   let hbits ← mkAppM ``And.left #[parts]
@@ -165,9 +105,7 @@ def codeFacts (code : Expr) : MetaM CodeFacts := do
   let hv ← mkExpectedTypeHint (← mkEqRefl (mkNatLit version))
     (← mkEq (mkApp2 (mkConst ``Framed.versionIn) ranges opcode) (mkNatLit version))
   let verEq ← mkAppOptM ``Framed.version_of_opcode #[code, opcode, mkNatLit version, hop, hv]
-  let tag ← match ← cellPath? cellE with
-    | some (root, path) => pure (posTag (toString root) path sv.bitPos sv.refPos)
-    | none => pure (posTag ("_" ++ (instrAt sv).replace "|" "/") [] sv.bitPos sv.refPos)
+  let tag ← placeTag cellE sv
   let f : CodeFacts := { instr := iE, rest := restE, bitsNe, verEq, version, dec, tag }
   codeFactsCache.modify (·.insert code f)
   return f
@@ -194,20 +132,18 @@ def endFacts (code : Expr) : MetaM EndFacts := do
   let some (cellE, _, _) ← Exec.sliceParts? code | throwError "check_fast_step: the code is not a slice"
   let sv ← codeValue code
   unless sv.bitsRemaining == 0 do throwError "check_fast_step: not the end of a cell"
-  let bits ← Exec.kernelEq (← mkAppM ``Slice.bitsRemaining #[code]) (mkNatLit 0)
-  let hrefs ← Exec.kernelEq (← mkAppM ``Slice.refsRemaining #[code]) (mkNatLit sv.refsRemaining)
-  let tag ← match ← cellPath? cellE with
-    | some (root, path) => pure (posTag (toString root) path sv.bitPos sv.refPos)
-    | none => pure (posTag ("_" ++ instrAt sv) [] sv.bitPos sv.refPos)
+  let bits ← closedEq (← mkAppM ``Slice.bitsRemaining #[code]) (mkNatLit 0)
+  let hrefs ← closedEq (← mkAppM ``Slice.refsRemaining #[code]) (mkNatLit sv.refsRemaining)
+  let tag ← placeTag cellE sv
   let f ← if sv.refsRemaining == 0 then pure { bits, refs := hrefs, next := none, tag } else do
     let refs ← mkAppM ``Framed.ne_zero_of_eq_ne
       #[hrefs, ← Exec.decideProof (← mkAppM ``Ne #[mkNatLit sv.refsRemaining, mkNatLit 0])]
     if sv.cell.refs[sv.refPos]!.special then throwError "check_fast_step: a library of the code"
     let c ← mkAppOptM ``getElem! #[none, none, none, none, none, none, ← mkAppM ``Cell.refs #[cellE], mkNatLit sv.refPos]
-    let size ← Exec.kernelEq (← mkAppM ``Array.size #[← mkAppM ``Cell.refs #[cellE]]) (mkNatLit sv.cell.refs.size)
+    let size ← closedEq (← mkAppM ``Array.size #[← mkAppM ``Cell.refs #[cellE]]) (mkNatLit sv.cell.refs.size)
     let pos ← Exec.decideProof (← mkAppM ``LT.lt #[mkNatLit sv.refPos, mkNatLit sv.cell.refs.size])
     let hpos ← mkAppM ``Nat.lt_of_lt_of_eq #[pos, ← mkEqSymm size]
-    let special ← Exec.kernelEq (← mkAppM ``Cell.special #[c]) (mkConst ``Bool.false)
+    let special ← closedEq (← mkAppM ``Cell.special #[c]) (mkConst ``Bool.false)
     pure { bits, refs, next := some (c, hpos, special), tag }
   endFactsCache.modify (·.insert code f)
   return f
@@ -249,11 +185,6 @@ def stateField (f : Name) (s : Expr) : MetaM Expr := do
     let some u ← withTransparency .default (unfoldDefinition? s') | throwError "check_fast_step: the state {s'}"
     e ← projTerm (mkApp e.appFn! (← whnfCore u.headBeta))
   throwError "check_fast_step: the state is not written out"
-
-/-- A proof by `rfl` of `a = b`, checked. -/
-def rflProof (a b : Expr) : MetaM Expr := do
-  unless ← withTransparency .default (isDefEq a b) do throwError "check_fast_step: {a} is not {b}"
-  mkExpectedTypeHint (← mkEqRefl b) (← mkEq a b)
 
 /-- A proof of `mll = none → s.librariesMissed = #[]`: none is noted, or what the loads of the step
 (`Framed.Fine.loads`) say of it. -/
@@ -373,7 +304,7 @@ numbers read from bits. -/
 def decideCond (c : Expr) : MetaM (Option (Bool × Expr)) := do
   if let some r ← decideByHyps c then return some r
   unless isArith c do return none
-  let facts := (← Exec.readBitsBounds c).map (·.1)
+  let facts := (← timed "readBitsBounds" (Exec.readBitsBounds c)).map (·.1)
   if let some h ← omegaLinked? (mkNot c) facts then return some (false, h)
   if let some h ← omegaLinked? c facts then return some (true, h)
   return none
@@ -731,21 +662,92 @@ def isValueCtor (v : Expr) : MetaM Bool := do
   let some (.ctorInfo c) := (← getEnv).find? n | return false
   return c.induct == ``Value
 
-/-- Whether every branch of the outcome `x` is an exception. -/
-def onlyErrors (x : Expr) : (depth : Nat := 32) → MetaM Bool
-  | 0 => return false
-  | depth + 1 => do
-    if x.isAppOfArity ``ite 5 then return (← onlyErrors (x.getArg! 3) depth) && (← onlyErrors (x.getArg! 4) depth)
-    unless x.isAppOfArity ``Prod.mk 4 do return false
-    return (← whnfR (x.getArg! 2)).isAppOfArity ``Except.error 3
-
 /-- The outcomes of instructions on stacks without a specification, once computed: theorems over any state
 and any arguments of the entries (`derivedSpec`), by their statement's left side. -/
 initialize derivedSpecs : IO.Ref (Std.HashMap Expr (Expr × Expr)) ← IO.mkRef {}
 
+theorem run_bind_error {α β : Type} {m : ExceptT Excno (StateM VmState) α} {f : α → ExceptT Excno (StateM VmState) β}
+    {s s' : VmState} {e : Excno} (h : ExceptT.run m s = (.error e, s')) : ExceptT.run (m >>= f) s = (.error e, s') := by
+  have hb : ExceptT.run (m >>= f) s = ExceptT.bindCont f (ExceptT.run m s).1 (ExceptT.run m s).2 := rfl
+  rw [hb, h]; rfl
+
+theorem run_bind_ok {α β : Type} {m : ExceptT Excno (StateM VmState) α} {f : α → ExceptT Excno (StateM VmState) β}
+    {s s' : VmState} {a : α} {r : Except Excno β × VmState} (h : ExceptT.run m s = (.ok a, s'))
+    (h' : ExceptT.run (f a) s' = r) : ExceptT.run (m >>= f) s = r := by
+  have hb : ExceptT.run (m >>= f) s = ExceptT.bindCont f (ExceptT.run m s).1 (ExceptT.run m s).2 := rfl
+  rw [hb, h, ← h']; rfl
+
+/-- The outcome `(.ok a, s')` or `(.error e, s')` of the program `m` from the state `s` (written out), with the proof, if
+it has one that does not depend on the values: its operations one after another by the lemmas of the steps, what
+follows an operation looked at only once its outcome is known. -/
+def runProgram (simps : StepSimp) (α m s : Expr) : (depth : Nat) → MetaM (Option (Expr × Expr))
+  | 0 => return none
+  | depth + 1 => do
+    let m ← whnfCore m
+    -- `ExceptT.run m s`, as the lemmas of the steps have it
+    let runOf (m : Expr) : Expr := mkApp5 (mkConst ``ExceptT.run [0, 0]) (mkConst ``Excno)
+      (mkApp (mkConst ``StateM [0]) (mkConst ``VmState)) α m s
+    if m.isAppOfArity ``Bind.bind 6 then
+      let f := m.appArg!
+      let some (r, h) ← runProgram simps (m.getArg! 2) (m.getArg! 4) s depth | return none
+      let res := r.getArg! 2
+      let s' := r.getArg! 3
+      if res.isAppOfArity ``Except.ok 3 then
+        let some (r', h') ← runProgram simps α (mkApp f res.appArg!).headBeta s' depth | return none
+        return some (r', ← mkAppOptM ``run_bind_ok #[none, none, m.getArg! 4, f, s, s', res.appArg!, r', h, h'])
+      let h ← mkAppOptM ``run_bind_error #[none, none, m.getArg! 4, f, s, s', res.appArg!, h]
+      let some (_, _, rhs) := (← instantiateMVars (← inferType h)).eq? | return none
+      return some (rhs, h)
+    if m.isAppOfArity ``ite 5 then
+      let c ← simps.run (m.getArg! 1)
+      let lem ← if c.expr.isConstOf ``True then mkAppOptM ``if_pos #[none, m.getArg! 2, ← mkOfEqTrue (← c.getProof), none, m.getArg! 3, m.getArg! 4]
+        else if c.expr.isConstOf ``False then mkAppOptM ``if_neg #[none, m.getArg! 2, ← mkOfEqFalse (← c.getProof), none, m.getArg! 3, m.getArg! 4]
+        else return none
+      let some (r, h) ← runProgram simps α (if c.expr.isConstOf ``True then m.getArg! 3 else m.getArg! 4) s depth | return none
+      let motive ← withLocalDeclD `m (← inferType m) fun x => mkLambdaFVars #[x] (runOf x)
+      return some (r, ← mkEqTrans (← mkCongrArg motive lem) h)
+    let e := runOf m
+    let r ← simps.run e
+    let some (x, h) ← ends r.expr (← r.getProof) 8
+      | if check.debug.get (← getOptions) then progressLine s!"  the program goes on with {r.expr.isMData} {r.expr.getAppFn.constName?} {r.expr.getAppNumArgs} {← Check.ends m!"{← ppExpr r.expr}"}"
+        return none
+    return some (x, ← mkExpectedTypeHint h (← mkEq e x))
+where
+  /-- The outcome `x`, `h : _ = x`, as one pair: the conditions left in it decided. -/
+  ends (x h : Expr) : (depth : Nat) → MetaM (Option (Expr × Expr))
+    | 0 => return none
+    | depth + 1 => do
+      let x := (← instantiateMVars x).consumeMData
+      if x.isAppOfArity ``ite 5 then
+        let c := x.getArg! 1
+        if let some p ← dischargeProp? c then
+          return ← ends (x.getArg! 3) (← mkEqTrans h (← mkAppOptM ``if_pos #[c, x.getArg! 2, p, none, x.getArg! 3, x.getArg! 4])) depth
+        if let some p ← dischargeProp? (mkNot c) then
+          return ← ends (x.getArg! 4) (← mkEqTrans h (← mkAppOptM ``if_neg #[c, x.getArg! 2, p, none, x.getArg! 3, x.getArg! 4])) depth
+        return none
+      unless x.isAppOfArity ``Prod.mk 4 do return none
+      let res ← whnfR (x.getArg! 2)
+      unless res.isAppOfArity ``Except.ok 3 || res.isAppOfArity ``Except.error 3 do return none
+      return some (mkAppN x.getAppFn (x.getAppArgs.set! 2 res), h)
+
+/-- The outcome of the run `lhs` (`ExceptT.run (execInstr i) S`), if it is an exception whatever the values are. -/
+def refusal? (simps : StepSimp) (lhs : Expr) : MetaM (Option (Expr × Expr)) := do
+  let args := lhs.getAppArgs
+  unless args.size == 5 do return none
+  let some (e, first) ← dispatched? lhs | return none
+  let m := e.getArg! 3
+  let some (r, h) ← runProgram simps args[2]! m args[4]! 64 | return none
+  unless (r.getArg! 2).isAppOfArity ``Except.error 3 do return none
+  let pf ← mkEqTrans first (← mkExpectedTypeHint h (← mkEq e r))
+  return some (r, ← mkExpectedTypeHint pf (← mkEq lhs r))
+
+/-- The runs (`derivedSpec`: any state, any arguments of the entries) that are not an exception for the types of the
+entries: not simplified again. -/
+initialize notRefused : IO.Ref (Std.HashSet Expr) ← IO.mkRef {}
+
 /-- The outcome of the instruction `i` from the state `S` by its handler, when it is an exception: an
 instruction on a stack no specification is about, as an integer where it takes a slice. It is
-computed by the lemmas of the steps once, for the kinds of the three entries on top of any stack and
+computed by the lemmas of the steps once, for the kinds of the six entries on top of any stack and
 any state, as a theorem (`derivedSpecs`) that every other path with such entries uses. `run i S'` is
 `ExceptT.run (execInstr i) S'`. -/
 def derivedSpec (simps : StepSimp) (run : Expr → Expr) (S : Expr) : MetaM (Option Simp.Result) := do
@@ -753,18 +755,19 @@ def derivedSpec (simps : StepSimp) (run : Expr → Expr) (S : Expr) : MetaM (Opt
   -- the entries on top, taken apart: the constructor applied and its argument
   let mut wraps : Array ((Expr → Expr) × Option Expr) := #[]
   let mut stk := stack
-  for _ in [0:3] do
+  for _ in [0:6] do
     unless stk.isAppOfArity ``Array.push 3 do break
     let v ← whnfR stk.appArg!
-    let w ← if v.isConst then pure ((fun _ : Expr => v), none)
+    -- (a constant, a small number of the code: as they are)
+    let w ← if v.isConst || (v.isAppOfArity ``Value.int 1 && !v.hasFVar && !v.hasMVar) then pure ((fun _ : Expr => v), none)
       else if v.isAppOfArity ``Value.int 1 then
         let iv ← whnfR v.appArg!
         if iv.isConst then pure ((fun _ : Expr => mkApp v.appFn! iv), none)
         else if iv.isAppOfArity ``IntVal.num 1 then
           pure ((fun x : Expr => mkApp v.appFn! (mkApp iv.appFn! x)), some iv.appArg!)
-        else return none
+        else pure ((fun x : Expr => mkApp v.appFn! x), some iv)
       else if v.getAppNumArgs == 1 && (← isValueCtor v) then pure ((fun x : Expr => mkApp v.appFn! x), some v.appArg!)
-      else return none
+      else pure ((fun x : Expr => x), some v)
     wraps := wraps.push w
     stk := stk.appFn!.appArg!
   if wraps.isEmpty then return none
@@ -790,13 +793,15 @@ def derivedSpec (simps : StepSimp) (run : Expr → Expr) (S : Expr) : MetaM (Opt
       return some { expr := rhs.beta actual, proof? := some pf }
     if let some (rhs, lem) := (← derivedSpecs.get)[key]? then
       if (← getEnv).contains lem.constName! then return ← use rhs lem
-    let r ← simps.run lhs
-    unless ← onlyErrors r.expr do return none
-    let ty ← mkForallFVars xs (← mkEq lhs r.expr)
-    let lem := mkConst (← mkAuxLemma [] ty (← mkLambdaFVars xs (← r.getProof)))
-    let rhs ← mkLambdaFVars xs r.expr
-    derivedSpecs.modify (·.insert key (rhs, lem))
-    use rhs lem
+    if (← notRefused.get).contains key then return none
+    if let some (rhs, pf) ← timed "refusal" (refusal? simps lhs) then
+      let lem := mkConst (← withOptions (Elab.async.set · true) do
+        mkAuxLemma [] (← mkForallFVars xs (← mkEq lhs rhs)) (← mkLambdaFVars xs pf))
+      let rhs ← mkLambdaFVars xs rhs
+      derivedSpecs.modify (·.insert key (rhs, lem))
+      return ← use rhs lem
+    notRefused.modify (·.insert key)
+    return none
 
 /-- The cases of the value `v` (of `Value` or `IntVal`) in the goal, with the equation of each. -/
 def valueCases (g : MVarId) (v : Expr) : MetaM (List MVarId) := g.withContext do
@@ -804,77 +809,6 @@ def valueCases (g : MVarId) (v : Expr) : MetaM (List MVarId) := g.withContext do
     return ((← g.cases v.fvarId!).map (·.mvarId)).toList
   let (fvs, g) ← g.generalize #[{ expr := v, xName? := `v, hName? := `hv }]
   return ((← g.cases fvs[0]!).map (·.mvarId)).toList
-
-/-- That the committed state `cs` satisfies the invariant `P` and the condition `acts` on the data and the actions. -/
-def goodType (P acts cs : Expr) : MetaM Expr := do
-  let field (n : Name) : MetaM Expr := projTerm (mkApp (mkConst n) cs)
-  let c4 ← field ``CommittedState.c4
-  mkAppM ``And #[(mkApp P (← mkAppM ``Option.some #[c4])).headBeta,
-    (mkApp2 acts c4 (← field ``CommittedState.c5)).headBeta]
-
-/-- A proof of `cs.committed = true → P (some cs.c4) ∧ acts cs.c4 cs.c5`, when nothing was committed or a hypothesis
-says it (`proveGood` made it one). -/
-def goodState (P acts cs : Expr) (_args : Array Syntax) : MetaM (Option Expr) := do
-  let committed := mkApp (mkConst ``CommittedState.committed) cs
-  if cs.isConstOf ``CommittedState.empty || (← whnfR (← projTerm committed)).isConstOf ``Bool.false then
-    return ← mkAppOptM ``good_of_none #[P, acts, cs, ← rflProof committed (mkConst ``Bool.false)]
-  let ty ← goodType P acts cs
-  for d in ← getLCtx do
-    if d.isImplementationDetail then continue
-    if ← withReducible (isDefEq d.type ty) then return ← mkAppOptM ``good_of_commit #[P, acts, cs, d.toExpr]
-  return none
-
-/-- `goodType` of a state a `COMMIT` commits, with its proof (`commitPath`). -/
-def proveGood (P acts cs : Expr) (args : Array Syntax) : TacticM (Expr × Expr) := do
-  let ty ← goodType P acts cs
-  let m ← mkFreshExprSyntheticOpaqueMVar (← mkArrow (mkConst ``True) ty)
-  if (← timed "the state committed" (commitPath m.mvarId! args "" none)).isSome then
-    throwError "check_fast_step: the state committed is not shown good"
-  return (ty, mkApp (← instantiateMVars m) (mkConst ``True.intro))
-
-/-- What the goal `t` (`Keeps`, `KeepsActs`) asks of the data and the action list committed. -/
-def actsOf (t : Expr) : Expr :=
-  if t.isAppOfArity ``KeepsActs 3 then t.getArg! 1 else mkLambda `c4 .default (mkConst ``Cell) (mkConst ``SafeActs)
-
-/-- What is to be known of the state `cs` that a `COMMIT` committed, for the goal `t`, with its proof
-(`proveGood`; of a map, `MapHooks.commit`). -/
-def committedGood (t cs : Expr) (args : Array Syntax) : TacticM (Expr × Expr) := do
-  unless t.isAppOfArity ``MapsTo 3 do return ← proveGood (t.getArg! 0) (actsOf t) cs args
-  let some hooks ← mapHooks.get | throwError "check_fast_step: a map without its exploration"
-  let c4 ← projTerm (mkApp (mkConst ``CommittedState.c4) cs)
-  let c5 ← projTerm (mkApp (mkConst ``CommittedState.c5) cs)
-  let pf ← hooks.commit t c4 c5
-  let ty ← withLocalDeclD `x (mkConst ``Int) fun x => mkForallFVars #[x] (mkApp3 (t.getArg! 1) x c4 c5)
-  return (ty, pf)
-
-/-- `∀ r, r.state.cstate = cs → pred r` for the goal `t` by `h`, which `committedGood` made of `cs`. -/
-def deadOfGood (t cs h : Expr) : MetaM Expr := do
-  if t.isAppOfArity ``MapsTo 3 then
-    return ← mkAppOptM ``mapsTo_of_cstate #[t.getArg! 0, t.getArg! 1, cs, h]
-  let P := t.getArg! 0
-  let good ← mkAppOptM ``good_of_commit #[P, actsOf t, cs, h]
-  if t.isAppOfArity ``KeepsActs 3 then mkAppOptM ``keepsActs_of_cstate #[P, actsOf t, cs, good]
-  else mkAppOptM ``keeps_of_cstate #[P, cs, good]
-
-/-- `∀ r, r.state.cstate = cs → pred r` for the goal `t`, when nothing was committed or a hypothesis
-(`committedGood` made it one) says what is to be known of `cs`. -/
-def deadOf? (t cs : Expr) (args : Array Syntax) : MetaM (Option Expr) := do
-  let P := t.getArg! 0
-  if t.isAppOfArity ``MapsTo 3 then
-    let committed := mkApp (mkConst ``CommittedState.committed) cs
-    if cs.isConstOf ``CommittedState.empty || (← whnfR (← projTerm committed)).isConstOf ``Bool.false then
-      return ← mkAppOptM ``mapsTo_of_cstate_none #[P, t.getArg! 1, cs, ← rflProof committed (mkConst ``Bool.false)]
-    let c4 ← projTerm (mkApp (mkConst ``CommittedState.c4) cs)
-    let c5 ← projTerm (mkApp (mkConst ``CommittedState.c5) cs)
-    for d in ← getLCtx do
-      if d.isImplementationDetail then continue
-      let .forallE _ _ b _ := d.type | continue
-      unless b.isApp && b.getAppFn == (t.getArg! 1).getAppFn do continue
-      if (← instantiateMVars b) == mkApp3 (t.getArg! 1) (.bvar 0) c4 c5 then return ← deadOfGood t cs d.toExpr
-    return none
-  let some good ← goodState P (actsOf t) cs args | return none
-  if t.isAppOfArity ``KeepsActs 3 then mkAppOptM ``keepsActs_of_cstate #[P, actsOf t, cs, good]
-  else mkAppOptM ``keeps_of_cstate #[P, cs, good]
 
 /-- For the continuation `cc` at the end of the condition or of the body of a loop: the theorem of the step
 (TvmLean/Proofs/Exec/FineStep.lean), the continuation it runs again, and whether a number on the stack decides. -/
@@ -1193,6 +1127,20 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
     unless ← noSpec.get do throw ex
     out.set #[]
     deadReset mark
+    -- no specification for such a stack: the instruction's own exception, whatever the entries unknown are
+    let s ← saveState
+    try
+      let pf ← outcomes rule facts.rest facts.tag fun e => do
+        let some r ← timed "derivedSpec" (derivedSpec simps (mkApp e.appFn!) e.appArg!)
+          | throwError "check_fast_step: no exception for {facts.instr}"
+        return r
+      finish pf
+      return
+    catch ex =>
+      s.restore
+      deadReset mark
+      if check.debug.get (← getOptions) then progressLine s!"  {← ends ex.toMessageData}"
+    out.set #[]
     -- a value of a kind the run does not know among those the instruction takes: its cases, the step
     -- taken in each (most end at once: the instruction takes one kind)
     for v in inert.extract 0 4 do
@@ -1219,12 +1167,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
           gs := gs ++ r
         setGoals gs
         return
-    -- no specification for such a stack: the instruction's own exception
-    let pf ← outcomes rule facts.rest facts.tag fun e => do
-      let some r ← timed "derivedSpec" (derivedSpec simps (mkApp e.appFn!) e.appArg!)
-        | throwError "check_fast_step: no specification, nor an exception, for {facts.instr} on {(inert.extract 0 3).toList}"
-      return r
-    finish pf
+    throwError "check_fast_step: no specification, nor an exception, for {facts.instr} on {(inert.extract 0 3).toList}"
 
 register_option check.fastStep : Bool := {
   defValue := true

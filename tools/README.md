@@ -214,6 +214,13 @@ TvmLean/Proofs/Check/Loops.lean):
   an invariant can speak of a dictionary of the data through its map (`Dict.value`, `Dict.WF`);
 * calls with arguments and return values (`CALLXARGS`, `RETARGS`, `CALLDICT`), configuration
   parameters (`CONFIGPARAM` of an unknown configuration);
+* fees (`GETGASFEE`, `GETFORWARDFEE`, `GETSTORAGEFEE`, ...): any integer, or an exception
+  (TvmLean/Proofs/Exec/FramedFees.lean): the run does not know the prices of the configuration;
+* a write to a dictionary known to be well formed: the root it leaves, with the equation that says what it maps
+  (TvmLean/Proofs/Exec/FineDict.lean); to the empty one, if the invariant speaks of no map: any root;
+* after a `COMMIT` the state committed is shown good once: an exception of any later instruction ends the path there
+  (TvmLean/Proofs/Check/Committed.lean), and at a cut the data committed is a variable that satisfies the invariant, so the
+  paths a wallet has before it commits meet after it;
 * the invariant of a loop is found by running it (`exploreLoop`, TvmLean/Proofs/Check/Tactic.lean, and
   TvmLean/Proofs/Check/AutoLoop.lean): first every stack entry is taken to be the same at every iteration; an
   entry a path brings back changed becomes any value of the shapes seen (`null`, an integer, a cell, a slice, ...),

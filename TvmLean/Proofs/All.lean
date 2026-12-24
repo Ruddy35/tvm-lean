@@ -253,6 +253,10 @@ import TvmLean.Proofs.Check.DataHolds
 import TvmLean.Proofs.Exec.FineStep
 import TvmLean.Proofs.Exec.JoinFuel
 import TvmLean.Proofs.Check.Conds
+import TvmLean.Proofs.Check.CodePos
+import TvmLean.Proofs.Check.CodeEq
+import TvmLean.Proofs.Check.FastDispatch
+import TvmLean.Proofs.Check.Committed
 import TvmLean.Proofs.Check.Disch
 import TvmLean.Proofs.Check.CodeValue
 import TvmLean.Proofs.Check.FastStep
