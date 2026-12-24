@@ -1208,7 +1208,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
         | _ => pure false
       if !known then
         if let some hF ← framedOf? i (← field `stack) isMap then
-          replaceMainGoal (← foundStep g pred S fuel facts.instr facts.rest hat hF hr hm predDead facts.tag)
+          replaceMainGoal (← foundStep g pred S fuel facts.instr facts.rest hat hF hr hm predEnds facts.tag)
           return
   -- `COMMIT`: `c4` and `c5` are committed, shown good now, or an exception
   if (facts.instr.find? (·.isConstOf ``TonEnvInstr.commit)).isSome then

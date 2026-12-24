@@ -169,13 +169,13 @@ where
   hgives' : Expr := mkFVar hgives
 
 /-- The step of the run in the goal `g` (its predicate `pred`, its state `S` written out, its steps `fuel`) by
-`Framed.runWith_framed_any`: `hF` is `framedOf?` of the instruction `iE`, `hat`, `hr`, `hm`, `predDead` what a fast step knows of
+`Framed.runWith_framed_any`: `hF` is `framedOf?` of the instruction `iE`, `hat`, `hr`, `hm`, `ends` what a fast step knows of
 the state (TvmLean/Proofs/Check/FastStep.lean). The runs from each stack the instruction may leave. -/
-def foundStep (g : MVarId) (pred S fuel iE rest hat hF hr hm predDead : Expr) (tag : Name) : TacticM (List MVarId) := do
+def foundStep (g : MVarId) (pred S fuel iE rest hat hF hr hm ends : Expr) (tag : Name) : TacticM (List MVarId) := do
   let fields := getStructureFields (← getEnv) ``VmState
   let hc2 ← mkEqRefl (mkConst ``Continuation.excQuit)
   let hc2 ← mkExpectedTypeHint hc2 (← mkEq (← mkAppM ``Regs.c2 #[← mkAppM ``VmState.regs #[S]]) (mkConst ``Continuation.excQuit))
-  let rule ← mkAppM ``Framed.runWith_framed_any #[hat, hF, hc2, hr, hm, predDead]
+  let rule ← mkAppOptM ``Framed.runWith_framed_any #[none, none, none, none, none, none, hat, hF, hc2, hr, hm, pred, ends]
   let rule := mkApp rule fuel
   -- the runs after it, their state written out
   let .forallE _ hokTy _ _ ← whnfR (← inferType rule) | throwError "check_found: the theorem"
@@ -188,6 +188,7 @@ def foundStep (g : MVarId) (pred S fuel iE rest hat hF hr hm predDead : Expr) (t
       args := args.set! i v
     let some i := fields.idxOf? `steps | throwError "check_found: no field steps"
     args := args.set! i (← mkAppM ``HAdd.hAdd #[args[i]!, mkNatLit 1])
+    unless body.isApp && body.appArg!.isAppOfArity ``VmState.runWith 3 do throwError "check_found: the theorem's runs"
     let run := body.appArg!
     let goal := mkApp pred (mkApp3 run.getAppFn (run.getArg! 0) xs[5]! (mkAppN S.getAppFn args))
     mkForallFVars xs goal
