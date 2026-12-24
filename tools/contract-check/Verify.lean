@@ -19,13 +19,15 @@ in its place. For each theorem, `<params>` the number of the invariant's paramet
   `ReachableWhile.good_rule`, and `obeys`, `obeys_tickTock` what the lemmas `emulate_obeys`, `emulateTickTock_obeys` of
   the same namespace conclude, for one rule); `runs_*` a `RunsKeep`/`RunsKeepActs` of `<namespace>.code` from the stack of its kind of transaction, or a
   `RunsRule` in the environments of its kind;
+* no declaration left in the module rests on `sorry`, used by these theorems or not (nor one of the modules of
+  its directory that it imports: `--split` compiles the runs beside it);
 * `current_data`: the witnesses of its `∃` are printed (the values of the parameters).
 
 `--recheck`: every declaration of the module sent to the kernel again (`Lean.Environment.replay`): an
 `Inv.lean` can turn the kernel off (`debug.skipKernelTC`).
 
-Output, one line per fact: `ok <theorem> <axioms>`, `value <parameter> <term>`, `bad <theorem> <why>`; the exit
-status is 0 if every line is `ok`.
+Output, one line per fact: `ok <theorem> <axioms>`, `value <parameter> <term>`, `bad <theorem> <why>`, `ok module
+<declarations looked at>` or `bad module <the declaration on sorry>`; the exit status is 0 if no line is `bad`.
 -/
 
 open Lean Meta
@@ -37,6 +39,24 @@ def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 /-- The axioms the constant rests on. -/
 def axiomsOf (env : Environment) (n : Name) : Array Name :=
   (((CollectAxioms.collect n).run env).run {}).2.axioms
+
+/-- The constants declared in the module and in the modules of its directory that it imports. -/
+def ownConstants (env : Environment) (mod : Name) : Array Name := Id.run do
+  let mut own := #[]
+  for m in env.header.moduleNames, data in env.header.moduleData do
+    if m == mod || (!mod.getPrefix.isAnonymous && m.getPrefix == mod.getPrefix) then own := own ++ data.constNames
+  return own
+
+/-- What of the constants `own` rests on `sorry`, if anything does: those that use `sorryAx` themselves are named. -/
+def restsOnSorry (env : Environment) (own : Array Name) : Option String := Id.run do
+  let axs := ((own.forM CollectAxioms.collect).run env |>.run {}).2.axioms
+  unless axs.contains ``sorryAx do return none
+  let direct := own.filter fun n => match env.find? n with
+    | some ci => ci.type.getUsedConstants.contains ``sorryAx ||
+      ((ci.value? (allowOpaque := true)).any (·.getUsedConstants.contains ``sorryAx))
+    | none => false
+  if direct.isEmpty then return some "a declaration it uses rests on `sorry`"
+  return some s!"the declaration {direct[0]!} rests on `sorry`{if direct.size > 1 then s!" ({direct.size} do)" else ""}"
 
 /-- The statement of `reachable`, after the parameters, against the lemma it comes from: the binders of
 the lemma are those of the statement, but `C` (the constant `code`), those the statement does not
@@ -193,6 +213,10 @@ def run (args : List String) : IO UInt32 := do
               IO.println s!"value {x} {((toString s.1).replace "\n" " ").take 400}"
     | some _ => bad := true; fail "it is not a theorem"
     | none => bad := true; fail "there is no such theorem"
+  let own := ownConstants env (toName mod)
+  match restsOnSorry env own with
+  | some why => bad := true; IO.println s!"bad module {why}"
+  | none => IO.println s!"ok module {own.size} declarations, none on `sorry`"
   if recheck then
     let names ← match env.getModuleIdx? (toName mod) with
       | some i => pure (env.header.moduleData[i.toNat]!)

@@ -165,6 +165,29 @@ def sorry_is_no_proof():
 
 
 @test()
+def sorry_left_in_the_module():
+    # a declaration on `sorry` that no theorem checked uses: in the Inv file, and one of a run left behind
+    f = inv("left", SIMPLE_INV.format(p="key", extra="theorem left_open : 1 = 2 := sorry"))
+    check(SIMPLE, f, "--only", "runs_tt", "--name", "Left", code=1,
+          want=("NOT PROVED", "module: the declaration .*left_open rests on `sorry`"), never=("runs_tt: ",))
+    check(SIMPLE, f, "--only", "runs_tt", "--name", "Left", "--split", code=1, want=("NOT PROVED", "module: .*left_open"))
+
+
+@test()
+def a_loop_leaves_no_sorry():
+    """A loop is run first to see what its iterations change, the paths out of it admitted: nothing of that run stays,
+    no message and no declaration."""
+    # SETCP0; s3 PUSH (the message's value); WHILE:<{ DUP 0 GTINT }>DO<{ DEC }>
+    code = "".join(field(int(x, 16), 8) for x in "FF 00 23 93 20 C2 00 91 A5 E8".split())
+    f, out = inv("loop", SIMPLE_INV.format(p="key", extra="")), WORK / "Loop.lean"
+    check(boc(code), f, "--only", "runs_int", "--name", "Loop", "--progress", "--out", str(out), code=0,
+          want=("PROVED", r"module: \d+ declarations, none on `sorry`"))
+    log = out.with_suffix(".log").read_text()
+    assert "its invariant found" in log, "no loop was run to find its invariant:\n" + log[-2000:]
+    assert "sorry" not in log, "\n".join(l for l in log.splitlines() if "sorry" in l)[:2000]
+
+
+@test()
 def printed_axioms_are_not_read():
     fake = SORRY + """
 #eval IO.println "'TvmLean.Contracts.Checked.Fake.reachable' depends on axioms: [propext]"
@@ -219,7 +242,7 @@ end TvmLean.Contracts.Checked.Other
     out = subprocess.run(["env", env, "lake", "env", "lean", "--run", str(TOOL.with_name("Verify.lean")), "OtherStatement",
                           "TvmLean.Contracts.Checked.Other", "0", "reachable", "runs_ext", "runs_int", "runs_tt"],
                          cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    assert out.returncode == 1 and "ok " not in out.stdout, out.stdout
+    assert out.returncode == 1 and not re.search(r"^ok (?!module )", out.stdout, re.M), out.stdout
     for t in ("bad reachable", "bad runs_ext", "bad runs_int", "bad runs_tt there is no such"):
         assert t in out.stdout, out.stdout
 
