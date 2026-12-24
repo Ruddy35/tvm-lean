@@ -347,7 +347,7 @@ def data_of_a_layout():
 @test()
 def data_bounds_a_parameter():
     # wallet v5: the seqno is at least `n`; `n` is the seqno the account has
-    f = str(EXAMPLES / "layout" / "wallet5.lean")
+    f = str(EXAMPLES / "wallet5.lean")
     check(f"{CODES}#wallet5.code", f, "--only", "runs_tt", "--data", f"{CODES}#wallet5.data", code=0,
           want=(r"satisfies the invariant \(proved\), with key = .*, n = 0",), never=("WARNING",))
     data = boc("1" + field(7, 32) + field(5, 32) + field(KEY, 256) + "0")
@@ -552,6 +552,31 @@ def walk_over_an_action_list():
     for name, w in (("WalkTag", other), ("WalkNone", none)):
         check(boc(code(w)), f, "--only", "runs_int", "--name", name, code=1,
               want=("NOT PROVED", "the action list is not shown"), never=("kernel",))
+
+
+@test(full=True)
+def loop_invariant_of_the_user():
+    """A loop whose invariant bounds a number, which the search for one does not find: `loop k Q`, also with the data."""
+    def code(text: str) -> str:
+        return boc("".join(field(int(x, 16), 8) for x in text.split()))
+    text = """-- contract-check: invariant Inv key
+-- contract-check: params (key : Nat)
+{line}
+/-- The data is a number of at most 10 and the key. -/
+def Inv (key : Nat) (data : Option Cell) : Prop :=
+  ∃ x, Layout.Is data [.uint 32 x, .uint 256 key] ∧ x ≤ 10
+
+def Small (v : Value) : Prop := ∃ i : Int, v = .int (.num i) ∧ 0 ≤ i ∧ i ≤ 10
+
+def Saved (key : Nat) (v : Value) (data : Cell) : Prop := Small v ∧ Inv key (some data)
+"""
+    start = "FF 00 ED 44 D0 D3 1F 31 70 93 20 C1 0A "  # SETCP0; the data but its number; 0; WHILE:<{ DUP 10 LESSINT }>
+    counted = code(start + "91 A4 E8 C8 CB 1F CE C9 ED 54")  # DO<{ INC }>, then the number and the key saved
+    saving = code(start + "9B A4 20 C8 CB 1F 22 CF 16 C9 ED 54 E8")  # DO<{ INC, then the number and the key saved }>
+    for name, c, line, rc in (("Bound", counted, "loop 1 Small", 0), ("Unbound", counted, "", 1), ("Saves", saving, "loop 1 Saved key", 0)):
+        f = inv("bound" + name, text.format(line="-- contract-check: " + line if line else ""))
+        check(c, f, "--name", name, code=rc, want=("PROVED",) if rc == 0 else ("NOT PROVED", "≤ 10"),
+              never=("NOT PROVED",) if rc == 0 else ("stopped",))
 
 
 VAULT = EXAMPLES / "layout" / "vault"
