@@ -222,6 +222,7 @@ def emulate (configRoot shardAccount inMsg : Cell) (now lt : Nat) (randSeed : Bi
   -- configuration, the libraries, the message
   if !inputsAtLevel0 configRoot libs (some inMsg) Cell.empty then
     return .failed "bag of cells has a root with non-zero level"
+  if Config.decodeAborts configRoot then return .unsupported "a malformed configuration: decode_config throws (C++ aborts)"
   let some cfg := Config.decode configRoot | return .failed "config"
   let cfg := { cfg with prevBlocks }
   -- `vm::load_cell_slice` of the message (emulator-extern.cpp:117, outside any `try`) throws on a
@@ -248,6 +249,8 @@ def emulate (configRoot shardAccount inMsg : Cell) (now lt : Nat) (randSeed : Bi
       else (Reader.extInMsgInfo m).map (·.1.2.1)
   let some addrBits := addrBits? | return .failed "address"
   let some (wc, addr) := stdAddressOf addrBits | return .failed "address"
+  if cfg.fetchAborts wc addr (Account.load shardAccount wc addr false).isSome then
+    return .unsupported "a malformed configuration: fetch_config_params throws (C++ aborts)"
   let (t, pricing, sl, gas, fwd) ← match newTx cfg shardAccount inMsg .ord wc addr addrBits lt now libs with
     | .ok r => pure r
     | .error e => return .failed e
@@ -316,6 +319,7 @@ def emulateTickTock (configRoot shardAccount : Cell) (isTock : Bool) (now lt : N
   -- the inputs as bags of cells (emulator-extern.cpp:69, 383-387, 232-235; boc.cpp:975-977)
   if !inputsAtLevel0 configRoot libs none shardAccount then
     return .failed "bag of cells has a root with non-zero level"
+  if Config.decodeAborts configRoot then return .unsupported "a malformed configuration: decode_config throws (C++ aborts)"
   let some cfg := Config.decode configRoot | return .failed "config"
   let cfg := { cfg with prevBlocks }
   -- `vm::load_cell_slice` of the shard account and of the account in it (237, 244), outside any `try`
@@ -327,6 +331,8 @@ def emulateTickTock (configRoot shardAccount : Cell) (isTock : Bool) (now lt : N
   if !(accS.haveBits 1 && (accS.readBits 1)[0]!) then return .failed "tick-tock on account_none"
   let some addrBits := (Reader.msgAddressInt (accS.advanceBits 1)).map (·.1) | return .failed "address"
   let some (wc, addr) := stdAddressOf addrBits | return .failed "address"
+  if cfg.fetchAborts wc addr (Account.load shardAccount wc addr false).isSome then
+    return .unsupported "a malformed configuration: fetch_config_params throws (C++ aborts)"
   let (t, pricing, sl, gas, _) ← match newTx cfg shardAccount Cell.empty (if isTock then .tock else .tick) wc addr
       addrBits lt now libs with
     | .ok r => pure r

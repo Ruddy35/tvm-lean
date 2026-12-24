@@ -1,4 +1,5 @@
 import TvmLean.Transaction.Run
+import TvmLean.Transaction.ConfigAborts
 
 /-!
 # Action and bounce phases
@@ -15,11 +16,11 @@ namespace TvmLean.Tx
 
 /-! ## Validation of TL-B values (`validate_ref`, `validate_csr`) -/
 
-/-- A malformed dictionary of extra currencies: C++ throws, the path is not modelled. -/
+/-- A malformed dictionary of extra currencies: C++ throws a `VmError` nothing catches. -/
 def liftDict (x : DictM α) : Except String α :=
   match x with
   | .ok a => .ok a
-  | .error _ => .error "malformed extra currencies"
+  | .error _ => .error "malformed extra currencies (C++ aborts)"
 
 
 /-- `MsgAddress`: `MsgAddressExt` or `MsgAddressInt`. -/
@@ -252,7 +253,7 @@ def Tx.actionChangeLibrary (t : Tx) (ap : ActionPhase) (sl : SizeLimits) (mode0 
           lib := some r
           if isPublic == (mode >>> 1 == 1) then
             return (0, t, { ap with specActions := ap.specActions + 1 })
-      -- no reference: `ref->get_hash()` of a null reference (2387), C++ aborts; not modelled
+      -- no reference: `ref->get_hash()` of a null reference (2387), C++ aborts (`Tx.changeLibraryAborts`)
       else return (42, t, ap)
   let some libCell := lib | return (41, t, ap)
   let (cells, _, depth) := sliceStorage (Slice.ofCell (Cell.mkOrdinary #[] #[libCell]))
@@ -261,6 +262,17 @@ def Tx.actionChangeLibrary (t : Tx) (ap : ActionPhase) (sl : SizeLimits) (mode0 
   match dictSetBuilderWithCells t.newLibrary hash val .set with
   | .error _ => return (42, t, ap)
   | .ok (root, _, _, _) => return (0, { t with newLibrary := root }, { ap with specActions := ap.specActions + 1 })
+
+/-- `try_action_change_library` dereferences the reference of the account's library under the hash of the action, a null
+one if the value has none (transaction.cpp:2386-2387): C++ aborts. (The account's libraries are `Maybe ^Cell`, not validated;
+a message's `StateInit` and the action itself cannot make such a value.) -/
+def Tx.changeLibraryAborts (t : Tx) (mode0 : Nat) (libRef : Sum BitString Cell) : Bool :=
+  let mode := if t.gv < 4 then mode0 else mode0 - (mode0 &&& 16)
+  let hash := match libRef with | .inr c => bytesToBits c.hashBytes | .inl h => h
+  (mode == 1 || mode == 2) && (t.gv < 15 || (mode == 2 && t.account.isSpecial)) &&
+    match dictLookup t.newLibrary hash with
+    | .ok (some v) => !v.haveRefs 1
+    | _ => false
 
 /-- `try_action_reserve_currency`. -/
 def Tx.actionReserve (t : Tx) (ap : ActionPhase) (mode0 : Nat) (value : Currencies) : Except String (Int × ActionPhase) := do
@@ -482,7 +494,7 @@ def Tx.actionSendMsg (t : Tx) (ap : ActionPhase) (sl : SizeLimits) (mode0 : Nat)
         if mode &&& 1 == 0 then
           req := req - ap.actionFine - t.computePhase.gasFees
           if req < 0 || !reqValid then return skip (collectFine ap) 37
-        else if !reqValid then throw "invalid message value"
+        else if !reqValid then throw "an invalid message value with mode 1 (C++ aborts)"
       let mut brutto := req
       let total := fwdFee + ihrFee
       if mode &&& 1 != 0 then brutto := brutto + total
@@ -601,7 +613,7 @@ def Tx.actionPhaseRun (t : Tx) (sl : SizeLimits) : Except String (Option Tx) := 
           return some { t with actionPhase := some { ap with resultCode := 34, actionListInvalid := true } }
   ap := { ap with valid := true }
   let mut t := t
-  -- `enforce_state_limits`: some true within the limits, some false exceeded, none on another error
+  -- `enforce_state_limits`: some true within the limits, some false exceeded, none where C++ aborts
   let enforce (t : Tx) : Option Bool :=
     if t.account.isSpecial then some true else t.checkStateLimits sl sl.maxAccPublicLibraries
   for k in [0:n] do
@@ -613,7 +625,9 @@ def Tx.actionPhaseRun (t : Tx) (sl : SizeLimits) : Except String (Option Tx) := 
         let (code, t', ap') ←
           match a with
           | .setCode c => let (r, ap') := t.actionSetCode ap c; pure (r, t, ap')
-          | .changeLibrary mode lib => pure (t.actionChangeLibrary ap sl mode lib)
+          | .changeLibrary mode lib =>
+              if t.changeLibraryAborts mode lib then throw "a library of the account without a reference (C++ aborts)"
+              else pure (t.actionChangeLibrary ap sl mode lib)
           | .reserve mode value => do let (r, ap') ← t.actionReserve ap mode value; pure (r, t, ap')
           | .sendMsg mode msg => do
               let (r, t', ap') ← t.actionSendMsg ap sl mode msg 0
@@ -629,7 +643,7 @@ def Tx.actionPhaseRun (t : Tx) (sl : SizeLimits) : Except String (Option Tx) := 
                           noFunds := ap.noFunds || code == 37 || code == 38 }
           -- library changes stay even if the phase fails
           match enforce t with
-          | none => return none
+          | none => throw "malformed libraries of a masterchain account: vm::Dictionary::check_for_each throws (C++ aborts)"
           | some false =>
               t := { t with newCode := oldCode, newData := oldData, newLibrary := oldLibrary }
               ap := { ap with resultCode := 50, stateExceedsLimits := true }
@@ -647,7 +661,7 @@ def Tx.actionPhaseRun (t : Tx) (sl : SizeLimits) : Except String (Option Tx) := 
   if let some c := ap.newCode then t := { t with newCode := some c }
   t := { t with newData := t.computePhase.newData }
   match enforce t with
-  | none => return none
+  | none => throw "malformed libraries of a masterchain account: vm::Dictionary::check_for_each throws (C++ aborts)"
   | some false =>
       t := { t with newCode := oldCode, newData := oldData, newLibrary := oldLibrary }
       ap := { ap with resultCode := 50, stateExceedsLimits := true }

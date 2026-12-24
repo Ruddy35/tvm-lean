@@ -312,7 +312,7 @@ def Tx.storagePhaseRun (t : Tx) (pricing : Array StoragePrices) (gas : GasPrices
 fails). -/
 def Tx.creditPhaseRun (t : Tx) : Except String (Option Tx) :=
   match extraAdd t.balanceExtra t.msgExtra with
-  | .error _ => .error "malformed extra currencies"
+  | .error _ => .error "malformed extra currencies (C++ aborts)"
   | .ok none => .ok none
   | .ok (some e) =>
       .ok (some { t with creditPhase := some { grams := t.msgBalanceRemaining, extra := t.msgExtra },
@@ -407,7 +407,7 @@ def Tx.unpackInputMsg (t : Tx) (sl : SizeLimits) (fwdPrices : MsgPrices) : Optio
       let s := s.advanceBits 1
       if s.bitsRemaining != 0 || s.refsRemaining != 1 then none
       let c := s.cell.refs[s.refPos]!
-      if c.special then return .error "exotic message body"
+      if c.special then return .error "an exotic message body (C++ aborts)"
       some (Slice.ofCell c)
   let t := { t with inMsgState := state, inMsgBody := body, totalFees := t.totalFees + t.inFwdFee }
   -- the blackhole address of the masterchain (parameter 5) burns the grams of the message
@@ -424,7 +424,8 @@ def isPublicLibrary (key : BitString) (v : Slice) : Bool :=
 
 /-- `Transaction::check_state_limits` for the new code, data and library: `some true` within the
 limits, `some false` for limits exceeded (`errorcode_limits_exceeded`: too many cells, a Merkle depth
-above 2, too many public libraries in the masterchain), `none` for another error. -/
+above 2, too many public libraries in the masterchain), `none` where counting the public libraries throws
+(`get_public_libraries_count`, transaction.cpp:3263-3271, a malformed dictionary: C++ aborts). -/
 def Tx.checkStateLimits (t : Tx) (sl : SizeLimits) (maxPublicLibraries : Nat) : Option Bool := do
   let same (a b : Option Cell) : Bool :=
     match a, b with
@@ -622,7 +623,7 @@ def Tx.payGas (t : Tx) (gas : GasPrices) (cp : ComputePhase) : Except String (Tx
   if !cp.accepted then return (t, cp)
   if t.account.isSpecial then return (t, { cp with gasFees := 0 })
   let fees := (gas.gasPriceOf cp.gasUsed).toNat
-  if fees > t.balance then throw "gas fees above balance"
+  if fees > t.balance then throw "gas fees above the balance (C++ aborts)"
   return ({ t with totalFees := t.totalFees + fees, balance := t.balance - fees }, { cp with gasFees := fees })
 
 /-- `gas_usage` of `code` in parameter 45 (`PrecompiledContractsConfig::get_contract`, mc-config.cpp:2488-2502), for an

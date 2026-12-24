@@ -56,11 +56,14 @@ def varUIntBits? (n v : Nat) : Option BitString :=
   if len ≥ n then none else some ((({} : W).varUInt v n).bits)
 
 /-- The label of node `c` of a dictionary with `n + skip`-bit keys after its first `skip` bits
-(`LabelParser` with `n + skip`), and the payload after the label. -/
+(`LabelParser` with `n + skip`, which throws where a fork has not exactly its label and two references:
+`validate_ext`, dict.cpp:341-348), and the payload after the label. -/
 def dictNode (c : Cell) (n skip : Nat) : DictM (BitString × Slice) := do
   let lbl ← match parseDictLabel c (n + skip) with
     | .ok l => pure l
     | .error _ => throw .malformed
+  if lbl.len < n + skip && (lbl.remainder.bitsRemaining != lbl.storedBits || lbl.remainder.refsRemaining != 2) then
+    throw .malformed
   if lbl.len < skip then throw .malformed
   return ((dictLabelBits lbl).extract skip lbl.len, lbl.remainder.advanceBits lbl.storedBits)
 

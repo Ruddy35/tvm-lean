@@ -11,8 +11,9 @@ needCapabilities`), and the phase configurations `FetchConfigParams::fetch_confi
 
 namespace TvmLean.Tx
 
-/-- The entries of a `Hashmap n X` in ascending key order (C++ `check_for_each`), `none` for a
-malformed dictionary. `fuel` bounds the depth (the key length suffices). -/
+/-- The entries of a `Hashmap n X` in ascending key order (C++ `Dictionary::check_for_each`, dict.cpp:2264-2308), `none`
+for a malformed dictionary, where C++ throws (`LabelParser::validate_ext`, 341-348: a fork has exactly its label and two
+references). `fuel` bounds the depth (the key length suffices). -/
 def dictEntriesAux : Nat → Cell → Nat → BitString → Option (Array (BitString × Slice))
   | 0, _, _, _ => none
   | fuel + 1, cell, n, pfx =>
@@ -24,7 +25,7 @@ def dictEntriesAux : Nat → Cell → Nat → BitString → Option (Array (BitSt
             let key := pfx ++ dictLabelBits lbl
             let rest := lbl.remainder.advanceBits lbl.storedBits
             if lbl.len = n then some #[(key, rest)]
-            else if !rest.haveRefs 2 then none
+            else if rest.bitsRemaining != 0 || rest.refsRemaining != 2 then none
             else do
               let l ← dictEntriesAux fuel rest.cell.refs[rest.refPos]! (n - lbl.len - 1) (key.push false)
               let r ← dictEntriesAux fuel rest.cell.refs[rest.refPos + 1]! (n - lbl.len - 1) (key.push true)
@@ -50,6 +51,18 @@ structure StoragePrices where
   mcBitPrice : Nat
   mcCellPrice : Nat
   deriving Inhabited
+
+/-- `do_get_one_storage_prices` (mc-config.cpp:767-774): the record, with data after it allowed. -/
+def StoragePrices.read : Reader StoragePrices := do
+  if (← Reader.uint 8) != 0xcc then Reader.fail
+  return { validSince := ← Reader.uint 32, bitPrice := ← Reader.uint 64, cellPrice := ← Reader.uint 64,
+           mcBitPrice := ← Reader.uint 64, mcCellPrice := ← Reader.uint 64 }
+
+/-- `get_storage_prices` (mc-config.cpp:744-765) takes the entry `v` under `key`. -/
+def StoragePrices.validAt (key : BitString) (v : Slice) : Bool :=
+  match StoragePrices.read v with
+  | some (p, _) => p.validSince == bitsToNat key
+  | none => false
 
 /-- C++ `ComputePhaseConfig` gas fields with the due limits of `StoragePhaseConfig`
 (`parse_GasLimitsPrices`): `gas_prices#dd`, `gas_prices_ext#de` (with `special_gas_limit`),
@@ -196,10 +209,7 @@ def storagePrices (cfg : Config) : Option (Array StoragePrices) := do
   let c ← cfg.param 18
   let entries ← dictEntries (some c) 32
   entries.mapM fun (key, s) => do
-    let (p, _) ← (do
-        if (← Reader.uint 8) != 0xcc then Reader.fail
-        return ({ validSince := ← Reader.uint 32, bitPrice := ← Reader.uint 64, cellPrice := ← Reader.uint 64,
-                  mcBitPrice := ← Reader.uint 64, mcCellPrice := ← Reader.uint 64 } : StoragePrices)) s
+    let (p, _) ← StoragePrices.read s
     if p.validSince != bitsToNat key then none
     return p
 
