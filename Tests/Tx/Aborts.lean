@@ -3,9 +3,8 @@ import Tests.Tx.Coverage
 /-!
 # Transactions the C++ emulator aborts on
 
-The transaction oracle has no answer for these: `libemulator` throws an exception nothing catches,
-and the process aborts. The model answers `unsupported` (as for the other aborts of C++,
-`docs/model-changes.md`); `tvm-lean-tx-test` checks that on the model alone (`abortCases`).
+`libemulator` throws an exception nothing catches, and the process aborts. The model answers `unsupported` (as for the other
+aborts of C++, `docs/model-changes.md`); `tvm-lean-tx-test` checks both sides (`txoracle.py --isolate`, `abortCases`).
 -/
 
 namespace Tests.Tx

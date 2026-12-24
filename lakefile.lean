@@ -227,12 +227,14 @@ lean_lib TvmLeanTests where
     `Tests.Harness.Gen.GasSweep,
     `Tests.Harness.Gen.ExactGas,
     `Tests.Tx.Oracle,
+    `Tests.Tx.Replay,
     `Tests.Tx.Gen,
     `Tests.Tx.StorageContract,
     `Tests.Tx.Corpus,
     `Tests.Tx.Real,
     `Tests.Tx.Coverage,
-    `Tests.Tx.Aborts
+    `Tests.Tx.Aborts,
+    `Tests.Tx.Mutate
   ]
 
 lean_exe "tvm-lean" where

@@ -77,9 +77,11 @@ inductive TxAnswer where
   | ok (transaction : Cell) (account : Cell)
   | externalNotAccepted (exitCode : Int)
   | error (msg : String)
+  /-- the process died (`txoracle.py --isolate`) -/
+  | aborted
 
 /-- The emulator's answers for `cases`, in order. -/
-def runOracle (cases : Array TxCase) (workDir : String := ".") : IO (Array TxAnswer) := do
+def runOracle (cases : Array TxCase) (workDir : String := ".") (isolate : Bool := false) : IO (Array TxAnswer) := do
   let reqFile := s!"{workDir}/.txoracle-req-{← IO.monoNanosNow}.jsonl"
   let lines := cases.map fun c =>
     Lean.Json.compress (Lean.Json.mkObj ([
@@ -96,7 +98,7 @@ def runOracle (cases : Array TxCase) (workDir : String := ".") : IO (Array TxAns
        | none => [])))
   IO.FS.writeFile reqFile (String.intercalate "\n" lines.toList ++ "\n")
   let script := (← IO.getEnv "TVMLEAN_TXORACLE").getD "tools/txoracle/txoracle.py"
-  let out ← IO.Process.output { cmd := "sh", args := #["-c", s!"python3 {script} < {reqFile}"] }
+  let out ← IO.Process.output { cmd := "sh", args := #["-c", s!"python3 {script}{if isolate then " --isolate" else ""} < {reqFile}"] }
   IO.FS.removeFile reqFile
   if out.exitCode != 0 then
     throw (IO.userError s!"txoracle failed: {out.stderr}")
@@ -120,6 +122,7 @@ def runOracle (cases : Array TxCase) (workDir : String := ".") : IO (Array TxAns
           | _, _ => return .error "bad boc"
         else if (j.getObjValAs? Bool "external_not_accepted").toOption == some true then
           return .externalNotAccepted ((j.getObjValAs? Int "vm_exit_code").toOption.getD 0)
+        else if (j.getObjValAs? Bool "aborted").toOption == some true then return .aborted
         else
           return .error (str "error")
 
