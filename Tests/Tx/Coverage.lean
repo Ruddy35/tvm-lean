@@ -611,6 +611,11 @@ def levelCases (x : Ctx) : Array TxCase := Id.run do
 the account's (493), a storage dictionary hash (276-277: kept from version 11 in the basechain while the
 references do not change); an anycast account in workchain 127 (`compute_my_addr` builds `addr_var` for
 it, 350-372), and without anycast; an absent account at an `addr_var` destination (`init_new`, 555-561).
+
+An absent account (`account_none`) is made by the emulator itself (emulator-extern.cpp:134-179), not by
+`Account::unpack`: it is not special though the configuration lists its address (parameter 31, the configuration
+address: `last_paid` is then the time and not 0, the gas limits are the usual ones), and data after `account_none` or
+after the `ShardAccount` is allowed (`tlb::unpack`), where `Account::unpack` refuses it.
 -/
 def accountCases (x : Ctx) (perVersion : Bool) : Array TxCase := Id.run do
   let mut out : Array TxCase := #[]
@@ -622,6 +627,15 @@ def accountCases (x : Ctx) (perVersion : Bool) : Array TxCase := Id.run do
       data0) 1000000000 1700000000 0 1000 (dictHash := some h)) (intMsg 0 a1 100000000 false none #[]))
     out := out.push (x.case "account/dict-hash/mc" (mkAccount (-1) a1 (.active accept data0) 1000000000 1700000000 0 1000
       (dictHash := some h)) (intMsg (-1) a1 100000000 false none #[]))
+    out := out.push (x.case "account/none-special/transfer" (mkAccount (-1) x.cfgAddr .none 0 0 0 0)
+      (intMsg (-1) x.cfgAddr 100000000 false none #[]))
+    out := out.push (x.case "account/none-special/bounce" (mkAccount (-1) x.cfgAddr .none 0 0 0 0)
+      (intMsg (-1) x.cfgAddr 100000000 true none #[]))
+    let smc := stateInitX (some acceptC7) (some data0)
+    let smcAddr := bytesToBits smc.hashBytes
+    let special := (dictSetBuilderWithCells none smcAddr Builder.empty .set).toOption.bind (·.1)
+    out := out.push (x.case "account/none-special/deploy" (mkAccount (-1) smcAddr .none 0 0 0 0)
+      (intMsg (-1) smcAddr 100000000 false (some smc) #[]) (withParam x.cfg 31 (({} : W).maybeRef special).cell))
   else
     let none0 := mkAccount 0 a1 .none 0 0 0 0
     let shard (acc : Cell) (bits : BitString := #[]) (refs : Array Cell := #[]) (lt : Nat := 0) : Cell :=
