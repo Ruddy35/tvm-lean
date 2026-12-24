@@ -425,6 +425,27 @@ def verdict_for_programs():
     assert json.loads(f.read_text())["cause"]["kind"] == "usage"
 
 
+# ---- the code a run installs
+
+# a contract that runs the actions its message has: `DROP LDREF DROP c5 POP` and `MYCODE SETCODE`, in the two orders
+LAST_SETCODE = "b64:te6ccgEBAQEACwAAEjDUMO1V+Cr7BA=="  # the list, then SETCODE(MYCODE)
+FIRST_SETCODE = "b64:te6ccgEBAQEACwAAEjD4KvsE1DDtVQ=="  # SETCODE(MYCODE), then the list in its place
+
+
+@test()
+def the_last_setcode_decides():
+    """`code self` of a contract that takes an action list from a message as it is: proved if it appends SETCODE(MYCODE) to
+    it, whatever SETCODE the list has, not if the list comes after."""
+    f = inv("runs-any-list", """-- contract-check: invariant Inv
+-- contract-check: code self
+-- contract-check: rule Any
+def Any (_ : Tx.Env) (_ _ _ : Cell) : Prop := True
+def Inv (data : Option Cell) : Prop := Layout.Starts data []
+""")
+    check(LAST_SETCODE, f, code=0, want=("PROVED",), never=("NOT PROVED",))
+    check(FIRST_SETCODE, f, code=1, want=("NOT PROVED",))
+
+
 # ---- a code kept in a library
 
 def cell_hash(bits: str, refs: tuple = (), special: bool = False) -> tuple[bytes, int]:

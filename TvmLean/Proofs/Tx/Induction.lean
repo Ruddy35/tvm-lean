@@ -220,7 +220,7 @@ theorem ReachableWith.good_split {Lib : LibCond} {configRoot : Cell} {Init Start
     (hkeep : ∀ code data c4 c5, Inv (some code) data → RanWith Lib code data c4 c5 →
       (∀ c, ¬ActionIn c5 (.setCode c)) → Inv (some code) (some c4))
     (hset : ∀ code data c4 c5 c, Inv (some code) data → RanWith Lib code data c4 c5 →
-      ActionIn c5 (.setCode c) → Inv (some c) (some c4))
+      Installs c5 c → Inv (some c) (some c4))
     {sa : Cell} (h : ReachableWith Lib configRoot Init Start sa) : Good Inv sa := by
   refine ReachableWith.good hstart hdeploy ?_ h
   intro code data c4 c5 hi hr code' hn
@@ -243,7 +243,7 @@ theorem ReachableWith.code_fixed {Lib : LibCond} {configRoot : Cell} {Init Start
     exact ⟨rfl, (hrun data c4 c5 hp hr).1⟩
   · intro code data c4 c5 c ⟨hc, hp⟩ hr hs
     cases hc
-    exact absurd hs ((hrun data c4 c5 hp hr).2 c)
+    exact absurd hs.actionIn ((hrun data c4 c5 hp hr).2 c)
 
 /-- **Code that changes only to code satisfying the specification.** `Spec code data`: the
 specification of the code `code` with the data `data`. If every committed run of a code satisfying
@@ -257,7 +257,7 @@ theorem ReachableWith.spec {Lib : LibCond} {configRoot : Cell} {Init Start : Cel
     (hkeep : ∀ code data c4 c5, Spec code data → RanWith Lib code data c4 c5 →
       (∀ c, ¬ActionIn c5 (.setCode c)) → Spec code (some c4))
     (hset : ∀ code data c4 c5 c, Spec code data → RanWith Lib code data c4 c5 →
-      ActionIn c5 (.setCode c) → Spec c (some c4))
+      Installs c5 c → Spec c (some c4))
     {sa : Cell} (h : ReachableWith Lib configRoot Init Start sa) :
     Good (fun code data => ∃ c, code = some c ∧ Spec c data) sa := by
   refine ReachableWith.good_split hstart hdeploy ?_ ?_ h

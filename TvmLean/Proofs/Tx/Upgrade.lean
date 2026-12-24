@@ -8,7 +8,7 @@ contract whose code `C` never changes: every committed run of `C` keeps `P` and 
 A contract that may run `SETCODE` needs another form, since a run of `C` may install code that is
 not `C`, and nothing is known of what that code does (it may even install `C` again, with any data):
 
-* `Reachable.code_self`: the code changes only to `C` itself (every `SETCODE` of a committed run of
+* `Reachable.code_self`: the code changes only to `C` itself (the last `SETCODE` of a committed run of
   `C` installs `C`): the code is `C` and the data satisfies `P` in every reachable shard account, as
   for `Reachable.code_fixed` (`Reachable.spec` with the specification "the code is `C` and the data
   satisfies `P`").
@@ -31,7 +31,7 @@ theorem ReachableWith.code_self {Lib : LibCond} {configRoot : Cell} {Init Start 
     (hstart : ∀ sa, Start sa → Good (fun code data => code = some C ∧ P data) sa)
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si →
       si.code = some C ∧ P si.data)
-    (hrun : ∀ data c4 c5, P data → RanWith Lib C data c4 c5 → P (some c4) ∧ ∀ c, ActionIn c5 (.setCode c) → c = C)
+    (hrun : ∀ data c4 c5, P data → RanWith Lib C data c4 c5 → P (some c4) ∧ ∀ c, Installs c5 c → c = C)
     {sa : Cell} (h : ReachableWith Lib configRoot Init Start sa) : Good (fun code data => code = some C ∧ P data) sa := by
   have hg := ReachableWith.spec (Spec := fun c data => c = C ∧ P data)
     (fun sa hs wc addr sp a hu ha => ⟨C, (hstart sa hs wc addr sp a hu ha).1, rfl,
@@ -118,7 +118,7 @@ theorem ReachableWhileWith.good_codes {Lib : LibCond} {configRoot : Cell} {Init 
       Good (fun code data => (code = some C → P data) ∧ ∀ c, code = some c → c = C ∨ K c) sa)
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si →
       si.code = some C ∧ P si.data)
-    (hrun : ∀ data c4 c5, P data → RanWith Lib C data c4 c5 → P (some c4) ∧ ∀ c, ActionIn c5 (.setCode c) → K c)
+    (hrun : ∀ data c4 c5, P data → RanWith Lib C data c4 c5 → P (some c4) ∧ ∀ c, Installs c5 c → K c)
     {sa : Cell} (h : ReachableWhileWith Lib configRoot Init Start C sa) :
     Good (fun code data => (code = some C → P data) ∧ ∀ c, code = some c → c = C ∨ K c) sa := by
   induction h with

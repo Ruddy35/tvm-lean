@@ -4,6 +4,7 @@ import TvmLean.Proofs.Check.Loops
 import TvmLean.Proofs.Check.Layout
 import TvmLean.Proofs.Check.Globals
 import TvmLean.Proofs.Layout.Change
+import TvmLean.Proofs.Exec.Spec.ParamAny
 import TvmLean.Proofs.Check.Sent
 import TvmLean.Proofs.Tx.Rules
 
@@ -117,6 +118,22 @@ theorem Params.run_duePayment (h : e.Params code params) (hv : 6 ≤ e.gv) (st :
   obtain ⟨h3, h4⟩ := h.v6 hv
   rw [Spec.duePayment st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h3) h2, h4]
 
+/-- A parameter that a later global version added is not there before it. -/
+theorem Params.absent (h : e.Params code params) {k i : Nat} (hv : ¬k ≤ e.gv)
+    (hk : (k = 4 ∧ 10 ≤ i) ∨ (k = 6 ∧ 14 ≤ i) ∨ (k = 11 ∧ 17 ≤ i)) : ¬paramOk #[.tuple params] i = true := by
+  obtain ⟨h1, h2, h3⟩ := h.below
+  have hs : ¬i < params.size := by
+    rcases hk with ⟨rfl, hi⟩ | ⟨rfl, hi⟩ | ⟨rfl, hi⟩
+    · have := h1 (by omega); omega
+    · have := h2 (by omega); omega
+    · have := h3 (by omega); omega
+  intro ho
+  unfold paramOk at ho
+  rw [Bool.and_eq_true] at ho
+  have h' : (!decide (255 < params.size) && decide (i < params.size)) = true := ho.2
+  rw [Bool.and_eq_true] at h'
+  exact hs (of_decide_eq_true h'.2)
+
 /-- `INMSG_*` and `INMSGPARAM i`: the parameter `i` of the message of the environment. -/
 theorem Params.run_inMsgParam (h : e.Params code params) (hv : 11 ≤ e.gv) (i : Nat) (hi : i < 10) (st : VmState)
     (hc7 : st.regs.c7[0]? = some (.tuple params)) :
@@ -160,7 +177,7 @@ open TvmLean.Tx
 /-- The runs of `code` in every environment of a kind in `K` and a global version in `G`, from data satisfying
 `P`, for any gas limits, libraries, limits, loaded cells and number of steps: a run that commits leaves data
 satisfying `P`, an action list satisfying `A` (`fun _ => SafeActs`: `SENDRAWMSG` and `RAWRESERVE` actions only; `fun e => Acts
-(K e)`: every `SETCODE` installs a code satisfying `K e`), and satisfies the rule `R`. `cell`: the code cell of the account,
+(K e)`: the last `SETCODE` installs a code satisfying `K e`), and satisfies the rule `R`. `cell`: the code cell of the account,
 which `MYCODE` gives: `code`, or its library cell. -/
 def RunsRuleOf (cell code : Cell) (P : Option Cell → Prop) (A : Env → Cell → Prop) (R : Env → Cell → Cell → Cell → Prop)
     (K : MsgKind → Prop) (G : Nat → Prop) : Prop :=
@@ -183,13 +200,13 @@ theorem RunsRuleOf.anyVersion {cell code : Cell} {P : Option Cell → Prop} {A :
 def TickTock (k : MsgKind) : Prop := k = .tick ∨ k = .tock
 
 /-- A code that never changes: no `SETCODE`. -/
-theorem noCode_of {c5 : Cell} (h : SafeActs c5) : ∀ c, ActionIn c5 (.setCode c) → False := h.noSetCode
+theorem noCode_of {c5 : Cell} (h : SafeActs c5) : ∀ c, Installs c5 c → False := fun c hi => h.noSetCode c hi.actionIn
 
 /-- **The obligation of an invariant and a rule from the runs of each kind of transaction**, for an account whose code cell
 `L` runs the code `C` (`RunsCode`: `C` itself, or a code kept in a library). -/
 theorem keepsRule_of {Lib : LibCond} {L C : Cell} {P : Option Cell → Prop} {A : Env → Cell → Prop} {K : Env → Cell → Prop}
     {R : Env → Cell → Cell → Cell → Prop}
-    (hC : RunsCode Lib L C) (hA : ∀ e c5, A e c5 → ∀ c, ActionIn c5 (.setCode c) → K e c)
+    (hC : RunsCode Lib L C) (hA : ∀ e c5, A e c5 → ∀ c, Installs c5 c → K e c)
     (hext : RunsRuleOf L C P A R (· = .external) (4 ≤ ·)) (hextOld : RunsRuleOf L C P A R (· = .external) (· < 4))
     (hint : RunsRuleOf L C P A R (· = .internal) (4 ≤ ·)) (hintOld : RunsRuleOf L C P A R (· = .internal) (· < 4))
     (htt : RunsRuleOf L C P A R TickTock (4 ≤ ·)) (httOld : RunsRuleOf L C P A R TickTock (· < 4)) : KeepsRuleWith Lib L P K R := by
@@ -272,6 +289,15 @@ def envRead? : Instr → Option (Name × Nat × Option Nat)
   | .tonEnvOp (.inMsgParam i) => if i < 10 then some (``Env.Params.run_inMsgParam, 11, some i) else none
   | _ => none
 
+/-- The index in `c7[0]` of the parameter that `i` reads (`envRead?`), of one that global version 4, 6 or 11 added. -/
+def envIndex : Instr → Nat
+  | .tonEnvOp .myCode => 10
+  | .tonEnvOp .incomingValue => 11
+  | .tonEnvOp .storageFees => 12
+  | .tonEnvOp .prevBlocksInfoTuple => 13
+  | .tonEnvOp .duePayment => 15
+  | _ => 17
+
 /-- `e` with every projection of a structure written out reduced, and `ite`s of literals left: a value of the
 environment as the run holds it. -/
 def envValue (e : Expr) : MetaM Expr := do
@@ -293,7 +319,18 @@ elab "check_env_param" : tactic => do
     if (← Exec.omegaFrom? gvW (mkNot p)).isSome then
       throwError "check_env_param: the global version is below the {k} of the parameter"
     let (pos, neg) ← g.byCases p `hver
-    return (pos.mvarId, some neg.mvarId)
+    -- below it the parameter is not there
+    let neg ← neg.mvarId.withContext do
+      let some (c7, params) ← c7Params? S | return neg.mvarId
+      let some (h, _, _) ← envParams? params | return neg.mvarId
+      let j := mkNatLit (envIndex i)
+      let hk ← mkDecideProof (← mkAppM ``Or #[mkAnd (← mkEq (mkNatLit k) (mkNatLit 4)) (← mkAppM ``LE.le #[mkNatLit 10, j]),
+        ← mkAppM ``Or #[mkAnd (← mkEq (mkNatLit k) (mkNatLit 6)) (← mkAppM ``LE.le #[mkNatLit 14, j]),
+          mkAnd (← mkEq (mkNatLit k) (mkNatLit 11)) (← mkAppM ``LE.le #[mkNatLit 17, j])]])
+      let pf ← mkAppM ``Env.Params.absent #[h, mkFVar neg.fvarId, hk]
+      let ty := mkNot (← mkEq (← mkAppM ``paramOk #[c7, j]) (mkConst ``Bool.true))
+      return (← (← neg.mvarId.assert `habsent ty (← mkExpectedTypeHint pf ty)).intro1P).2
+    return (pos.mvarId, some neg)
   let g' ← gPos.withContext do
     let some (c7, params) ← c7Params? S | throwError "check_env_param: c7 is not the parameters"
     let some (h, _, _) ← envParams? params | throwError "check_env_param: no environment"

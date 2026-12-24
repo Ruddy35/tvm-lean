@@ -125,14 +125,15 @@ A contract whose code may change (`SETCODE`) says so with the line `code`:
 * `code K`: `K` (applied to the parameters) is a predicate `Option Slice → Cell → Prop` on the body of
   the message (`none` for tick-tock) and a code: the runs are stated with the action lists `Acts (K
   (some body))` (`Acts (K none)` for tick-tock; TvmLean/Proofs/Tx/Acts.lean: the actions of the
-  model's instructions, each `SETCODE` installing a code that satisfies the condition, e.g. "the body
-  is signed by the owner's key"), `preserves` collects them (`ran_installs_of`: every `SETCODE`
-  installs a code that is `Installable K`, `K` of the body of some message or of tick-tock), and
+  model's instructions, the last `SETCODE` installing a code that satisfies the condition, e.g. "the body
+  is signed by the owner's key"), `preserves` collects them (`ran_installs_of`: the code
+  that a run installs is `Installable K`, `K` of the body of some message or of tick-tock), and
   `reachable` is `ReachableWhile.good_codes` (TvmLean/Proofs/Tx/Upgrade.lean): in every shard account
   reachable by transactions while the code is `code`, an active account with the code `code` has
   data satisfying the invariant, and an active account has the code `code` or an `Installable K` one
   (what an installed code does is not checked);
-* `code self`: every `SETCODE` installs `code` itself (`Acts (· = code)`): `reachable` is
+* `code self`: the last `SETCODE` of a run installs `code` itself (`Acts (· = code)`; of a contract that installs what
+  `MYCODE` gives, which is the account's code, with a line `rule`: the runs then know the environment): `reachable` is
   `Reachable.code_self`, the statement of a code that never changes.
 
 A `rule R` line states a rule on the transactions, not only on the data: `R` (applied to the parameters) is a
@@ -483,10 +484,10 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
         what = fill(f"`reachable`: under any configuration, from start states and deployments whose accounts have "
                     f"the code `code` and data satisfying `{P}`, every shard account reachable by transactions "
                     "has, when active, the code `code` and data satisfying it: the code changes only to itself "
-                    "(every `SETCODE` installs `code`, `TvmLean.Tx.Reachable.code_self`). The runs are proved "
+                    "(the last `SETCODE` of a run installs `code`, `TvmLean.Tx.Reachable.code_self`). The runs are proved "
                     "by `ran_case`, one theorem per kind of transaction, with the action lists `Acts (· = code)`.")
     elif code_k is not None:
-        what = fill(f"The code may change: every `SETCODE` of a committed run installs a code satisfying "
+        what = fill(f"The code may change: a committed run installs (the last `SETCODE` of its actions) a code satisfying "
                     f"`{code_k}` for the body of the message (`none` for tick-tock; the runs, one theorem per kind "
                     f"of transaction, with the action lists `Acts`, proved by `ran_case`). `reachable`: under any "
                     "configuration, from start states and deployments whose accounts have, with the code `code`, "
@@ -507,7 +508,7 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
                     "TvmLean/Proofs/Check/Rules.lean) in every environment, one theorem per kind of transaction; "
                     "nothing in this module is about the contract but the code literal, the invariant and the rules.")
         if code_k is not None and code_k != "self":
-            what += "\n\n" + fill(f"The code may change: every `SETCODE` of a committed run installs a code satisfying `{code_k}` "
+            what += "\n\n" + fill(f"The code may change: a committed run installs (the last `SETCODE` of its actions) a code satisfying `{code_k}` "
                                   "for the body of the message, and both are of the transactions followed while the code is "
                                   "`code` (`TvmLean.Tx.ReachableWhile`).")
     if library:
@@ -604,8 +605,8 @@ theorem preserves{pbind} : {prem} →
                 acts = (f"TvmLean.Acts (· = {cell})" if code_k == "self" else
                         N(f"TvmLean.Acts (({code_k}) {'none' if thm.startswith('runs_tt') else '(some «body»)'})"))
                 stmt = f"TvmLean.Check.RunsKeepActs code {Pfull} ({acts}) ({stack}) {g}"
-                doc = (f"The runs of {desc}: a run that commits keeps the invariant, and every `SETCODE` "
-                       "it commits installs a code satisfying the condition.")
+                doc = (f"The runs of {desc}: a run that commits keeps the invariant, and the code it installs, "
+                       "if any, satisfies the condition.")
             text = f"""set_option maxHeartbeats 0 in
 set_option maxRecDepth 100000 in{cut_opt}
 /-- {doc} -/
@@ -664,15 +665,15 @@ theorem preserves{pbind} : {prem} →
             out.append(f"""/-- **Every committed run keeps the invariant and installs no other code** (the obligation of
 `Reachable.code_self`). -/
 theorem preserves{pbind} : {prem} →
-    {Pfull} (some {N("«c4»")}) ∧ ∀ {N("«c»")}, TvmLean.Tx.ActionIn {N("«c5»")} (.setCode {N("«c»")}) → {N("«c»")} = {cell} :=
+    {Pfull} (some {N("«c4»")}) ∧ ∀ {N("«c»")}, TvmLean.Tx.Installs {N("«c5»")} {N("«c»")} → {N("«c»")} = {cell} :=
   {by("ran_self")} {runs}
 """)
         else:
-            out.append(f"""/-- **Every committed run keeps the invariant**, and every `SETCODE` it commits installs a code
+            out.append(f"""/-- **Every committed run keeps the invariant**, and the code it installs, if any, is one
 that the condition admits for the body of some message (`ran_installs_of`, the obligation of
 `ReachableWhile.good_codes`). -/
 theorem preserves{pbind} : {prem} →
-    {Pfull} (some {N("«c4»")}) ∧ ∀ {N("«c»")}, TvmLean.Tx.ActionIn {N("«c5»")} (.setCode {N("«c»")}) →
+    {Pfull} (some {N("«c4»")}) ∧ ∀ {N("«c»")}, TvmLean.Tx.Installs {N("«c5»")} {N("«c»")} →
       TvmLean.Check.Installable ({code_k}) {N("«c»")} :=
   {by("ran_installs")} {runs}
 """)
@@ -878,7 +879,7 @@ def rule_text(text: str, N: Names, code_k: str | None, library: bool, own: dict,
                  "HLIBT": libs_of.replace("⟪FINAL⟫", "TickTockFinal").replace("⟪INPUT⟫", "isTock") if library else "",
                  "LIB": "hlib" if library else "(fun _ _ _ => TvmLean.Tx.LibsOf.trivial _ _ _ _)",
                  "K": {None: "(fun _ _ => False)", "self": "(fun _ c => c = ⟪CELL⟫)"}.get(code_k, "(fun e c => (⟪COND⟫) e.msgBody c)"),
-                 "ACTS": "(fun _ _ h => noCode_of h)" if code_k is None else "(fun _ _ h _ hc => h.setCode_of_actionIn hc)"}
+                 "ACTS": "(fun _ _ h => noCode_of h)" if code_k is None else "(fun _ _ h _ hc => h.code_of_installs hc)"}
     for _ in range(5):
         text = re.sub(r"⟪(\w+)⟫", lambda m: own.get(m.group(1), m.group(0)), text)
     # (not in the comments)

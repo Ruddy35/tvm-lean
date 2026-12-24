@@ -10,7 +10,7 @@ the account, the configuration and the flags of the message's `StateInit`; the s
 the account is deleted or left uninitialized (`SENDRAWMSG` with mode 32); and either the code and the
 data stay (the phase failed, or the new state exceeded the limits), or the data is the committed
 `c4` and the code is given by the `SETCODE` actions of the list (`NewCode`: the old code if the list
-has none, else the code of one of them).
+has none, else the code of the last of them, `Installs`).
 
 The proof follows the three loops with their invariants (`APInv1`, `APInv2`, `APInv3`,
 `OKe_forIn_range`); the proof of each loop step is put in an auxiliary theorem (`tx_compact`).
@@ -33,10 +33,21 @@ def Terminal (c : Cell) : Prop := c.bits.size = 0 ∧ c.refs.size = 0
 def ActionIn (c5 : Cell) (a : OutAction) : Prop :=
   ∃ i, (∀ j ≤ i, ¬Terminal (actionNode c5 j)) ∧ parseOutAction (actionNode c5 i) = some a
 
+/-- **The action list `c5` installs the code `c`**: its last `SETCODE` action (`action_set_code`) is of `c`. Each one that the
+action phase runs replaces the code of the one before (`Transaction::try_action_set_code`), so the last decides,
+whatever the actions before it. -/
+def Installs (c5 c : Cell) : Prop :=
+  ∃ i, (∀ j ≤ i, ¬Terminal (actionNode c5 j)) ∧ parseOutAction (actionNode c5 i) = some (.setCode c) ∧
+    ∀ j < i, ∀ c', parseOutAction (actionNode c5 j) ≠ some (.setCode c')
+
+theorem Installs.actionIn {c5 c : Cell} (h : Installs c5 c) : ActionIn c5 (.setCode c) := by
+  obtain ⟨i, h1, h2, _⟩ := h
+  exact ⟨i, h1, h2⟩
+
 /-- The code after the action phase of the action list `c5`, if the code before was `old`: `old` if
-the list has no `SETCODE` action (`action_set_code`), else the code of one of them. -/
+the list has no `SETCODE` action (`action_set_code`), else the code of the last one. -/
 def NewCode (c5 : Cell) (old new : Option Cell) : Prop :=
-  (new = old ∧ ∀ c, ¬ActionIn c5 (.setCode c)) ∨ ∃ c, new = some c ∧ ActionIn c5 (.setCode c)
+  (new = old ∧ ∀ c, ¬ActionIn c5 (.setCode c)) ∨ ∃ c, new = some c ∧ Installs c5 c
 
 /-- What the action phase leaves: see the module docstring. -/
 def ActionResult (t₀ u : Tx) : Prop :=
@@ -154,7 +165,7 @@ theorem AR_success {t₀ T u : Tx} {c5 : Cell} (hT : ActKeep t₀ T) (e : ARview
   · exact Or.inl (hs.trans h9)
   · exact Or.inr hs
 
-theorem NewCode_some {c5 : Cell} {old : Option Cell} {c : Cell} (h : ActionIn c5 (.setCode c)) :
+theorem NewCode_some {c5 : Cell} {old : Option Cell} {c : Cell} (h : Installs c5 c) :
     NewCode c5 old (some c) := Or.inr ⟨c, rfl, h⟩
 
 theorem NewCode_none {c5 : Cell} {old new : Option Cell} (h1 : new = old) (h2 : ∀ c, ¬ActionIn c5 (.setCode c)) :
@@ -175,11 +186,53 @@ theorem status_cases (c : Bool) {T : Tx} :
 /-- The state of the loop that runs the actions: the early return, the phase, the transaction. -/
 abbrev APState3 := MProd (Option (Option Tx)) (MProd ActionPhase Tx)
 
+/-- The code `new` that the first `k` of the `m` actions installed, run from the last of `acts`: that of the last `SETCODE`
+among them, none if there is none. -/
+def CodeSoFar (acts : Array (Option OutAction)) (m k : Nat) (new : Option Cell) : Prop :=
+  (new = none → ∀ i < m, m - k ≤ i → ∀ c, acts[i]! ≠ some (.setCode c)) ∧
+    ∀ c, new = some c → ∃ i < m, acts[i]! = some (.setCode c) ∧ ∀ j < i, m - k ≤ j → ∀ c', acts[j]! ≠ some (.setCode c')
+
+theorem CodeSoFar.start (acts : Array (Option OutAction)) (m : Nat) : CodeSoFar acts m 0 none :=
+  ⟨fun _ i hi h => absurd hi (by omega), fun c h => by cases h⟩
+
+theorem CodeSoFar.set {acts : Array (Option OutAction)} {m k : Nat} (hk : k < m) {c : Cell}
+    (h : acts[m - 1 - k]! = some (.setCode c)) : CodeSoFar acts m (k + 1) (some c) := by
+  refine ⟨fun h => (by cases h), fun c' h' => ?_⟩
+  cases h'
+  exact ⟨m - 1 - k, by omega, h, fun j hj hj' => absurd hj (by omega)⟩
+
+theorem CodeSoFar.other {acts : Array (Option OutAction)} {m k : Nat} {new : Option Cell} (hc : CodeSoFar acts m k new)
+    (h : ∀ c, acts[m - 1 - k]! ≠ some (.setCode c)) : CodeSoFar acts m (k + 1) new := by
+  obtain ⟨h1, h2⟩ := hc
+  have one : ∀ j, m - (k + 1) ≤ j → j < m → j = m - 1 - k ∨ m - k ≤ j := by omega
+  refine ⟨fun hn i hi hi' c => ?_, fun c hc => ?_⟩
+  · rcases one i hi' hi with rfl | hj
+    · exact h c
+    · exact h1 hn i hi hj c
+  · obtain ⟨i, hi, ha, hl⟩ := h2 c hc
+    refine ⟨i, hi, ha, fun j hj hj' c' => ?_⟩
+    rcases one j hj' (by omega) with rfl | hj''
+    · exact h c'
+    · exact hl j hj hj'' c'
+
+theorem CodeSoFar.none' {acts : Array (Option OutAction)} {m k : Nat} {new : Option Cell} (hc : CodeSoFar acts m k new)
+    (h : acts[m - 1 - k]! = none) : CodeSoFar acts m (k + 1) new := hc.other (by rw [h]; intro c h; cases h)
+
+theorem CodeSoFar.send {acts : Array (Option OutAction)} {m k : Nat} {new : Option Cell} (hc : CodeSoFar acts m k new)
+    {x y} (h : acts[m - 1 - k]! = some (.sendMsg x y)) : CodeSoFar acts m (k + 1) new :=
+  hc.other (by rw [h]; intro c h; cases h)
+
+theorem CodeSoFar.reserve {acts : Array (Option OutAction)} {m k : Nat} {new : Option Cell} (hc : CodeSoFar acts m k new)
+    {x y} (h : acts[m - 1 - k]! = some (.reserve x y)) : CodeSoFar acts m (k + 1) new :=
+  hc.other (by rw [h]; intro c h; cases h)
+
+theorem CodeSoFar.library {acts : Array (Option OutAction)} {m k : Nat} {new : Option Cell} (hc : CodeSoFar acts m k new)
+    {x y} (h : acts[m - 1 - k]! = some (.changeLibrary x y)) : CodeSoFar acts m (k + 1) new :=
+  hc.other (by rw [h]; intro c h; cases h)
+
 /-- Invariant of the loop that runs the actions (from the first, the last node). -/
 def APInv3 (t₀ : Tx) (acts : Array (Option OutAction)) (m k : Nat) (b : APState3) : Prop :=
-  b.1 = none ∧ ActKeep t₀ b.2.2 ∧
-    (b.2.1.newCode = none → ∀ i < m, m - k ≤ i → ∀ c, acts[i]! ≠ some (.setCode c)) ∧
-    (∀ c, b.2.1.newCode = some c → ∃ i < m, acts[i]! = some (.setCode c))
+  b.1 = none ∧ ActKeep t₀ b.2.2 ∧ CodeSoFar acts m k b.2.1.newCode
 
 set_option maxHeartbeats 4000000 in
 /-- **The action phase**: see the module docstring. -/
@@ -222,7 +275,7 @@ theorem actionPhaseRun_spec (t₀ : Tx) (sl : SizeLimits) :
   clear hb
   refine OKe_forIn_range m _ _ _ _ (APInv3 t₀ p.1 m) (fun b => ∃ r, b.1 = some r ∧ OKo (ActionResult t₀) r)
     ?_ ?_ ?_
-  · tx_prep [ActionPhase.newCode] [APInv3, ActKeep, Tx.Fixed, Tx.AddrKeep]; (try dsimp only at *); grind
+  · tx_prep [ActionPhase.newCode] [APInv3, ActKeep, Tx.Fixed, Tx.AddrKeep]; (try dsimp only at *); grind [CodeSoFar.start]
   · tx_compact
     intro k b hk hI
     tx_vcg
@@ -233,7 +286,7 @@ theorem actionPhaseRun_spec (t₀ : Tx) (sl : SizeLimits) :
         Tx.myAddrExact, Tx.newFixedPrefixLength]
         [APInv3, ActKeep, Tx.Fixed, Tx.AddrKeep, ActionResult, NewCode, OKo]
       (try dsimp only at *)
-      grind
+      grind [CodeSoFar.set, CodeSoFar.none', CodeSoFar.send, CodeSoFar.reserve, CodeSoFar.library]
   intro b hb
   rcases hbn : b.1 with _ | r
   · have h3 : APInv3 t₀ p.1 m m b := by
@@ -248,11 +301,13 @@ theorem actionPhaseRun_spec (t₀ : Tx) (sl : SizeLimits) :
       rw [actionIn_iff hT hTm] at hin
       obtain ⟨i, hi, hp⟩ := hin
       exact hN hn i hi (by omega) c (by rw [hpa i hi, nodes_get hNodes (by omega)]; exact hp)
-    have hS' : ∀ c, b.2.1.newCode = some c → ActionIn c5 (.setCode c) := by
+    have hS' : ∀ c, b.2.1.newCode = some c → Installs c5 c := by
       intro c hc
-      obtain ⟨i, hi, hai⟩ := hS c hc
-      rw [actionIn_iff hT hTm]
-      exact ⟨i, hi, by rw [← nodes_get hNodes (by omega), ← hpa i hi]; exact hai⟩
+      obtain ⟨i, hi, hai, hlast⟩ := hS c hc
+      have at' : ∀ j < m, parseOutAction (actionNode c5 j) = p.1[j]! := fun j hj => by
+        rw [← nodes_get hNodes (by omega), ← hpa j hj]
+      exact ⟨i, fun j hj => hT j (by omega), (at' i hi).trans hai, fun j hj c' => by
+        rw [at' j (by omega)]; exact hlast j hj (by omega) c'⟩
     clear hb hN hS hpa hNodes hT hTm
     tx_vcg
     all_goals first

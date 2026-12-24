@@ -15,7 +15,7 @@ open TvmLean.Tx
 
 theorem keepsRuleFor_of {Lib : LibCond} {k : MsgKind → Prop} {L C : Cell} {P : Option Cell → Prop} {A : Env → Cell → Prop} {K : Env → Cell → Prop}
     {R : Env → Cell → Cell → Cell → Prop}
-    (hC : RunsCode Lib L C) (hA : ∀ e c5, A e c5 → ∀ c, ActionIn c5 (.setCode c) → K e c)
+    (hC : RunsCode Lib L C) (hA : ∀ e c5, A e c5 → ∀ c, Installs c5 c → K e c)
     (h : RunsRuleOf L C P A R k (4 ≤ ·)) (hOld : RunsRuleOf L C P A R k (· < 4)) : KeepsRuleForWith Lib k L P K R := by
   intro e data c4 c5 hkind hwf hP hr
   obtain ⟨st, ⟨gv, libs, stack, c7, gl, gm, gc, mdd, mll, -, rfl⟩, ⟨hs, ⟨params, hc7, hpar⟩, hgv⟩, hcomm, -,

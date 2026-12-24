@@ -185,11 +185,11 @@ A contract whose code may change (`SETCODE`) adds the line `-- contract-check: c
 condition on a code a committed run installs, a predicate on the body of the message (`none` for
 tick-tock) and the code (e.g. "the body is signed with the owner's key"). The runs are then stated
 with the action lists `Acts K` (TvmLean/Proofs/Tx/Acts.lean: the actions of every instruction of the
-model, `SETCODE` with a code satisfying `K`), and `reachable` holds while the code is the checked
+model, the last `SETCODE` with a code satisfying `K`), and `reachable` holds while the code is the checked
 one (`TvmLean.Tx.ReachableWhile.good_codes`, TvmLean/Proofs/Tx/Upgrade.lean): the data satisfies the
 invariant while the code is the checked one, and every code the account has is the checked one or
 one that `K` admits for the body of some message (`Installable K`; what an installed code does is
-not known). `code self` (every `SETCODE` installs the code itself) keeps the statement of a code
+not known). `code self` (the last `SETCODE` installs the code itself; with a line `rule` where it comes from `MYCODE`) keeps the statement of a code
 that never changes (`TvmLean.Tx.Reachable.code_self`, by `Reachable.spec`).
 
 A rule on the transactions, not only on the data ("only the owner withdraws", "the seqno grows by one, and only with a

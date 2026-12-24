@@ -122,7 +122,7 @@ path that commits.
   (`tools/contract-check` states them as six theorems instead, which Lean elaborates in parallel).
 * A contract whose code may change: `RunsKeepActs`/`KeepsActs` state the runs with the action list
   described by a predicate `A` instead of `SafeActs`, `Acts K` (TvmLean/Proofs/Tx/Acts.lean: the
-  actions of every instruction of the model, each `SETCODE` installing a code that satisfies `K`);
+  actions of every instruction of the model, the last `SETCODE` installing a code that satisfies `K`);
   `ran_case` proves them the same way, the action list closed by `acts_close` and the conditions
   `K` it leaves closed as the data is (TvmLean/Proofs/Check/Upgrade.lean: the induction). A loop
   head keeps the invariant `SafeActs` of `c5`, so an action other than `SENDRAWMSG` and `RAWRESERVE`
@@ -448,7 +448,7 @@ macro_rules
 
 /-- `Acts K c5` (TvmLean/Proofs/Tx/Acts.lean): the empty list, a hypothesis (of `Acts` or `SafeActs`),
 or an action added to one, first at reducible transparency (the actions as the specifications write
-them, `OutAction.*`), then at the default one; the condition `K` of the code of each `SETCODE` is
+them, `OutAction.*`), then at the default one; the condition `K` of the code of the last `SETCODE` is
 left as a goal. -/
 syntax "acts_close" : tactic
 macro_rules
@@ -459,22 +459,24 @@ macro_rules
       | (with_reducible refine Acts.send _ _ ?_; acts_close)
       | (with_reducible refine Acts.reserve _ _ ?_; acts_close)
       | (with_reducible refine Acts.reserveExtra _ _ _ ?_; acts_close)
-      | (with_reducible refine Acts.setCode _ ?_ ?_; acts_close)
+      | with_reducible refine Acts.setCode _ ?_
       | (with_reducible refine Acts.setLibCode _ _ ?_; acts_close)
       | (with_reducible refine Acts.changeLib _ _ ?_; acts_close)
       | exact Acts.empty
       | (refine Acts.send _ _ ?_; acts_close)
       | (refine Acts.reserve _ _ ?_; acts_close)
       | (refine Acts.reserveExtra _ _ _ ?_; acts_close)
-      | (refine Acts.setCode _ ?_ ?_; acts_close)
+      | refine Acts.setCode _ ?_
       | (refine Acts.setLibCode _ _ ?_; acts_close)
       | (refine Acts.changeLib _ _ ?_; acts_close))
 
+open Lean Elab Tactic in
 /-- The action list of a path that commits (`commitPath`): `SafeActs` by `safe_acts_close`, `Acts K`
-by `acts_close` (which leaves the conditions `K` of the codes). -/
-syntax "check_acts_close" : tactic
-macro_rules
-  | `(tactic| check_acts_close) => `(tactic| first | safe_acts_close | acts_close)
+by `acts_close` (which leaves the conditions `K` of the codes), the other one not tried: at the end of its alternatives it
+compares the list with every hypothesis at the default transparency, the bits of a mode computed by `OR` too. -/
+elab "check_acts_close" : tactic => do
+  let t ← withMainContext do Meta.whnfR (← instantiateMVars (← (← getMainGoal).getType))
+  if t.isAppOf ``Acts then evalTactic (← `(tactic| acts_close)) else evalTactic (← `(tactic| safe_acts_close))
 
 end TvmLean
 

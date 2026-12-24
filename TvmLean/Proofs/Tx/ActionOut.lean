@@ -107,7 +107,7 @@ theorem actionPhaseRun_out (e : Env) (t₀ : Tx) (sl : SizeLimits) (he : ActEnv 
     ?_ ?_ ?_
   · obtain ⟨_, _, hc, ho, hr⟩ := hA
     refine ⟨?_, he, hout, hv, by rw [hr]; exact hb, by rw [ho]; exact FromActs.empty _ _ _⟩
-    tx_prep [ActionPhase.newCode] [APInv3, ActKeep, Tx.Fixed, Tx.AddrKeep]; (try dsimp only at *); grind
+    tx_prep [ActionPhase.newCode] [APInv3, ActKeep, Tx.Fixed, Tx.AddrKeep]; (try dsimp only at *); grind [CodeSoFar.start]
   · tx_compact
     intro k b hk hI
     obtain ⟨hI, hM⟩ := hI
@@ -126,7 +126,7 @@ theorem actionPhaseRun_out (e : Env) (t₀ : Tx) (sl : SizeLimits) (he : ActEnv 
         Tx.myAddr, Tx.myAddrExact, Tx.newFixedPrefixLength, Tx.outMsgs]
         [APInv3M, APInv3, ActKeep, Tx.Fixed, Tx.AddrKeep, ActionOut, NewCode, OKo]
       (try dsimp only at *)
-      grind [APKeeps.out]
+      grind [APKeeps.out, CodeSoFar.set, CodeSoFar.none', CodeSoFar.send, CodeSoFar.reserve, CodeSoFar.library]
   intro b hb
   rcases hbn : b.1 with _ | r
   · have h3 : APInv3M e t₀ p.1 m m b := by
@@ -143,11 +143,13 @@ theorem actionPhaseRun_out (e : Env) (t₀ : Tx) (sl : SizeLimits) (he : ActEnv 
       rw [actionIn_iff hT hTm] at hin
       obtain ⟨i, hi, hp⟩ := hin
       exact hN hn i hi (by omega) c (by rw [hpa i hi, nodes_get hNodes (by omega)]; exact hp)
-    have hS' : ∀ c, b.2.1.newCode = some c → ActionIn c5 (.setCode c) := by
+    have hS' : ∀ c, b.2.1.newCode = some c → Installs c5 c := by
       intro c hc
-      obtain ⟨i, hi, hai⟩ := hS c hc
-      rw [actionIn_iff hT hTm]
-      exact ⟨i, hi, by rw [← nodes_get hNodes (by omega), ← hpa i hi]; exact hai⟩
+      obtain ⟨i, hi, hai, hlast⟩ := hS c hc
+      have at' : ∀ j < m, parseOutAction (actionNode c5 j) = p.1[j]! := fun j hj => by
+        rw [← nodes_get hNodes (by omega), ← hpa j hj]
+      exact ⟨i, fun j hj => hT j (by omega), (at' i hi).trans hai, fun j hj c' => by
+        rw [at' j (by omega)]; exact hlast j hj (by omega) c'⟩
     have hF' : ∀ x ∈ b.2.1.outMsgs, SentBy e c5 x := by
       intro x hx
       obtain ⟨i, hi, mode, msg, ha, o, hx', hs⟩ := hF x hx

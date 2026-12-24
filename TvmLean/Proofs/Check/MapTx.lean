@@ -44,8 +44,8 @@ def IsTickTock (k : MsgKind) : Prop := k = .tick ∨ k = .tock
 theorem _root_.TvmLean.Tx.Env.Params.tick {e : Env} {code : Cell} {params : Array Value} (h : e.Params code params)
     (he : e.kind = .tock) : ({ e with kind := .tick } : Env).Params code params := by
   have hv : e.inMsgParams = ({ e with kind := .tick } : Env).inMsgParams := by unfold Env.inMsgParams; rw [he]
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12⟩ := h
-  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, fun h => hv ▸ h12 h⟩
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩ := h
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, fun h => hv ▸ h12 h, h13⟩
 
 /-- The six maps of a contract as one: by the kind of the transaction and the global version (from 4, below 4). -/
 def OnMap (ext extOld int intOld tt ttOld : MapOf) : MapOf := fun e =>

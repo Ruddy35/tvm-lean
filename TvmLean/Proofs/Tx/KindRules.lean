@@ -18,7 +18,7 @@ open TvmLean.Proofs.TxTac
 def KeepsRuleForWith (Lib : LibCond) (k : MsgKind → Prop) (C : Cell) (P : Option Cell → Prop) (K : Env → Cell → Prop)
     (R : Env → Cell → Cell → Cell → Prop) : Prop :=
   ∀ e data c4 c5, k e.kind → e.WF → P data → RanInWith Lib e C data c4 c5 →
-    P (some c4) ∧ (∀ c, ActionIn c5 (.setCode c) → K e c) ∧ R e (data.getD Cell.empty) c4 c5
+    P (some c4) ∧ (∀ c, Installs c5 c → K e c) ∧ R e (data.getD Cell.empty) c4 c5
 
 /-- `KeepsRuleForWith` with any libraries. -/
 abbrev KeepsRuleFor : (MsgKind → Prop) → Cell → (Option Cell → Prop) → (Env → Cell → Prop) → (Env → Cell → Cell → Cell → Prop) →
@@ -32,7 +32,7 @@ theorem KeepsRuleForWith.all {Lib : LibCond} {C : Cell} {P : Option Cell → Pro
 theorem obeys_of_run {Lib : LibCond} {C : Cell} {P : Option Cell → Prop} {K : Env → Cell → Prop} {R : Env → Cell → Cell → Cell → Prop}
     {Init : Cell → Prop} {t₀ tf : Tx} {e : Env}
     (hrun : ∀ data c4 c5, e.WF → P data → RanInWith Lib e C data c4 c5 →
-      P (some c4) ∧ (∀ c, ActionIn c5 (.setCode c) → K e c) ∧ R e (data.getD Cell.empty) c4 c5)
+      P (some c4) ∧ (∀ c, Installs c5 c → K e c) ∧ R e (data.getD Cell.empty) c4 c5)
     (h0 : t₀.accStatus = .active → t₀.newCode = some C ∧ P t₀.newData) (hdep : DeployOK Init tf)
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si → si.code = some C ∧ P si.data)
     (h : Untouched t₀ tf ∨ ∃ code data c4 c5, TookEffect Lib e code data c4 c5 t₀ tf) : Obeys C P K R e t₀ tf := by
