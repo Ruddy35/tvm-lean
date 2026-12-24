@@ -3,6 +3,7 @@ import TvmLean.Proofs.Check.Framed
 import TvmLean.Proofs.Check.FastDispatch
 import TvmLean.Proofs.Check.Globals
 import TvmLean.Proofs.Check.Found
+import TvmLean.Proofs.Check.ReadOnce
 import TvmLean.Proofs.Exec.FineStep
 import TvmLean.Proofs.Exec.PaysIf
 import TvmLean.Proofs.Exec.FineDict
@@ -721,7 +722,9 @@ def stepSimp (args : Array Syntax) : TacticM StepSimp := do
   for ts in r.ctx.simpTheorems do
     for th in ts.pre.values ++ ts.post.values do proofs := proofs.push th.proof
   let needs ← madeLemmas proofs
-  let s : StepSimp := { ctx := r.ctx, procs := r.simprocs, needs }
+  -- (a read of a slice once in a step: TvmLean/Proofs/Check/ReadOnce.lean)
+  let once ← ({} : Simprocs).add ``readOnce (post := false)
+  let s : StepSimp := { ctx := r.ctx, procs := r.simprocs.push once, needs }
   stepSimps.modify (·.insert key s)
   return s
 
@@ -960,6 +963,7 @@ unknown kind are taken apart in it. -/
 def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
   | 0 => throwError "check_fast_step: too many values of an unknown kind"
   | depth + 1 => withMainContext do
+  forgetReads
   let g ← getMainGoal
   let t := (← instantiateMVars (← g.getType)).consumeMData.headBeta
   let some (_, r) ← keepsParts? t | throwError "check_fast_step: not a run"
@@ -1208,7 +1212,7 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
         | _ => pure false
       if !known then
         if let some hF ← framedOf? i (← field `stack) isMap then
-          replaceMainGoal (← foundStep g pred S fuel facts.instr facts.rest hat hF hr hm predDead facts.tag)
+          replaceMainGoal (← foundStep g pred S fuel facts.instr facts.rest hat hF hr hm predEnds facts.tag)
           return
   -- `COMMIT`: `c4` and `c5` are committed, shown good now, or an exception
   if (facts.instr.find? (·.isConstOf ``TonEnvInstr.commit)).isSome then

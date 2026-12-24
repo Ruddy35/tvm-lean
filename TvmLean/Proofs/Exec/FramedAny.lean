@@ -57,17 +57,17 @@ def afterAny (st : VmState) (rest : Slice) (s' : Stack) (g : GasLimits) (lc : Ar
   { st with stack := s', cc := .plain rest, gas := g, loadedCells := lc, loadedLibraries := ll, chainJumps := 0,
             handlingExc := false, steps := st.steps + 1, chksgnCounter := ck, librariesRefused := #[], librariesMissed := #[] }
 
-/-- **A run from a state about to run a framed instruction**, whatever is committed: if `P` holds of every result that keeps
-the committed state and of every run from the state after the instruction (any stack `Ok` that the instruction gives, gas,
+/-- **A run from a state about to run a framed instruction**, whatever is committed: if `P` holds of every end of the run
+that keeps the committed state (`Ends`) and of every run from the state after the instruction (any stack `Ok` that the instruction gives, gas,
 loaded cells and libraries, count of signatures), it holds of the run. -/
 theorem runWith_framed_any {i : Instr} {Ok : Stack → Prop} {cs : CommittedState} {st : VmState} {code rest : Slice}
     (h : AtFine cs i st code rest) (hF : ∀ st0 : VmState, st0.stack = st.stack → ExecFramed i Ok st0)
     (hc2 : st.regs.c2 = .excQuit) (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[])
-    {P : StepResult → Prop} (hP : ∀ r : StepResult, r.state.cstate = cs → P r) {fuel : Nat}
+    {P : StepResult → Prop} (hP : Ends P cs st) {fuel : Nat}
     (hok : ∀ s' g lc ll ck n, n < fuel → Ok s' → Gives i st.stack s' →
       P (VmState.runWith execInstr n (afterAny st rest s' g lc ll ck))) :
     P (VmState.runWith execInstr fuel st) := by
-  refine runWith_fine h hr hm (Ends.all hP h.com) (fun g R => ?_)
+  refine runWith_fine h hr hm hP (fun g R => ?_)
   have hcs : (before st rest g R).cstate = cs := h.com
   rw [← hcs]
   exact Fine.of_framed (hF _ rfl) hc2 rfl fun s' g lc ll ck n hn h1 h2 => hok s' g lc ll ck n hn h1 h2
