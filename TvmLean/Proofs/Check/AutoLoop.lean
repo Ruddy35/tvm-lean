@@ -77,6 +77,69 @@ def cellFacts (c : Expr) (vars : Option FVarIdSet := none) : MetaM (Array Expr) 
     unless out.contains f do out := out.push f
   return out
 
+/-- A node of an action list whose first 32 bits, read in any way (`x`), are the tag of `action_send_msg`: the walk goes
+on at its first reference. -/
+theorem walk_of_tag {c node : Cell} {x : BitString} (h : SafeActs node → SafeActs c) (hx : node.bits.extract 0 32 = x)
+    (ht : x = natToBits 0x0ec3c86d 32) : SafeActs node.refs[0]! → SafeActs c :=
+  fun h' => h (SafeActs.sendTag (hx.trans ht) h')
+
+theorem readBits_ofCell (node : Cell) (n : Nat) (h : n = 32) : node.bits.extract 0 32 = (Slice.ofCell node).readBits n := by
+  subst h; rfl
+
+/-- `SafeActs m → SafeActs c`, a step of a walk: `m` is the first reference of a node of the walk (a hypothesis
+`SafeActs node → SafeActs c`) of which the path knows the tag: by the condition of `SDBEGINS`, or by the layout of its
+bits. -/
+def closeWalk (g : MVarId) : TacticM Bool := g.withContext do
+  let .forallE _ a b _ ← whnfR (← instantiateMVars (← g.getType)) | return false
+  unless a.isAppOfArity ``SafeActs 1 && b.isAppOfArity ``SafeActs 1 do return false
+  let tag ← mkAppM ``natToBits #[mkNatLit 0x0ec3c86d, mkNatLit 32]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let .forallE _ x y _ := (← instantiateMVars d.type).consumeMData | continue
+    unless x.isAppOfArity ``SafeActs 1 && y.isAppOfArity ``SafeActs 1 do continue
+    unless ← withReducible (isDefEq y b) do continue
+    let node := x.appArg!
+    if ← withReducible (isDefEq node a.appArg!) then
+      g.assign d.toExpr
+      return true
+    let next ← mkAppM ``getElem! #[← mkAppM ``Cell.refs #[node], mkNatLit 0]
+    unless ← withTransparency .instances (isDefEq next a.appArg!) do continue
+    -- the tag: a condition of the path on the bits read, else what the layout says of them
+    let isTag (e : Expr) : MetaM (Option Expr) := do
+      let some bits := litArray? e | return none
+      -- (another literal is not the tag: `mkDecideProof` does not evaluate what it states)
+      unless bits == (natToBits 0x0ec3c86d 32).toList.map (mkConst <| if · then ``Bool.true else ``Bool.false) do return none
+      return some (← mkDecideProof (← mkEq e tag))
+    let mut found : Option (Expr × Expr) := none
+    for (r, l, h) in ← litHyps do
+      if found.isSome then break
+      let some ht ← isTag l | continue
+      if r.isAppOfArity ``Slice.readBits 2 then
+        unless ← withTransparency .instances (isDefEq (r.getArg! 0) (← mkAppM ``Slice.ofCell #[node])) do continue
+        let some n ← getNatValue? (← whnf (r.getArg! 1)) | continue
+        if n == 32 then
+          let hn ← mkDecideProof (← mkEq (r.getArg! 1) (mkNatLit 32))
+          found := some (← mkEqTrans (← mkAppM ``readBits_ofCell #[node, r.getArg! 1, hn]) h, ht)
+      else
+        let want ← mkAppM ``Array.extract #[← mkAppM ``Cell.bits #[node], mkNatLit 0, mkNatLit 32]
+        if ← withTransparency .instances (isDefEq r want) then found := some (← mkExpectedTypeHint h (← mkEq want l), ht)
+    if found.isNone then
+      if let some (e, h) ← cutCell node (mkNatLit 0) (mkNatLit 32) false then
+        if let some ht ← isTag e then found := some (h, ht)
+        else
+          for (r, l, h') in ← litHyps do
+            if r == e then if let some ht ← isTag l then found := some (← mkEqTrans h h', ht)
+    let some (hx, ht) := found | continue
+    let pf ← mkAppM ``walk_of_tag #[d.toExpr, hx, ht]
+    g.assign (← mkExpectedTypeHint pf (← g.getType))
+    return true
+  return false
+
+/-- `check_walk_close`: `closeWalk`. -/
+elab "check_walk_close" : tactic => do
+  unless ← closeWalk (← getMainGoal) do throwError "check_walk_close: no walk"
+  replaceMainGoal []
+
 /-- What a walk over an action list keeps, tried of every cell that changes from one iteration to the next: the list
 that starts at the cell `c` of the loop head holds only actions a contract without `SETCODE` sends if the list that
 starts at the cell of this iteration does (`SafeActs.walk_sdbegins`). -/
@@ -87,7 +150,19 @@ def walkFact (c : Expr) : Expr :=
 def proveFact (p : Expr) : TacticM (Option Expr) := do
   let m ← mkFreshExprSyntheticOpaqueMVar p
   if p.isArrow then
-    let some [] ← tryTac m.mvarId! (← `(tactic| first | exact id | safe_walk_close)) 60000 | return none
+    let some [] ← tryTac m.mvarId! (← `(tactic| first | exact id | check_walk_close | safe_walk_close)) 60000 | do
+      -- what is known of the cells of the walk, on the checker's output
+      if check.progress.get (← getOptions) then
+        let vars := (collectFVars {} p).fvarSet
+        let mut known := ""
+        for d in ← getLCtx do
+          if d.isImplementationDetail then continue
+          let ty ← instantiateMVars d.type
+          if ← isProp ty then
+            if (collectFVars {} ty).fvarIds.any vars.contains && (ty.find? (·.isAppOf ``VmState.runWith)).isNone then
+              known := known ++ s!"\n    {(← ppExpr ty).pretty.take 400}"
+        progressLine s!"  a walk over an action list is not kept: {(← ppExpr p).pretty.take 300}, from:{known}"
+      return none
     return some (← instantiateMVars m)
   let some [] ← tryTac m.mvarId! (← `(tactic| first | with_reducible assumption | acts_close)) 20000 | return none
   return some (← instantiateMVars m)

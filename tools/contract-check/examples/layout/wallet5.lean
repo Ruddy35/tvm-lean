@@ -4,7 +4,6 @@
 -- definition of the data, no hint, no lemma. The loop over the actions of a request, which may set the data at
 -- each, and the walk over the action list the request carries have their invariants found by the run
 -- (TvmLean/Proofs/Check/AutoLoop.lean).
--- Not proved in this form yet.
 -- contract-check: invariant Inv key wid n
 -- contract-check: params (key wid n : Nat)
 

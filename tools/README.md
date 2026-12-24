@@ -310,8 +310,8 @@ and the royalty) state the layout of the data and nothing else: no definition of
 loop invariant. Wallet v4r2, wallet v5r1 and the highload wallet v2 (`wallet4.lean`, `wallet5.lean`,
 `highload-wallet-v2.lean`: the code, the key and the subwallet or wallet id never change, the seqno never
 decreases) have a definition of the data and lemmas about its reads; the same invariants as layouts, without them,
-are in `layout/`: proved for wallet v4r2 and the highload wallet v2, not yet for wallet v5r1. The script's
-docstring has the details.
+are in `layout/`, proved for all three, the invariants of the loops found by the runs. The script's docstring has the
+details.
 
 `examples/storage.lean` is TON Storage (`list:tools/txoracle/contracts.txt#storage.code`, the code
 of `storage-contract-code.boc`): the data is `Contracts.Storage.Data.encode d` within its widths (the

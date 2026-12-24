@@ -190,6 +190,18 @@ def a_loop_leaves_no_sorry():
 
 
 @test()
+def recheck_sees_every_module():
+    # a declaration the kernel refuses, added with its check off: `--recheck` finds it, also in a module beside the
+    # one that has the theorems
+    f = inv("unchecked", SIMPLE_INV.format(p="key", extra="""set_option debug.skipKernelTC true in
+run_meta Lean.addDecl (.thmDecl { name := `cheat, levelParams := [], type := Lean.mkConst ``False, value := Lean.mkConst ``True.intro })
+"""))
+    for split in ([], ["--split"]):
+        check(SIMPLE, f, "--only", "runs_tt", "--name", "Unchecked", *split, "--recheck", code=1,
+              want=("NOT PROVED", "kernel: .*cheat"), never=("runs_tt: ", "module: "))
+
+
+@test()
 def printed_axioms_are_not_read():
     fake = SORRY + """
 #eval IO.println "'TvmLean.Contracts.Checked.Fake.reachable' depends on axioms: [propext]"
@@ -290,6 +302,17 @@ def data_of_a_layout():
     run("cap", "00" + coins(5) + coins(10 ** 9), 3, (r"satisfies the invariant \(proved\), with cap = 1000000000",))
     run("cap", "00" + coins(7) + coins(6), 3, ("NOT SHOWN to satisfy", "7 ≤ 6"))
     run("settings", addr + "1" + field(1000, 16) + "0", 3, ("NOT SHOWN to satisfy", "285 bits"))
+
+
+@test()
+def data_bounds_a_parameter():
+    # wallet v5: the seqno is at least `n`; `n` is the seqno the account has
+    f = str(EXAMPLES / "layout" / "wallet5.lean")
+    check(f"{CODES}#wallet5.code", f, "--only", "runs_tt", "--data", f"{CODES}#wallet5.data", code=0,
+          want=(r"satisfies the invariant \(proved\), with key = .*, n = 0",), never=("WARNING",))
+    data = boc("1" + field(7, 32) + field(5, 32) + field(KEY, 256) + "0")
+    check(f"{CODES}#wallet5.code", f, "--only", "runs_tt", "--data", data, code=0,
+          want=(r"satisfies the invariant \(proved\), with key = .*wid = 5, n = 7",), never=("WARNING",))
 
 
 @test()
@@ -417,6 +440,31 @@ def parameter_named_h():
     text = (EXAMPLES / "simple-wallet.lean").read_text()
     f = inv("simple-h", text.replace("invariant Inv key", "invariant Inv h").replace("params (key : Nat)", "params (h : Nat)"))
     check(SIMPLE, f, "--split", code=0, want=("PROVED",))
+
+
+# the end of the code of wallet v5r1 that takes an action list from a message (`verify_c5_actions`): the list and a flag on
+# the stack; a WHILE over its nodes (SEMPTY; the tag of `action_send_msg` by SDBEGINS, 8 bits and 2 references after it, the
+# mode), then POP c5
+WALK = ("0221d73930709421c700b38e2d01d72820761e436c20d749c008f2e09320d74ac002f2e09320d71d06c712c2005230b0f2d089d74cd739"
+        "3001a4e86c128407bbf2e093d74ac000f2e093ed55")
+
+
+@test(full=True)
+def walk_over_an_action_list():
+    """An action list taken from a message is good when the code checks each node; the invariant of the walk is found."""
+    f = inv("walk", SIMPLE_INV.format(p="key", extra=""))
+    def code(walk: str) -> str:  # SETCP0; DROP; -1 PUSHINT; SWAP; LDREF
+        return "".join(field(b, 8) for b in bytes.fromhex("ff00307f01d4")) + walk
+    walk = "".join(field(b, 8) for b in bytes.fromhex(WALK))
+    check(boc(code(walk)), f, "--only", "runs_int", "--name", "Walk", code=0, want=("PROVED",), never=("NOT PROVED",))
+    # the check of another tag, or of none
+    tag = field(0x0ec3c86d, 32)
+    assert walk.count(tag) == 1
+    other = walk.replace(tag, field(0xad4de08e, 32))
+    none = "".join(field(b, 8) for b in bytes.fromhex("30ed55"))
+    for name, w in (("WalkTag", other), ("WalkNone", none)):
+        check(boc(code(w)), f, "--only", "runs_int", "--name", name, code=1,
+              want=("NOT PROVED", "the action list is not shown"), never=("kernel",))
 
 
 VAULT = EXAMPLES / "layout" / "vault"

@@ -15,7 +15,8 @@ bits of the cell: the equation of the data with the layout the invariant gives i
 `twosBits x n`, constant bits, a last or only field of any length, references) is read from left to
 right, `matchBits`; a length written before the field it counts (`natToBits (len x) 4 ++ natToBits x
 (len x * 8)`, an amount as `Coins`) is known when the field is read. The equation with the values
-found and the other conditions are then proved: closed facts, checked by the kernel.
+found and the other conditions are then proved: closed facts, checked by the kernel. A parameter that a field
+only bounds (`n ≤ seqno`) gets the field's value.
 
 An invariant in the vocabulary of layouts (`Layout.Starts data [.stdAddr owner, .coins x]`,
 TvmLean/Proofs/Layout/Field.lean) is read field by field (`readFields`), each as the instruction that loads
@@ -463,6 +464,12 @@ def dataHolds (g : MVarId) (args : Array Syntax) (names : Array Name) :
           let a' ← reduceCtorProjs a
           let b' ← reduceCtorProjs b
           discard <| isDefEq a' b'
+  -- a parameter that only a field bounds (`n ≤ seqno`): the field's value, the strongest invariant
+  for c in conds do
+    let ty ← reduceCtorProjs (← instantiateMVars (← c.getType))
+    if ty.isAppOfArity ``LE.le 4 then
+      let (a, b) := (ty.getArg! 2, ty.getArg! 3)
+      if (a.isMVar && !b.hasExprMVar) || (b.isMVar && !a.hasExprMVar) then discard <| isDefEq a b
   let mut left := #[]
   for c in conds do
     let ty ← reduceCtorProjs (← instantiateMVars (← c.getType))
