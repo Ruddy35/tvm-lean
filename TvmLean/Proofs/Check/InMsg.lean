@@ -123,16 +123,16 @@ theorem ran_installs_ord_of {Lib : LibCond} {L C : Cell} {P : Option Cell → Pr
     (htt : ∀ bal addr tock, RunsKeepActs C P (Acts (K none)) (tickTockStack bal addr tock) (4 ≤ ·))
     (httOld : ∀ bal addr tock, RunsKeepActs C P (Acts (K none)) (tickTockStack bal addr tock) (· < 4)) :
     ∀ data c4 c5, P data → RanWith Lib L data c4 c5 →
-      P (some c4) ∧ ∀ c, ActionIn c5 (.setCode c) → Installable K c := by
+      P (some c4) ∧ ∀ c, Installs c5 c → Installable K c := by
   intro data c4 c5 hP hr
   obtain ⟨h4, h5⟩ := ran_keeps_ord_of (Aext := fun _ _ _ body => Acts (K (some body)))
     (Aint := fun _ _ _ body => Acts (K (some body))) (Att := fun _ _ _ => Acts (K none))
     hC hext hextOld hint hintOld htt httOld data c4 c5 hP hr
   refine ⟨h4, fun c hin => ?_⟩
   rcases h5 with ⟨_, _, _, body, h⟩ | ⟨_, _, _, body, h⟩ | ⟨_, _, _, h⟩
-  · exact Or.inl ⟨body, h.setCode_of_actionIn hin⟩
-  · exact Or.inl ⟨body, h.setCode_of_actionIn hin⟩
-  · exact Or.inr (h.setCode_of_actionIn hin)
+  · exact Or.inl ⟨body, h.code_of_installs hin⟩
+  · exact Or.inl ⟨body, h.code_of_installs hin⟩
+  · exact Or.inr (h.code_of_installs hin)
 
 /-- `ran_self_of` with the runs of a message from an ordinary message cell: the obligation of
 `Reachable.code_self`. -/
@@ -147,12 +147,12 @@ theorem ran_self_ord_of {Lib : LibCond} {L C : Cell} {P : Option Cell → Prop} 
       RunsKeepActs C P (Acts (· = L)) (computePhaseStack bal val msg body false) (· < 4))
     (htt : ∀ bal addr tock, RunsKeepActs C P (Acts (· = L)) (tickTockStack bal addr tock) (4 ≤ ·))
     (httOld : ∀ bal addr tock, RunsKeepActs C P (Acts (· = L)) (tickTockStack bal addr tock) (· < 4)) :
-    ∀ data c4 c5, P data → RanWith Lib L data c4 c5 → P (some c4) ∧ ∀ c, ActionIn c5 (.setCode c) → c = L := by
+    ∀ data c4 c5, P data → RanWith Lib L data c4 c5 → P (some c4) ∧ ∀ c, Installs c5 c → c = L := by
   intro data c4 c5 hP hr
   obtain ⟨h4, h5⟩ := ran_keeps_ord_of (Aext := fun _ _ _ _ => Acts (· = L)) (Aint := fun _ _ _ _ => Acts (· = L))
     (Att := fun _ _ _ => Acts (· = L)) hC hext hextOld hint hintOld htt httOld data c4 c5 hP hr
   have ha : Acts (· = L) c5 := by
     rcases h5 with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, h⟩ | ⟨_, _, _, h⟩ <;> exact h
-  exact ⟨h4, fun c hin => ha.setCode_of_actionIn hin⟩
+  exact ⟨h4, fun c hin => ha.code_of_installs hin⟩
 
 end TvmLean.Check

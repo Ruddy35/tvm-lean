@@ -309,7 +309,7 @@ codes satisfying `K` only (`fun _ _ => False`: it has none), and `R` holds of th
 and the action list committed. Of the runs whose global version and library collections satisfy `Lib`. -/
 def KeepsRuleWith (Lib : LibCond) (C : Cell) (P : Option Cell → Prop) (K : Env → Cell → Prop) (R : Env → Cell → Cell → Cell → Prop) : Prop :=
   ∀ e data c4 c5, e.WF → P data → RanInWith Lib e C data c4 c5 →
-    P (some c4) ∧ (∀ c, ActionIn c5 (.setCode c) → K e c) ∧ R e (data.getD Cell.empty) c4 c5
+    P (some c4) ∧ (∀ c, Installs c5 c → K e c) ∧ R e (data.getD Cell.empty) c4 c5
 
 /-- `KeepsRuleWith` with any libraries. -/
 abbrev KeepsRule : Cell → (Option Cell → Prop) → (Env → Cell → Prop) → (Env → Cell → Cell → Cell → Prop) → Prop :=

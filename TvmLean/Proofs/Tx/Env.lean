@@ -132,6 +132,7 @@ structure Params (e : Env) (code : Cell) (params : Array Value) : Prop where
     params[12]! = .int (.num (Int.ofNat e.storageFees)) ∧ params[13]! = e.prevBlocks
   v6 : 6 ≤ e.gv → 17 ≤ params.size ∧ params[15]! = .int (.num (Int.ofNat e.duePayment))
   v11 : 11 ≤ e.gv → params.size = 18 ∧ params[17]! = .tuple e.inMsgParams
+  below : (e.gv < 4 → params.size = 10) ∧ (e.gv < 6 → params.size ≤ 14) ∧ (e.gv < 11 → params.size ≤ 17)
 
 /-- The state `st` is one the VM starts the code `code` from in the environment `e`: its stack, `c7` and
 global version are those of `e`. -/
@@ -553,8 +554,9 @@ theorem Tx.env_params (u : Tx) (seed : BitString) {code : Cell} (hc : u.newCode 
   by_cases h4 : 4 ≤ u.gv <;> by_cases h6 : 6 ≤ u.gv <;> by_cases h11 : 11 ≤ u.gv <;>
     first
     | omega
-    | (refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun h => ?_⟩ <;> first
+    | (refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun h => ?_, ?_⟩ <;> first
         | (exact absurd h h11)
+        | (refine ⟨fun h => ?_, fun h => ?_, fun h => ?_⟩ <;> first | omega | simp [h4, h6, h11])
         | (rw [hp]; simp [h4, h6, h11]; done)
         | simp [h4, h6, h11, hc, Tx.env, balanceTuple])
 
