@@ -338,6 +338,11 @@ macro_rules
   mvcgen [VM.checkNewCellDepth]
   all_goals wf_vc
 
+@[spec] theorem VM.checkNovmCellDepth_spec (refs : Array Cell) :
+    ⦃fun st => ⌜st.WF⌝⦄ VM.checkNovmCellDepth refs ⦃post⟨fun _ st => ⌜st.WF⌝, fun _ st => ⌜st.WF⌝⟩⦄ := by
+  mvcgen [VM.checkNovmCellDepth]
+  all_goals wf_vc
+
 @[spec] theorem VM.chargeDictSetCreates_spec (newRoot? : Option Cell) (created : Nat)
     (path : Cell → Array Cell) :
     ⦃fun st => ⌜st.WF⌝⦄ VM.chargeDictSetCreates newRoot? created path

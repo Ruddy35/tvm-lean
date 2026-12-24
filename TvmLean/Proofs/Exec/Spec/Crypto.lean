@@ -154,9 +154,11 @@ namespace Spec
           (.ok (), { st with stack := s.push (.int (.num (cellHash sl.toCellRemaining))),
                              gas := st.gas.consume cellCreateGasPrice })
         else (.error .intOv, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
+      else if ({ st with stack := s, gas := st.gas.consume cellCreateGasPrice } : VmState).gasExhaustedNow then
+        (.error .outOfGas, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
       else (.error .cellOv, { st with stack := s, gas := st.gas.consume cellCreateGasPrice }) := by
   simp only [cellHash_eq]
-  vm_simp [hs, VM.checkNewCellDepth, VmState.consumeGas]
+  vm_simp [hs, VmState.consumeGas]
   generalize bytesToNatBE sl.toCellRemaining.hashBytes = x
   split
   · by_cases hx : x < 2 ^ 256

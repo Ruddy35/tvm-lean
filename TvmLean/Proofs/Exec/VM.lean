@@ -332,6 +332,17 @@ theorem VM.run_eta (m : VM α) (st : VmState) : ExceptT.run m st = ((ExceptT.run
   simp only [VM.consumeGas, VM.run_bind, VM.run_modify, VM.bindRes_ok, VM.run_get, VM.run_ite, VM.run_throw,
     VM.run_pure]
 
+@[vm_run] theorem VM.run_checkNewCellDepth (refs : Array Cell) (st : VmState) :
+    ExceptT.run (VM.checkNewCellDepth refs) st =
+      if Cell.refsDepthOk refs then (.ok (), st)
+      else if st.gasExhaustedNow then (.error .outOfGas, st) else (.error .cellOv, st) := by
+  unfold VM.checkNewCellDepth
+  cases h : Cell.refsDepthOk refs
+  · simp only [Bool.not_false, if_true, VM.run_bind, VM.run_get, VM.bindRes_ok, VM.run_ite, VM.run_throw, Bool.false_eq_true,
+      if_false]
+    split <;> rfl
+  · simp only [Bool.not_true, Bool.false_eq_true, if_false, if_true, VM.run_pure]
+
 /-! ## Jumps, calls, returns, exceptions -/
 
 /-- The return continuation `VM.call` installs as `c0` (C++ `VmState::call`, the return

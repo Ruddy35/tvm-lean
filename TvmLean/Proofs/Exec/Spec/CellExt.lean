@@ -388,6 +388,8 @@ builder `b` below it. -/
           let s1 := s.push (.builder { b with refs := b.refs.push b2.finalize })
           (.ok (), { st with stack := if quiet then s1.push (.int (.num 0)) else s1,
                              gas := st.gas.consume cellCreateGasPrice })
+        else if ({ st with stack := s, gas := st.gas.consume cellCreateGasPrice } : VmState).gasExhaustedNow then
+          (.error .outOfGas, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
         else (.error .cellOv, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
       else if quiet then
         (.ok (), { st with stack := ((s.push (.builder b2)).push (.builder b)).push (.int (.num (-1))) })
@@ -404,6 +406,8 @@ on top. -/
           let s1 := s.push (.builder { b with refs := b.refs.push b2.finalize })
           (.ok (), { st with stack := if quiet then s1.push (.int (.num 0)) else s1,
                              gas := st.gas.consume cellCreateGasPrice })
+        else if ({ st with stack := s, gas := st.gas.consume cellCreateGasPrice } : VmState).gasExhaustedNow then
+          (.error .outOfGas, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
         else (.error .cellOv, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
       else if quiet then
         (.ok (), { st with stack := ((s.push (.builder b)).push (.builder b2)).push (.int (.num (-1))) })
