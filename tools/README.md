@@ -309,7 +309,8 @@ TvmLean/Proofs/Check/Loops.lean):
 
 `--progress` writes each step to the checker's log (`<out>.log`) as it goes.
 
-`tools/contract-check/corpus/` has invariants of codes that much of the mainnet runs (`tools/corpus`): the highload
+`tools/contract-check/corpus/` has invariants of codes that much of the mainnet runs (`tools/corpus`): wallet v3 (r1 and
+r2), the highload wallet v2r2, the jetton wallet `jetton_wallet_v1`, the highload
 wallet v3r1 (its external messages proved; its internal ones not: it takes an action list from a message of its own and
 puts `SETCODE` of its code after it, and that the last `SETCODE` decides is not in the statement) and the governed jetton
 wallet (its code, a library, checked by itself).
