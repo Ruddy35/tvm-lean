@@ -592,16 +592,30 @@ def standard(name: str, code: str) -> dict:
     part = r["parts"][0]
     assert part["scope"] == "all", r["parts"]
     out = {x["topic"]: x["status"] for x in part["rules"] if x["topic"] != "field"}
-    return out | {f"field{x['field']}": x["status"] for x in part["rules"] if x["topic"] == "field"} | {"r": part}
+    assert all((WORK / name / f"{name}.standard{x}").stat().st_size > 2000 for x in (".md", ".ru.md", ".html")), "the pages"
+    return out | {f"field{x['field']}": x["status"] for x in part["rules"] if x["topic"] == "field"} | {"r": part, "answers": r["answers"],
+                                                                                                             "gas": [x["status"] for x in r["gas"]]}
+
+
+ALL_PROVED = {"money": "proved", "owner": "proved", "code": "proved", "replay": "proved"}
+
+
+@test()
+def who_a_message_is_of():
+    # the rules' "of whom", true and false, on made-up paths (standard_who.lean)
+    out = subprocess.run(["lake", "env", "lean", str(HERE / "standard_who.lean")], cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert out.returncode == 0 and "error" not in out.stdout and "sorry" not in out.stdout, out.stdout[:3000]
 
 
 @test(full=True)
 def standard_guarded():
     s = standard("Guarded", str(STANDARD / "guarded.boc"))
     want = {"external": "shown", "replay": "shown", "data": "shown", "field2": "shown", "send": "NOT shown", "back": "shown",
-            "within": "shown", "code": "shown"}
+            "within": "shown", "once": "shown", "code": "shown"}
     assert {k: s.get(k) for k in want} == want, s
     assert s["r"]["form"], "the form of the data"
+    assert s["answers"] == {**ALL_PROVED, "gas": "open"}, s["answers"]
+    assert s["gas"] == ["shown", "shown"], s["gas"]
 
 
 @test(full=True)
@@ -612,6 +626,7 @@ def standard_faulty():
             "field2": "shown", "field3": "NOT shown", "send": "NOT shown", "back": "NOT shown", "within": "NOT shown",
             "code": "NOT shown"}
     assert {k: s.get(k) for k in want} == want, s
+    assert set(s["answers"].values()) == {"open"} and s["gas"] == ["NOT shown"], s["answers"]
 
 
 @test(full=True)
@@ -619,12 +634,24 @@ def standard_wallet3():
     s = standard("Wallet3Std", WALLET3)
     want = {"external": "shown", "replay": "shown", "data": "shown", "field1": "shown", "field2": "shown", "send": "shown"}
     assert {k: s.get(k) for k in want} == want and s["r"]["codeFixed"], s
+    # a signed message that fails after `ACCEPT` leaves the seqno: whoever repeats it burns the fees
+    assert s["answers"] == {**ALL_PROVED, "gas": "open"}, s["answers"]
+    assert s["gas"] == ["shown", "shown"], s["gas"]
+
+
+@test(full=True)
+def standard_wallet3_accept_first():
+    # `ACCEPT` before the checks: every rule on what takes effect holds, and anybody makes it pay
+    s = standard("AcceptFirst", str(STANDARD / "wallet3-accept-first.boc"))
+    assert s["external"] == s["replay"] == s["data"] == s["send"] == "shown" and s["r"]["codeFixed"], s
+    assert s["gas"][0] == s["gas"][1] == "NOT shown" and s["answers"] == {**ALL_PROVED, "gas": "open"}, s
 
 
 @test(full=True)
 def standard_wallet3_without_seqno():
     s = standard("NoSeqno", str(STANDARD / "wallet3-noseqno.boc"))
     assert s["external"] == s["data"] == s["send"] == "shown" and s["replay"] == "NOT shown", s
+    assert s["answers"] == {**ALL_PROVED, "replay": "open", "gas": "open"} and s["gas"] == ["shown"], s
 
 
 def main() -> None:

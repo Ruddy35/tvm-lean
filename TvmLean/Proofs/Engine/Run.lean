@@ -478,11 +478,11 @@ theorem codeK_sound {t : Slice} {c : Code t} {s : SState} (hw : codeK T Γ K K' 
     by_cases hv : v ≤ Γ.gv
     · have hw := hw hv
       refine runWith_fine (i := i) (code := t) (rest := r) (cs := y.cstate)
-        ⟨hcc, hd.cp, h.bits, by rw [h.ver, hd.gv]; exact hv, h.dec, hch, rfl⟩ h1 h2 hd.com ?_
+        ⟨hcc, hd.cp, h.bits, by rw [h.ver, hd.gv]; exact hv, h.dec, hch, rfl⟩ h1 h2 (.all hd.com rfl) ?_
       intro g R
       have hh := hd.before (cc' := .code _ next .none) hc2 r rfl g R
       exact (hr Γ n K K' hΓ hK hK' _ _ R _ hh ⟨_, _, rfl⟩ hw).fine
-    · refine runWith_oldVersion (k := v) (cs := y.cstate) hcc hd.cp h.bits h.ver (by rw [hd.gv]; exact hv) hch rfl h1 h2 ?_ hd.com
+    · refine runWith_oldVersion (k := v) (cs := y.cstate) hcc hd.cp h.bits h.ver (by rw [hd.gv]; exact hv) hch rfl h1 h2 ?_ (.all hd.com rfl)
       rw [hd.regs, SState.regs]
       show c2.den = _
       rw [hc2]; rfl
@@ -499,7 +499,7 @@ theorem codeK_sound {t : Slice} {c : Code t} {s : SState} (hw : codeK T Γ K K' 
   cases c with
   | unk => exact hU _ hw y hd h1 h2
   | ret _ h =>
-    refine runWith_implicitRet (cs := y.cstate) hcc h.1 h.2 hch rfl h1 h2 hd.com ?_
+    refine runWith_implicitRet (cs := y.cstate) hcc h.1 h.2 hch rfl h1 h2 (.all hd.com rfl) ?_
     intro g R
     have hh := hd.before (cc' := .code t (.unk t) .none) hc2 t rfl g R
     refine Out.fine (Γ := Γ) (x₀ := Framed.before y t g R) ?_
@@ -511,7 +511,7 @@ theorem codeK_sound {t : Slice} {c : Code t} {s : SState} (hw : codeK T Γ K K' 
     have hj := Out.jump (k := c0) hK (hh.setC0 (.quit 0)) hw'
     exact hj
   | jmpref _ c h next =>
-    refine runWith_implicitJmpRef (cs := y.cstate) (c := c) hcc h.bits h.refs h.pos h.cell h.ord hch rfl h1 h2 hd.com ?_
+    refine runWith_implicitJmpRef (cs := y.cstate) (c := c) hcc h.bits h.refs h.pos h.cell h.ord hch rfl h1 h2 (.all hd.com rfl) ?_
     intro g lc ll ck m hm
     have hh := (hd.before (cc' := .code _ next .none) hc2 (Slice.ofCell c) rfl g #[]).den
     exact (hK _ hw).good m hm _ ⟨hh.stack, hh.regs, hh.cc, hh.cp, hh.gv, hh.libs, hh.mll, hh.chain, hh.com⟩ rfl rfl
@@ -526,11 +526,11 @@ theorem codeK_sound {t : Slice} {c : Code t} {s : SState} (hw : codeK T Γ K K' 
       have hP' : ∀ r : StepResult, r.state.cstate = { c4 := y.regs.c4, c5 := y.regs.c5, committed := true } → Γ.P r := by
         rw [hr4, hr5]; exact hΓ.com c4 c5 h1c
       refine runWith_commit (cs := y.cstate) (code := t) (rest := r)
-        ⟨hcc, hd.cp, h.bits, by rw [h.ver, hd.gv]; exact hv, h.dec, hch, rfl⟩ h1 h2 hc2' hd.com hP' ?_
+        ⟨hcc, hd.cp, h.bits, by rw [h.ver, hd.gv]; exact hv, h.dec, hch, rfl⟩ h1 h2 hc2' (.all hd.com rfl) (fun r hr _ => hP' r hr) ?_
       intro g lc ll ck m hm
       have hh := (hd.before (cc' := .code _ next .none) hc2 r rfl g #[]).den
       exact (hK _ hw).good m hm _ ⟨hh.stack, hh.regs, hh.cc, hh.cp, hh.gv, hh.libs, hh.mll, hh.chain, hP'⟩ rfl rfl
-    · refine runWith_oldVersion (k := v) (cs := y.cstate) hcc hd.cp h.bits h.ver (by rw [hd.gv]; exact hv) hch rfl h1 h2 ?_ hd.com
+    · refine runWith_oldVersion (k := v) (cs := y.cstate) hcc hd.cp h.bits h.ver (by rw [hd.gv]; exact hv) hch rfl h1 h2 ?_ (.all hd.com rfl)
       rw [hd.regs, SState.regs]
       show c2.den = _
       rw [hc2]; rfl
@@ -567,13 +567,13 @@ theorem once_raiseInChain {cs : CommittedState} {R : Array BitString} {mll : Opt
     unfold VmState.haltResult
     rw [if_neg this]
     exact hP _ h1
-  · exact (private_const% TvmLean.Proofs.Exec.FineStep TvmLean.Framed.once_raise) hP h1 h2 h3 he hc2
+  · exact (private_const% TvmLean.Proofs.Exec.FineStep TvmLean.Framed.once_raise) (fun r hr _ => hP r hr) h1 h2 h3 he hc2
 
 set_option maxHeartbeats 2000000 in
 theorem loopK_sound {k : SCont} {s : SState} (hw : loopK k K s) (hK : ∀ s, K s → Later Γ n s) {x : VmState}
     (hd : Den Γ (s.setCc k) x) (hc2 : s.c2 = .excQuit) (hch : s.ch < freeNestedContJump) (h1 : x.librariesRefused = #[])
     (h2 : x.librariesMissed = #[]) : Γ.P (VmState.runWith execInstr n x) := by
-  refine (private_const% TvmLean.Proofs.Exec.FineStep TvmLean.Framed.runWith_once) (cs := x.cstate) rfl h1 h2 hd.com (fun R => ?_)
+  refine (private_const% TvmLean.Proofs.Exec.FineStep TvmLean.Framed.runWith_once) (cs := x.cstate) rfl h1 h2 (.all hd.com rfl) (fun R => ?_)
   generalize hxR : ({ x with librariesRefused := R, librariesMissed := #[] } : VmState) = x₁
   have hh : Here Γ x₁ R (s.setCc k) x₁ := by
     subst hxR
@@ -709,7 +709,7 @@ theorem stepK_sound {s : SState} (hw : stepK T Γ K K' U s) (hΓ : Γ.Ok)
     have hcc := hd.cc
     split at hw
     · rename_i k
-      exact runWith_quit (cs := x.cstate) (n := k) hcc hchx rfl h1 h2 hd.com
+      exact runWith_quit (cs := x.cstate) (n := k) hcc hchx rfl h1 h2 (.all hd.com rfl)
         (endK_fin (x := { x with chainJumps := x.chainJumps + 1 }) hΓ hw (by show x.regs.c4 = _; rw [hd.regs]; rfl)
           (by show x.regs.c5 = _; rw [hd.regs]; rfl) hd.com)
     · unfold excK at hw
@@ -717,12 +717,12 @@ theorem stepK_sound {s : SState} (hw : stepK T Γ K K' U s) (hΓ : Γ.Ok)
       · exact hw.elim
       · split at hw
         · rename_i n'
-          exact runWith_excQuit (cs := x.cstate) (e := n') hcc hd.stack ⟨hw.1, hw.2.1⟩ hchx rfl h1 h2 hd.com
+          exact runWith_excQuit (cs := x.cstate) (e := n') hcc hd.stack ⟨hw.1, hw.2.1⟩ hchx rfl h1 h2 (.all hd.com rfl)
             (endK_fin (x := { x with stack := _, chainJumps := x.chainJumps + 1 }) hΓ hw.2.2 (by show x.regs.c4 = _; rw [hd.regs]; rfl)
               (by show x.regs.c5 = _; rw [hd.regs]; rfl) hd.com)
         · exact hw.elim
     · rename_i t c r
-      refine runWith_entered (cs := x.cstate) (code := t) (cregs := r.den) hcc hchx rfl hd.com ?_
+      refine runWith_entered (cs := x.cstate) (code := t) (cregs := r.den) hcc hchx rfl (.all hd.com rfl) ?_
       have hd' : Den Γ ⟨l, c0, c1, c2, c3, c4, c5, c7, .code t c r, ch⟩ x := hd
       have hw' : enterK r ⟨l, c0, c1, c2, c3, c4, c5, c7, .code t c r, ch⟩ fun s => match s.c2 with
         | .excQuit => codeK T Γ K K' U c s

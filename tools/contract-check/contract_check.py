@@ -197,7 +197,7 @@ RULE_KINDS = {"runs_ext": "(· = .external)", "runs_extOld": "(· = .external)",
               "runs_ttOld": "TvmLean.Check.TickTock"}
 
 DIRECTIVE = re.compile(r"^\s*--\s*contract-check:\s*(\w+)\s*(.*?)\s*$")
-DIRECTIVES = ("invariant", "params", "hints", "loop", "code", "rule")
+DIRECTIVES = ("invariant", "params", "hints", "loop", "code", "rule", "payer")
 
 # the axioms are read by this program from the compiled module, not from the checker's messages
 VERIFY = HERE / "Verify.lean"
@@ -285,7 +285,7 @@ def parse_inv(text: str) -> tuple[list[str], str, dict[str, str]]:
         if m:
             if m.group(1) not in DIRECTIVES:
                 die(f"unknown line `-- contract-check: {m.group(1)}` in the Inv file (known: {', '.join(DIRECTIVES)})")
-            if m.group(1) in ("loop", "rule"):
+            if m.group(1) in ("loop", "rule", "payer"):
                 directives.setdefault(m.group(1) + "s", []).append(m.group(2).strip())
             else:
                 directives[m.group(1)] = m.group(2)
@@ -427,11 +427,11 @@ def generate(args: argparse.Namespace) -> tuple[str, str, dict]:
         header_imports.append("import TvmLean.Proofs.Engine.Case")
         if rules or args.single:
             die("--engine is not available with the line `rule` or with --single")
-    if rules:
+    if rules or d.get("payers"):
         header_imports.append("import TvmLean.Proofs.Check.Rules")
         if args.only:
             header_imports.append("import TvmLean.Proofs.Check.KindRules")
-        if "Tx." in " ".join(rules) or re.search(r"\bTx\.(ExternalSigned|CounterGuard|FieldKept|RestKept|DataKept|Sends\w+|CodeBy)\b", inv_body):
+        if "Tx." in " ".join(rules + d.get("payers", [])) or re.search(r"\bTx\.(ExternalSigned|CounterGuard|FieldKept|RestKept|DataKept|Sends\w+|CodeBy)\b", inv_body):
             # the rules for any contract
             header_imports.append("import TvmLean.Proofs.Check.Standard")
         if args.single:
@@ -636,6 +636,18 @@ theorem {thm}{pbind} : {binders}
             part = next((k for k in parts["runs"] if given and all_versions(k) == every), thm)
             parts["runs"][part] = parts["runs"].get(part, "") + text
             out.append(text)
+        # who pays for the gas of an external message (the lines `payer`): the runs up to the instruction that accepts it
+        payers = d.get("payers", []) if only is None or "pays_ext" in only else []
+        parts["payers"] = [f"pays_ext{i or ''}" for i in range(len(payers))]
+        for name, who in zip(parts["payers"], payers):
+            out.append(f"""set_option maxHeartbeats 0 in
+set_option maxRecDepth 100000 in{cut_opt}
+/-- A run on an external message, any global version, comes to an `ACCEPT` or a `SETGASLIMIT` only if this holds: else the account
+pays nothing for it, whether the run commits or fails. -/
+theorem {name}{pbind} :
+    {'TvmLean.Check.RunsPayOf codeCell' if library else 'TvmLean.Check.RunsPay'} code {Pfull} ({N(who)}) (· = .external) (0 ≤ ·) := by
+  ran_rule [{hints}]
+""")
         args_app = (" " + papp) if papp else ""
         if only is not None:
             # of a contract with rules, what the runs of one kind give at every version (`obeys_ext`, `obeys_int`)
@@ -643,7 +655,7 @@ theorem {thm}{pbind} : {binders}
             for k in kinds:
                 out.append(kind_tail(k, N, pbind, args_app, Pfull, rule_fun, code_k, library))
             out.append(f"end {ns}\n")
-            out += [f"#print axioms {ns}.obeys_{k}" for k in kinds]
+            out += [f"#print axioms {ns}.{t}" for t in [f"obeys_{k}" for k in kinds] + parts["payers"]]
             parts["kinds"] = [f"obeys_{k}" for k in kinds]
             return joined() + "\n", ns, parts
         tail_start = len(out)
@@ -652,7 +664,7 @@ theorem {thm}{pbind} : {binders}
         # the obligation from the runs of the code: the account's code cell is the code, or its library cell
         by = lambda lemma: f"TvmLean.Check.{lemma}_ord_of (TvmLean.Tx.RunsCode.{'library (by rfl) rfl' if library else 'self (by rfl)'})"
         if rules:
-            out.append(rule_tail(ns, N, pbind, args_app, Pfull, rule_fun, runs, code_k, counter_rule(rules), library))
+            out.append(rule_tail(ns, N, pbind, args_app, Pfull, rule_fun, runs, code_k, counter_rule(rules), library, inside_rule(rules)))
             parts["tail"] = joined(tail_start)
             return joined(), ns, parts
         if code_k is None:
@@ -754,19 +766,34 @@ def rule_acts(code_k: str | None, cell: str = "code") -> str:
     return f"(fun «e» => TvmLean.Acts (({code_k}) «e».msgBody))"
 
 
-def counter_rule(rules: list[str]) -> str | None:
-    """The projection of the rules' conjunction to the rule `Tx.CounterGuard ...`, if it is one of them."""
+def inside_rule(rules: list[str]) -> tuple[str, str, str] | None:
+    """The projection to the rule `Tx.InsideGuard place w q who`, if it is one of them, its `q w` and `who`."""
+    i = next((i for i, r in enumerate(rules) if r.startswith("Tx.InsideGuard ")), None)
+    if i is None:
+        return None
+    m = re.fullmatch(r"Tx\.InsideGuard (⟨.*?⟩) (\d+) (\d+) (\[.*\])", rules[i])
+    if not m:
+        die(f"the rule `{rules[i]}`: `Tx.InsideGuard ⟨place⟩ width bit [who]` expected")
+    return ".2" * i + ("" if i == len(rules) - 1 else ".1"), f"{m[3]} {m[2]}", m[4]
+
+
+def counter_rule(rules: list[str]) -> tuple[str, str] | None:
+    """The projection of the rules' conjunction to the rule `Tx.CounterGuard place w q`, if it is one of them, and its `q w`."""
     i = next((i for i, r in enumerate(rules) if r.startswith("Tx.CounterGuard ")), None)
-    return None if i is None else ".2" * i + ("" if i == len(rules) - 1 else ".1")
+    if i is None:
+        return None
+    w, q = rules[i].split()[-2:]
+    return ".2" * i + ("" if i == len(rules) - 1 else ".1"), f"{q} {w}"
 
 
 def rule_tail(ns: str, N: Names, pbind: str, args_app: str, P: str, rules: str, runs: str, code_k: str | None,
-              counter: str | None = None, library: bool = False) -> str:
+              counter: tuple[str, str] | None = None, library: bool = False,
+              inside: tuple[str, str, str] | None = None) -> str:
     """The theorems of a contract with rules, from its runs: `keepsRule`, `reachable`, `obeys`,
     `obeys_tickTock`, and their axioms: the binders by `N`, the constants by their full names. `library`: the account's
     code is the library cell of the code, and every transaction satisfies `keptInLibrary code`. The codes the runs
     install (`KeepsRule`): none, the code itself, or those of the line `code K`; with the last the theorems are of the
-    transactions while the code is `code`. With the rule `Tx.CounterGuard` (its projection `counter`) also
+    transactions while the code is `code`. With the rule `Tx.CounterGuard` (`counter_rule`) also
     `no_replay`. `Verify.lean` knows the lemmas they come from."""
     keeps = """/-- **Every committed run keeps the invariant and satisfies the rules**, in every environment. -/
 theorem keepsRule⟪B⟫ : KeepsRule⟪WITH⟫ ⟪CELL⟫ ⟪P⟫ ⟪K⟫ ⟪R⟫ :=
@@ -834,19 +861,25 @@ theorem obeys_tickTock⟪B⟫ {configRoot : Cell} {Init Start : Cell → Prop}
 """
     replay = """/-- **An external message that took effect once never does again** (`TvmLean.Tx.no_replay`): from a shard account where the
 invariant holds, after a transaction in which `inMsg` took effect, in no shard account reachable by transactions without a
-deployment⟪WHILE⟫ does it take effect again, unless it deploys the account anew itself. -/
+deployment⟪WHILE⟫ does it, or any message `inMsg'` that carries the same counter (`hsame`: the same body in another envelope), take
+effect again, unless it deploys the account anew itself. -/
 theorem no_replay⟪B⟫ {configRoot sa inMsg : Cell} (hg : Good (fun code' data => code' = some ⟪CELL⟫ ∧ ⟪P⟫ data) sa)
     {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {acc : Cell}
     (h1 : Accepts⟪WITH⟫ configRoot sa inMsg now lt seed libs prevBlocks acc)
     (hdep1 : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK NoDeploy tf)
+    {inMsg' : Cell} (hsame : TvmLean.Tx.bodyBits inMsg' ⟪COUNTERBIT⟫ = TvmLean.Tx.bodyBits inMsg ⟪COUNTERBIT⟫)
     {hash : BitString} (hh : hash.size = 256) {lt' : Nat} {sa' : Cell}
     (h : ⟪AGAIN⟫)⟪HCODE2⟫
     {now' lt2 : Nat} {seed' : BitString} {libs' : Option Cell} {prevBlocks' : Value} {acc' : Cell}
-    (hdep2 : ∀ tf sl, EmulateFinal configRoot sa' inMsg now' lt2 seed' libs' tf sl → DeployOK NoDeploy tf) :
-    ¬Accepts⟪WITH⟫ configRoot sa' inMsg now' lt2 seed' libs' prevBlocks' acc' :=
-  ⟪LEMMA⟫ (keepsRule⟪A⟫) (fun _ _ _ _ h => h⟪COUNTER⟫) hg h1 hdep1 hh h⟪GIVEN2⟫ hdep2
+    (hdep2 : ∀ tf sl, EmulateFinal configRoot sa' inMsg' now' lt2 seed' libs' tf sl → DeployOK NoDeploy tf) :
+    ¬Accepts⟪WITH⟫ configRoot sa' inMsg' now' lt2 seed' libs' prevBlocks' acc' :=
+  ⟪LEMMA⟫ (keepsRule⟪A⟫) (fun _ _ _ _ h => h⟪COUNTER⟫) hg h1 hdep1 hsame hh h⟪GIVEN2⟫ hdep2
 
-""" if counter is not None else ""
+"""
+    more = replay.replace("Accepts⟪WITH⟫ ", "TvmLean.Tx.TakesEffect⟪WITH⟫ (TvmLean.Tx.Inside ⟪INSIDE⟫) ").replace("theorem no_replay", "theorem no_replay_inside").replace(
+        "⟪LEMMA⟫", "⟪LEMMA⟫_of").replace("⟪COUNTER", "⟪INCOUNTER").replace("**An external message that took effect", "**An internal message of nobody named that did something").replace(
+        "(`TvmLean.Tx.no_replay`)", "(`TvmLean.Tx.no_replay_of`, `Tx.Inside`)").replace("`inMsg` took effect", "`inMsg` did something") if inside is not None else ""
+    replay = (replay if counter is not None else "") + more
     again = "ReachableWhile⟪WITH⟫ configRoot NoDeploy (· = shardAccountCell acc hash lt') ⟪CELL⟫ sa'"
     never = {"WHILE": "", "AGAIN": "Reachable⟪WITH⟫ configRoot NoDeploy (· = shardAccountCell acc hash lt') sa'", "HCODE2": "",
              "LEMMA": "TvmLean.Tx.no_replay", "GIVEN2": ""} if code_k is None else {
@@ -857,7 +890,7 @@ theorem no_replay⟪B⟫ {configRoot sa inMsg : Cell} (hg : Good (fun code' data
 #print axioms ⟪NS⟫.reachable
 #print axioms ⟪NS⟫.obeys
 #print axioms ⟪NS⟫.obeys_tickTock
-""" + ("#print axioms ⟪NS⟫.no_replay\n" if replay else "")
+""" + ("#print axioms ⟪NS⟫.no_replay\n" if counter else "") + ("#print axioms ⟪NS⟫.no_replay_inside\n" if inside else "")
     hyps = """(hstart : ∀ sa, Start sa → Good ⟪GOOD⟫ sa)
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si →
       si.code = some ⟪CELL⟫ ∧ ⟪P⟫ si.data)
@@ -865,7 +898,8 @@ theorem no_replay⟪B⟫ {configRoot sa inMsg : Cell} (hg : Good (fun code' data
     return rule_text(keeps + reach + obeys + replay + end, N, code_k, library,
                      never | {"HYPS": hyps, "GOOD": good, "REACHED": reached, "HCODE": hcode, "OVER": over + "With" if library else over, "GIVEN": given, "WHERE": where,
                       "SAME": "(fun _ _ h => h.elim)" if code_k is None else "(fun _ _ h => h)"},
-                     {"P": P, "R": rules, "B": pbind, "A": args_app, "S": runs, "NS": ns, "COUNTER": counter})
+                     {"P": P, "R": rules, "B": pbind, "A": args_app, "S": runs, "NS": ns} | ({"COUNTER": counter[0], "COUNTERBIT": counter[1]} if counter else {}) | (
+                         {"INCOUNTER": inside[0], "INCOUNTERBIT": inside[1], "INSIDE": inside[2]} if inside else {}))
 
 
 def rule_text(text: str, N: Names, code_k: str | None, library: bool, own: dict, fields: dict) -> str:
@@ -1269,7 +1303,7 @@ def show_value(v: str) -> str:
 
 def only_kinds(args: argparse.Namespace) -> list[str]:
     """The kinds of `--only`, each one there is; an unknown one is refused."""
-    known = [k[0] for k in KINDS]
+    known = [k[0] for k in KINDS] + ["pays_ext"]
     kinds = [k.strip() for k in args.only.split(",") if k.strip()]
     for k in kinds:
         if k not in known:
@@ -1405,8 +1439,9 @@ def main() -> None:
     print(f"contract-check: checking; the checker's output goes to {side.with_suffix('.log')} as it runs", flush=True)
     ok, module, msg = (check_split(ck, ns, parts, side) if args.split else check_whole(ck, text, side))
     verified = ok
-    theorems = only_kinds(args) + parts.get("kinds", []) if args.only else ["reachable"] + (["obeys", "obeys_tickTock"] if parts["rules"] else []) + \
-        (["no_replay"] if "theorem no_replay" in text else [])
+    payers = parts.get("payers", [])
+    theorems = [k for k in only_kinds(args) if k != "pays_ext"] + parts.get("kinds", []) + payers if args.only else ["reachable"] + (["obeys", "obeys_tickTock"] if parts["rules"] else []) + \
+        (["no_replay"] if re.search(r"theorem no_replay\b", text) else []) + (["no_replay_inside"] if "theorem no_replay_inside" in text else []) + payers
     if ok:
         ok, lines = ck.verify(module, ns, parts["params"], theorems)
         if ok:

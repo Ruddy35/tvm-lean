@@ -65,9 +65,10 @@ macro_rules
     let hv := mkIdent `hamount
     let hval := mkIdent `hvalue
     `(tactic| (
-      have hr := SentAs.read $hs (by first | (check_sent_simp [$args,*]; done) | rfl)
-        (by first | (check_sent_simp [$args,*]; done) | rfl)
-        (by first | (check_sent_simp [$args,*]; done) | (check_sent_simp [$args,*]; with_reducible assumption) | rfl)
+      -- (bits of numbers written in the code, the tag of an address `store_uint(4, 3)`: decided)
+      have hr := SentAs.read $hs (by first | (check_sent_simp [$args,*] <;> decide) | rfl)
+        (by first | (check_sent_simp [$args,*] <;> decide) | rfl)
+        (by first | (check_sent_simp [$args,*] <;> first | with_reducible assumption | decide) | rfl)
       clear $hs
       obtain ⟨$hx, $hb, $hd, $len, $v, $hl, $hv, $hval⟩ := hr
       try check_sent_simp [$args,*] at $hb:ident

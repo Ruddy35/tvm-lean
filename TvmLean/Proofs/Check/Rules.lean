@@ -1,3 +1,4 @@
+import TvmLean.Proofs.Exec.PaysIf
 import TvmLean.Proofs.Check.InMsg
 import TvmLean.Proofs.Check.MsgAddr
 import TvmLean.Proofs.Check.Loops
@@ -190,6 +191,20 @@ def RunsRuleOf (cell code : Cell) (P : Option Cell → Prop) (A : Env → Cell �
 /-- `RunsRuleOf` of an account whose code is the ordinary cell `code`. -/
 abbrev RunsRule (code : Cell) : (Option Cell → Prop) → (Env → Cell → Prop) → (Env → Cell → Cell → Cell → Prop) →
     (MsgKind → Prop) → (Nat → Prop) → Prop := RunsRuleOf code code
+
+/-- **Who pays for the gas**: the runs of `code` in every environment of a kind in `K`, from data satisfying `P`, for any gas
+limits, libraries, limits, loaded cells: they come to no `ACCEPT` and no `SETGASLIMIT` unless `A e old`, `old` the data
+(`PaysIf`, TvmLean/Proofs/Exec/PaysIf.lean), whether they commit, fail, or have not ended after `fuel` steps. `cell`: the code
+cell of the account (`RunsRuleOf`). -/
+def RunsPayOf (cell code : Cell) (P : Option Cell → Prop) (A : Env → Cell → Prop) (K : MsgKind → Prop) (G : Nat → Prop) : Prop :=
+  ∀ e : Env, K e.kind → e.WF → G e.gv → ∀ data : Option Cell, P data →
+    ∀ params : Array Value, e.Params cell params →
+    ∀ (gl gm gc : Int) (libs : Array Cell) (mdd : Nat) (mll : Option Nat) (lc : Array (Array UInt8)) (fuel : Nat),
+      PaysIf (A e (data.getD Cell.empty)) (VmState.runWith execInstr fuel
+        (start code (data.getD Cell.empty) e.stack (.tuple params) gl gm gc e.gv libs mdd mll lc))
+
+/-- `RunsPayOf` of an account whose code is the ordinary cell `code`. -/
+abbrev RunsPay (code : Cell) : (Option Cell → Prop) → (Env → Cell → Prop) → (MsgKind → Prop) → (Nat → Prop) → Prop := RunsPayOf code code
 
 /-- The runs of any global version, of some. -/
 theorem RunsRuleOf.anyVersion {cell code : Cell} {P : Option Cell → Prop} {A : Env → Cell → Prop} {R : Env → Cell → Cell → Cell → Prop}
@@ -505,6 +520,41 @@ def ruleLine (t0 : Nat) (what : String) (g : MVarId) : TacticM Unit := do
     let t ← g.withContext do ppExpr (← instantiateMVars (← g.getType))
     progressLine s!"  rule: {what} ({(← IO.monoMsNow) - t0} ms): {(toString t).take 200}"
 
+theorem extract_nested {α : Type} (a : Array α) {i j k l : Nat} (h : i + l ≤ j) :
+    (a.extract i j).extract k l = a.extract (i + k) (i + l) := by
+  rw [Array.extract_extract, Nat.min_eq_left h]
+
+theorem readBits_eq (c : Cell) (p r n : Nat) : (⟨c, p, r⟩ : Slice).readBits n = c.bits.extract p (p + n) := rfl
+
+/-- Bits of a slice cut off from another (`SDCUTFIRST`, `SDSKIPLAST`: what is signed, in front of its signature) as bits of the cell
+itself, when they are inside by the conditions of the path. -/
+simproc nestedExtract (Array.extract (Array.extract _ _ _) _ _) := fun e => do
+  let_expr Array.extract _ inner k l := e | return .continue
+  let_expr Array.extract _ a i j := inner | return .continue
+  let goal ← mkAppM ``LE.le #[← mkAppM ``HAdd.hAdd #[i, l], j]
+  let vs := (collectFVars {} goal).fvarIds
+  let mut facts : List Expr := []
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let ty ← instantiateMVars d.type
+    if (ty.isAppOfArity ``LE.le 4 || ty.isAppOfArity ``LT.lt 4) && (ty.getArg! 0).isConstOf ``Nat && vs.any ty.containsFVar then
+      facts := d.toExpr :: facts
+  let h ← try linProof goal facts catch _ => return .continue
+  let pf ← mkAppOptM ``extract_nested #[none, a, i, j, k, l, h]
+  return .visit { expr := (← instantiateMVars (← inferType pf)).appArg!, proof? := some pf }
+
+/-- When a try of a rule is given up. -/
+register_option check.ruleDeadline : Nat := {
+  defValue := 0
+  descr := "the time (milliseconds, as IO.monoMsNow; 0: none) after which no more closer is tried on a rule: set by the probe of \
+    contract-check --standard, which tries many rules on every path, most of them false"
+}
+
+/-- Whether the time of the try is over. -/
+def ruleTimeOver : CoreM Bool := do
+  let t := check.ruleDeadline.get (← getOptions)
+  return t != 0 && t < (← IO.monoMsNow)
+
 /-- Closes a part of a rule that is neither a connective nor a quantifier, after the closers of the data
 (`closeData`), by the facts of the path: a contradiction among them, one of them the other way round, `simp_all`
 with the hints. -/
@@ -514,6 +564,9 @@ def closeRuleFact (g : MVarId) (args : Array Syntax) : TacticM Bool := do
     -- slices moved forward (`advanceBits` of a rule, `bitPos := p + 32 + 32` of the run) in one form
     ← `(tactic| (simp only [check_close, Slice.advanceBits, Nat.add_assoc, Nat.reduceAdd, Nat.le_refl,
         readBits_extract_all, $sargs,*] at *; first | done | with_reducible assumption | omega)),
+    -- all reads as bits of the cell, those of a slice cut off too
+    ← `(tactic| (simp only [check_close, Slice.advanceBits, readBits_eq, nestedExtract, Nat.add_assoc, Nat.reduceAdd, Nat.zero_add,
+        Nat.add_zero, $sargs,*] at *; first | done | with_reducible assumption | omega)),
     -- a read of a slice the run has a layout of (`check_slice_view`): the field there
     ← `(tactic| (simp only [check_close, Slice.advanceBits, $sargs,*]; try layout_simp []; first
         | done | with_reducible assumption | check_omega_rel | omega)),
@@ -523,6 +576,7 @@ def closeRuleFact (g : MVarId) (args : Array Syntax) : TacticM Bool := do
     ← `(tactic| (simp_all [check_close, $sargs,*]; done))]
   for (c, i) in closers.zipIdx do
     let t0 ← IO.monoMsNow
+    if ← ruleTimeOver then return false
     let ok ← closeChecked g c 100000
     ruleLine t0 s!"closer {i} {if ok then "applies" else "fails"}" g
     if ok then return true
@@ -564,6 +618,7 @@ of an `∃` by unification (`closeData`), a definition unfolded when its closers
 def proveRule (args : Array Syntax) (names : Array Name) : (fuel : Nat) → MVarId → TacticM (List MVarId)
   | 0, g => return [g]
   | fuel + 1, g => g.withContext do
+    if ← ruleTimeOver then return [g]
     let ty ← foldOrder (← whnfR (← instantiateMVars (← g.getType)))
     let tag ← g.getTag
     if ty.isConstOf ``True then
@@ -702,6 +757,51 @@ parts not shown, their tags the names of their rules. -/
 
 /-! ## The runs -/
 
+/-- The paths of a run in goals `PaysIf A r` up to the first `ACCEPT` or `SETGASLIMIT` of each, or its end, by `step`; there `A`
+by the closers of a rule. Fails with the places where it is not shown, or where the run is not followed. (No cuts: what a path
+knows of the signature has to be there at the end; loops and handlers before the gas is accepted are not followed.) -/
+def payPaths (args : Array Syntax) (goals : List MVarId) (step : TSyntax `tactic) : TacticM Unit := do
+  let mut work := goals.toArray.reverse
+  let mut fails : Array MessageData := #[]
+  let maxSteps := check.maxSteps.get (← getOptions)
+  let mut n := 0
+  for _ in [0:100000000] do
+    let some g := work.back? | break
+    work := work.pop
+    if ← g.isAssigned then continue
+    let t := (← instantiateMVars (← g.getType)).consumeMData.headBeta
+    let pos ← describePos (← g.getTag)
+    if t.isAppOfArity ``PaysIf 2 then
+      n := n + 1
+      if check.progress.get (← getOptions) then progressLine s!"{← IO.monoMsNow} ms, step {n}, {work.size + 1} open: {pos}"
+      if maxSteps != 0 && n > maxSteps then
+        fails := fails.push m!"the gas: stopped by a budget: the {maxSteps} steps, at {pos}"
+        break
+      match ← tryTac g step (check.stepHeartbeats.get (← getOptions)) with
+      | some gs => work := work ++ gs.reverse.toArray
+      | none =>
+        if check.debug.get (← getOptions) then
+          let why ← tryCatchRuntimeEx (do discard <| Tactic.run g (evalTactic (← `(tactic| check_fast_step [])))
+                                          pure m!"") (fun ex => pure ex.toMessageData)
+          progressLine s!"not followed: {← why.toString}\n{← ppGoal g}"
+        fails := fails.push m!"the gas: a run that is not followed, at {pos}: what comes before an ACCEPT there is not known"
+    else
+      -- the account is about to pay
+      let ok ← g.withContext do
+        let gs ← match ← tryTac g (← `(tactic| check_rule_prep [])) 200000 with
+          | some gs => pure gs
+          | none => pure [g]
+        let mut ok := true
+        for h in gs do
+          -- (a contract that accepts first: what is false is not to be tried for minutes)
+          let t0 ← IO.monoMsNow
+          ok := ok && (← withOptions (fun o => check.ruleDeadline.set o (t0 + 60000)) (proveRule args #[] 64 h)).isEmpty
+        pure ok
+      unless ok do
+        fails := fails.push (← g.withContext do
+          return m!"the gas: accepted by a message that is not shown to be authorised, at {pos}\n{← ppGoal g}")
+  if fails.isEmpty then setGoals [] else throwError MessageData.joinSep fails.toList "\n"
+
 /-- `ran_rule [hints] (loop k := Q)*`: one statement `RunsRule C P R K G`: as `ran_case` (the invariant taken
 apart, the start state written out, the run to the end of every path, every end closed or reported), with the
 environment written out (`kind`, `msg`, the header `ihrDisabled`, `bounce`, `bounced`, `src`, `dest`, ..., `body`,
@@ -720,7 +820,10 @@ syntax (name := ranRule) "ran_rule" " [" Lean.Parser.Tactic.simpArg,* "]" (check
       let k : TSyntax `num := ⟨l.raw[2]⟩
       loops' := loops'.push (← `(checkLoopInv| (loop $k := $nm)))
     let loops := loops'
-    evalTactic (← `(tactic| (try unfold TvmLean.Check.RunsRule); unfold TvmLean.Check.RunsRuleOf))
+    evalTactic (← `(tactic| first
+      | ((try unfold TvmLean.Check.RunsRule); unfold TvmLean.Check.RunsRuleOf)
+      | ((try unfold TvmLean.Check.RunsPay); unfold TvmLean.Check.RunsPayOf)))
+    let pays := ((← getMainTarget).find? (·.isConstOf ``PaysIf)).isSome
     let (_, gr) ← (← getMainGoal).introN 16
       [`e, `hkind, `hwf, `hgv, `data, `hP, `params, `hpar, `gl, `gm, `gc, `libs, `mdd, `mll, `lc, `fuel]
     replaceMainGoal [gr]
@@ -758,7 +861,13 @@ syntax (name := ranRule) "ran_rule" " [" Lean.Parser.Tactic.simpArg,* "]" (check
     evalTactic (← `(tactic| all_goals simp only [TvmLean.Check.start, computePhaseInit, VmState.initial, Env.stack,
       computePhaseStack, TvmLean.Check.tickTockStack, Regs.initial, Option.getD_some, reduceIte, $args,*]))
     evalTactic (← `(tactic| all_goals check_init [$args,*]))
-    evalTactic (← `(tactic| check_paths [$hgv:ident, $args,*] $loops*))
+    if pays then payPaths args.elemsAndSeps (← getUnsolvedGoals) (← `(tactic| first
+      | check_extra_step [$hgv:ident, $args,*] | check_havoc | check_step_finish | (check_split <;> (try vm_prune_cheap))
+      | check_fast_step [$hgv:ident, $args,*]
+      | (vm_not_at_loop_head; check_mark_pos; check_step [$hgv:ident, $args,*])
+      | (vm_not_at_loop_head; vm_fuel <;> try simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt])
+      | (vm_has_run; check_step_simp [$hgv:ident, $args,*])))
+    else evalTactic (← `(tactic| check_paths [$hgv:ident, $args,*] $loops*))
   | _ => throwUnsupportedSyntax
 
 -- an address pushed by `LDMSGADDR` or `LDSTDADDR`, the slice between two positions: its bits, no reference

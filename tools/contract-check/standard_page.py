@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "contract-map"))
 import report as rep  # noqa: E402
+import standard_answers  # noqa: E402
 import words as w  # noqa: E402
 from words import T  # noqa: E402
 
@@ -24,7 +25,7 @@ def field_of(r: dict, s) -> str:
 def kind_words(kind: str, part) -> str:
     if part == "coins":
         return T("an amount", "сумма")
-    if part == "optAddr":
+    if part in ("optAddr", "msgAddr"):
         return T("an address or none", "адрес или пусто")
     if kind == "addr":
         return T("an address", "адрес")
@@ -33,17 +34,38 @@ def kind_words(kind: str, part) -> str:
     return T(f"a number, {part} bits", f"число, {part} бит")
 
 
+def sibling_words(r: dict, x: list) -> str:
+    """A contract deployed with a code of the data, by what its data is made of."""
+    code, parts, refs = x
+    said = []
+    for p in parts:
+        if p[0] == "lit" and p[1]:
+            said.append(T("zeros", "нули") if not p[1].strip("0") else T(f"the bits {p[1]}", f"биты {p[1]}"))
+        elif p[0] == "me":
+            said.append(T("the address of this contract", "адрес этого контракта"))
+        elif p[0] == "field":
+            said.append(field_of(r, p[1]))
+        elif p[0] == "addr":
+            said.append(T("any address", "любой адрес"))
+        elif p[0] == "any":
+            said.append(T(f"any {p[1]} bits", f"любые {p[1]} бит"))
+    said += [T("any reference", "любая ссылка") if j is None else T(f"reference {j} of the data", f"ссылка {j} данных") for j in refs]
+    return T(f"a message from a contract with the code in reference {code} of the data, deployed with the data ({', '.join(said)})",
+             f"сообщение от контракта с кодом из ссылки {code} данных, развёрнутого с данными ({', '.join(said)})")
+
+
 def who_words(r: dict, who: list) -> str:
     """By whom: messages, of whom."""
     out = []
     for k, x in who:
         if k == "signer":
             out.append(T(f"a message signed with the key in {field_of(r, x[0])}", f"сообщение с подписью ключа из {field_of(r, x[0])}"))
+        elif k == "listed":
+            out.append(T(f"a message from an address of the list in {field_of(r, x[0])}", f"сообщение от адреса из списка в {field_of(r, x[0])}"))
         elif k == "sender":
             out.append(T(f"a message from the address in {field_of(r, x)}", f"сообщение от адреса из {field_of(r, x)}"))
         else:
-            out.append(T(f"a message from a contract with the code in reference {x} of the data",
-                         f"сообщение от контракта с кодом из ссылки {x} данных"))
+            out.append(sibling_words(r, x))
     return T(" or ", " или ").join(dict.fromkeys(out))
 
 
@@ -65,6 +87,12 @@ def sentence(r: dict, x: dict, scope: str = "all") -> str:
         f = field_of(r, x["place"]) if "place" in x else ""
         return T("An external message that took effect once never does again" + (f": it carries the counter {f}, which then grows and never becomes smaller." if f else "."),
                  "Сработавшее внешнее сообщение не сработает второй раз" + (f": оно несёт счётчик {f}, а тот после этого растёт и никогда не уменьшается." if f else "."))
+    if topic == "inside":
+        f = field_of(r, x["place"]) if "place" in x else ""
+        but = T(f" (but for {m})", f" (кроме такого: {m})") if who else ""
+        return T(f"An internal message{but} does something only if it carries the counter {f}, which then grows: a signed message sent inside an internal one takes effect once too.",
+                 f"Внутреннее сообщение{but} что-то делает, только если несёт счётчик {f}, а тот после этого растёт: подписанное сообщение внутри внутреннего тоже срабатывает один раз.") if f else T(
+                 "That a signed message sent inside an internal one takes effect once.", "Что подписанное сообщение внутри внутреннего срабатывает один раз.")
     if topic == "data":
         return (T(f"The data changes only by {m}.", f"Данные меняет только {m}.") if who else
                 T("The data never changes.", "Данные никогда не меняются.") if x["status"] != "NOT shown" else
@@ -90,6 +118,9 @@ def sentence(r: dict, x: dict, scope: str = "all") -> str:
                   f"На любое сообщение, кроме такого: {m}, — ни одно ответное не несёт больше, чем принесло входящее.") if who else
                 T("No message it sends carries more than the message it answers brought.",
                   "Ни одно отправленное сообщение не несёт больше, чем принесло входящее."))
+    if topic == "once":
+        return (T(f"But for {m}, the contract sends one message at most.", f"На любое сообщение, кроме такого: {m}, — контракт отправляет не больше одного сообщения.") if who else
+                T("The contract sends one message at most for each it gets.", "На каждое сообщение контракт отправляет не больше одного."))
     if topic == "to":
         to = ", ".join(field_of(r, s) for s in x["places"])
         return T(f"Whatever the contract sends goes to the address in {to}.", f"Всё, что контракт отправляет, идёт на адрес из {to}.")
@@ -97,6 +128,24 @@ def sentence(r: dict, x: dict, scope: str = "all") -> str:
         return (T(f"The code changes only by {m}.", f"Код меняет только {m}.") if who else
                 T("That only someone the data names (a key, an address) can change the code.", "Что код меняет только тот, кто назван в данных (ключ, адрес)."))
     return x["name"]
+
+
+def gas_rows(r: dict) -> list[tuple[str, str, str, list]]:
+    """The statements on who pays for the gas (`result["gas"]`), as `rows`."""
+    out = []
+    for x in r.get("gas", []):
+        if x["topic"] == "pays":
+            m = who_words(r, x["who"]).replace("a message signed", "signed").replace("сообщение с подписью", "с подписью")
+            t = (T(f"The account pays for the gas of an external message only if it is {m}, whether the message then takes effect or fails.",
+                   f"Счёт платит за газ внешнего сообщения, только если оно {m}, — сработает оно потом или упадёт.") if x["who"] else
+                 T("The account never pays for the gas of an external message.", "За газ внешнего сообщения счёт не платит никогда.") if x["status"] == "shown" or x.get("none") else
+                 T("That the account pays for the gas of an external message only if it is signed with a key of the data.",
+                   "Что счёт платит за газ внешнего сообщения, только если оно подписано ключом из данных."))
+        else:
+            t = T(f"The account pays for the gas of an external message only if it carries the counter {field_of(r, x['place'])}.",
+                  f"Счёт платит за газ внешнего сообщения, только если оно несёт счётчик {field_of(r, x['place'])}.")
+        out.append((x["status"], t, x["name"] + ".pays_ext", x["paths"]))
+    return out
 
 
 def rows(r: dict, part: dict) -> list[tuple[str, str, str, list]]:
@@ -118,7 +167,7 @@ def rows(r: dict, part: dict) -> list[tuple[str, str, str, list]]:
 def trusted(r: dict, part: dict) -> list[str]:
     """The fields the rules shown rest on (keys, addresses) that are not shown to be safe themselves."""
     norm = lambda x: json.loads(json.dumps(x))
-    used = [norm(y[0] if k == "signer" else y) for x in part["rules"] if x["status"] == "shown" for k, y in x["who"] if k != "sibling"]
+    used = [norm(y[0] if k in ("signer", "listed") else y) for x in part["rules"] if x["status"] == "shown" for k, y in x["who"] if k != "sibling"]
     kept = {x["field"]: x for x in part["rules"] if x["topic"] == "field"}
     whole = next((x for x in part["rules"] if x["topic"] == "data"), None)
     out = []
@@ -143,6 +192,10 @@ def brief(r: dict) -> str:
         for status, text, name, paths in rows(r, part):
             s = status if part["proved"] or status == "NOT shown" else "not run"
             out.append(f"  {s:<10} {text.replace('`', '')} [{name}]" + (f" on {', '.join(paths)}" if paths else ""))
+    for status, text, name, paths in gas_rows(r):
+        out.append(f"  {status:<10} {text.replace('`', '')} [{name}]" + (f" on {', '.join(paths)}" if paths else ""))
+    if "answers" in r:
+        out.append("  " + "; ".join(f"{standard_answers.title(t)} {standard_answers.label(v)}" for t, v in r["answers"].items()))
     return "\n".join(out)
 
 
@@ -156,7 +209,7 @@ def offsets(after: list) -> list[str]:
             here = f"{base}~{n}" if base else str(n)
             if isinstance(part, int):
                 new.append((base, n + part))
-            elif part == "optAddr":
+            elif part in ("optAddr", "msgAddr"):
                 new += [(base, n + 267), (base, n + 2), (here, 0)]
             else:
                 new.append((here, 0))
@@ -195,6 +248,39 @@ def map_of(r: dict) -> dict:
     return maps
 
 
+def answers(r: dict) -> list[dict]:
+    return standard_answers.Answers(json.loads(json.dumps(r)), field_of, who_words).all()
+
+
+def first_screen(r: dict, maps: dict) -> list[str]:
+    """The four answers, for a person who does not program (standard_answers.py)."""
+    def path_words(i: str) -> list[str]:
+        k = i.rstrip("0123456789")
+        one = {k: dict(maps[k], paths=[p for p in maps[k]["paths"] if p["constructor"] == i])} if k in maps else {}
+        return [l for l in rep.summary(one)[2:] if l]
+    out = [T("| What a stranger could do | Answer |", "| Что мог бы посторонний | Ответ |"), "|---|---|"]
+    all_ = answers(r)
+    out += [f"| {standard_answers.title(a['topic'])} | **{standard_answers.label(a['verdict'])}** |" for a in all_] + [""]
+    out += [T("A stranger is anyone the contract does not name in its data: neither by a key nor by an address. `Proved` means a theorem "
+              "about the code itself, true for every message, every order of transactions and every state the contract can reach, and "
+              "checked by the Lean 4 kernel; `not proved` is not a fault found, but a place to look at; `not looked at` says nothing.",
+              "Посторонний — любой, кого контракт не называет в своих данных ни ключом, ни адресом. «Доказано» — это теорема о самом "
+              "коде: она верна для любых сообщений, любого порядка транзакций и всех состояний, в которые контракт может попасть, и проверена "
+              "ядром Lean 4; «не доказано» — не найденная ошибка, а место, куда надо посмотреть; «не проверено» не значит ничего."), ""]
+    for a in all_:
+        out += [f"### {standard_answers.title(a['topic'])}", "", f"**{standard_answers.label(a['verdict'])}.** " + " ".join(a["text"]) + (
+            f" <sub>({', '.join(a['rules'])})</sub>" if a["rules"] else ""), ""]
+        for i in a["paths"][:3]:
+            lines = path_words(i)
+            out += lines or [f"- {i}"]
+        if len(a["paths"]) > 3:
+            out.append("- " + T("and more: ", "и ещё: ") + ", ".join(a["paths"][3:12]) + (" …" if len(a["paths"]) > 12 else ""))
+        if a["paths"]:
+            out.append("")
+    out += ["### " + T("What these answers do not cover", "Чего эти ответы не говорят"), ""] + [f"- {x}" for x in standard_answers.limits()] + [""]
+    return out
+
+
 def page(r: dict, lang: str) -> str:
     w.LANG = lang
     r = json.loads(json.dumps(r))
@@ -203,6 +289,11 @@ def page(r: dict, lang: str) -> str:
     out.append(T(f"From the bytecode alone (`{r['code']}`, code hash `{r['hash'][:16]}…`): no source, no description by the author.",
                  f"Только по байткоду (`{r['code']}`, хэш кода `{r['hash'][:16]}…`): без исходника и описаний автора."))
     out.append("")
+    try:
+        out += first_screen(r, map_of(r))
+    except Exception as ex:  # (the answers are a reading: the statements stand without them)
+        out += [T("The tool could not put the answers in words", "Инструмент не смог сформулировать ответы") + f": {type(ex).__name__} {ex}", ""]
+    out += ["---", "", T("The rest of the page is the detail: every statement with the name of its rule.", "Дальше — подробности: каждое утверждение с именем правила."), ""]
     good = [p for p in r["parts"] if p["proved"]]
     if r.get("library") and good:
         out += [T(f"The code of the account is the library cell of this code. **Assumed, not proved:** in the libraries of every transaction the hash "
@@ -251,6 +342,17 @@ def page(r: dict, lang: str) -> str:
                       "whoever can change it can do all they allow.",
                       f"**Обратите внимание на {f}**: правила выше опираются на то, что там записано, а что это меняют только те, кому можно, "
                       "не показано: кто может его изменить, может и всё, что они разрешают."), ""]
+    gas = gas_rows(r)
+    if gas:
+        out += ["## " + T("Who pays", "Кто платит"), "",
+                T("Of every run on an external message, also of those that fail; from any data, not only the form below:",
+                  "О каждом запуске от внешнего сообщения, и о тех, что падают; от любых данных, не только вида ниже:"), ""]
+        out += [f"- **{T('proved', 'доказано') if s == 'shown' else T('not shown', 'не показано')}**: {t} <sub>({n})</sub>" for s, t, n, _ in gas] + [""]
+        if r.get("failsPaid"):
+            out += [T(f"After it has paid, a run may fail with the codes {', '.join(r['failsPaid'])} before anything is saved (what the tool met on its way, "
+                      "not a theorem; running out of gas besides).",
+                      f"Заплатив, запуск ещё может упасть с кодами {', '.join(r['failsPaid'])} до того, как что-либо сохранится (что инструмент встретил по пути, "
+                      "не теорема; кроме того, может кончиться газ)."), ""]
     try:
         does = rep.summary(map_of(r))
     except Exception as ex:  # (the words are a help: the statements stand without them)
@@ -272,27 +374,16 @@ def page(r: dict, lang: str) -> str:
             after, part = f["place"]
             fixed = sum(x for x in after if isinstance(x, int))
             var = [x for x in after if not isinstance(x, int)]
-            names = {"coins": T("an amount", "сумма"), "optAddr": T("an address or none", "адрес или пусто")}
+            names = {"coins": T("an amount", "сумма"), "optAddr": T("an address or none", "адрес или пусто"), "msgAddr": T("an address or none", "адрес или пусто")}
             pos = str(fixed) + ("" if not var else " + " + " + ".join(names[v] for v in var))
-            out.append(f"| `field{i}` | {pos} | {kind_words(f['kind'], part)} |")
+            out.append(f"| `field{i}` | {pos} | " + (T("a list of addresses (a dictionary)", "список адресов (словарь)") if str(i) in r.get("dicts", {}) else
+                                                     kind_words(f['kind'], part)) + " |")
         out += ["", T("Only the fields the code reads one after another from the start of the data; the names are ours.",
                       "Только поля, которые код читает подряд с начала данных; имена наши."), ""]
     if r["notes"]:
         out += ["## " + T("Seen, not proved", "Замечено, не доказано"), ""] + [f"- {T(*n)}" for n in r["notes"]] + [""]
-    out += ["## " + T("What this page does not say", "О чём эта страница не говорит"), "",
-            "- " + T("Whether the holder of a key or of an address is who you think, and what they sign.",
-                     "Тот ли человек владеет ключом или адресом, что вы думаете, и что он подписывает."),
-            "- " + T("Whether the contract can always be used: that a message is accepted is not stated.",
-                     "Всегда ли контрактом можно пользоваться: что сообщение будет принято, не утверждается."),
-            "- " + T("What a message costs that the contract accepts and then fails on: it pays the gas, and nothing else changes. "
-                     "Here a message `takes effect` when its run ends well; tools/contract-map lists the ways to fail.",
-                     "Сколько стоит сообщение, которое контракт принял, а потом упал: он платит газ, больше ничего не меняется. "
-                     "Здесь сообщение «срабатывает», когда запуск кончился успешно; способы упасть перечисляет tools/contract-map."),
-            "- " + T("Faults of another kind (arithmetic, prices, other contracts it talks to).",
-                     "Об ошибках другого рода (арифметика, цены, другие контракты, с которыми он общается)."),
-            "- " + T("What happens when the account is deleted and deployed anew: it starts from its first data, and an old message may "
-                     "be accepted again.",
-                     "Что будет, если счёт удалён и развёрнут заново: он начинает с первых данных, и старое сообщение может сработать снова."),
+    out += ["## " + T("What else this page does not say", "О чём ещё эта страница не говорит"), "",
+            "- " + T("That a message is accepted: only what follows if it is.", "Что сообщение будет принято: только что из этого следует."),
             "- " + T("The sum of several messages sent at once: a rule on amounts is about each of them.",
                      "О сумме нескольких сообщений, отправленных сразу: правило о суммах — о каждом из них."),
             "- " + T("An internal message may be sent twice by its sender: the replay rule is about external ones.",
@@ -300,8 +391,8 @@ def page(r: dict, lang: str) -> str:
     out += ["## " + T("How it was checked", "Как проверено"), ""]
     for part in good:
         thms = {"ext": "`obeys_ext`", "int": "`obeys_int`"}.get(part["scope"], "`reachable`, `obeys`, `obeys_tickTock`" + (
-            ", `no_replay`" if any(
-                x["topic"] == "replay" and x["status"] == "shown" for x in part["rules"]) else ""))
+            ", `no_replay`" if any(x["topic"] == "replay" and x["status"] == "shown" for x in part["rules"]) else "") + (
+            ", `no_replay_inside`" if any(x["topic"] == "inside" and x["status"] == "shown" for x in part["rules"]) else ""))
         out.append("- " + T(f"The theorems {thms} of the module `{Path(part['module']).name}`, written by the tool; axioms: `propext`, "
                             "`Classical.choice`, `Quot.sound`.",
                             f"Теоремы {thms} модуля `{Path(part['module']).name}`, который написал инструмент; аксиомы: `propext`, "

@@ -67,7 +67,7 @@ theorem runWith_framed_any {i : Instr} {Ok : Stack → Prop} {cs : CommittedStat
     (hok : ∀ s' g lc ll ck n, n < fuel → Ok s' → Gives i st.stack s' →
       P (VmState.runWith execInstr n (afterAny st rest s' g lc ll ck))) :
     P (VmState.runWith execInstr fuel st) := by
-  refine runWith_fine h hr hm hP (fun g R => ?_)
+  refine runWith_fine h hr hm (Ends.all hP h.com) (fun g R => ?_)
   have hcs : (before st rest g R).cstate = cs := h.com
   rw [← hcs]
   exact Fine.of_framed (hF _ rfl) hc2 rfl fun s' g lc ll ck n hn h1 h2 => hok s' g lc ll ck n hn h1 h2

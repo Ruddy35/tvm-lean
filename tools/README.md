@@ -226,12 +226,18 @@ tools/contract-check/contract-check CODE --standard --name Vault --out DIR/Vault
 No file is asked for: the bytecode is enough. The tool finds where in the data the contract keeps its keys, counters and
 addresses, and states and proves who may do what (TvmLean/Proofs/Tx/Standard.lean, tools/contract-check/standard.py):
 
-* an external message takes effect only if signed with a key of the data; one that took effect once never does again
-  (`no_replay`, over any later transactions, while the account is not deployed anew);
+* an external message takes effect only if signed with a key of the data; one that took effect once never does again, nor any
+  other with the same counter: the same body in another envelope, which anybody can make (`no_replay`, over any later
+  transactions, while the account is not deployed anew);
+* **who pays for the gas**: a run on an external message comes to an `ACCEPT` or a `SETGASLIMIT` only if the message is so signed,
+  and carries the counter (`pays_ext`: `Check.RunsPay`, TvmLean/Proofs/Exec/PaysIf.lean). This is about every run, those that
+  fail too, of which the other rules say nothing: a wallet that accepts before it checks keeps them all and is emptied by fees;
+* of a wallet that reads signatures in internal messages too (v5): such a message does something once (`no_replay_inside`);
 * each field of the data, the rest of it, the code: never changes, or only by a message signed with such a key or sent from
-  such an address (`Tx.Authorised`), and which;
+  such an address (`Tx.Authorised`), and which; the address may be one of a list in the data (plugins), or that of a contract
+  deployed with a code of the data and with the data the code here gives it (a jetton wallet for its minter);
 * who makes the contract send messages; to whom it sends (an address of the data, back to the sender), and whether a stranger
-  can take out more than he brought;
+  can take out more than he brought, and with how many messages;
 * the data always keeps the form the code reads, so that no message leaves data the contract cannot read.
 
 The runs are followed twice at least. The first time (`Tx.Probe`, TvmLean/Proofs/Check/Standard.lean) every path that commits
@@ -242,17 +248,24 @@ said of the contract as a whole, but the rules of the other kind are proved of e
 (`obeys_ext`, `obeys_int`; TvmLean/Proofs/Tx/KindRules.lean), whatever the data. `--timeout` is the time for all of it.
 
 The result, in `DIR`: `Vault.lean` (`VaultExt.lean`, `VaultInt.lean`: of one kind), the module with the theorems;
-`Vault.standard.md` and `Vault.standard.ru.md`, a page for people, which ends with what it does not say; `Vault.standard.json`.
+`Vault.standard.html` (English and Russian; `Vault.standard.md`, `Vault.standard.ru.md`: the same text), a page for people;
+`Vault.standard.json`. The page begins with five questions, each answered `proved`, `not proved: here is the path` or `not looked
+at` (standard_answers.py): can a stranger take the money, change the owner or the key, replace the code, use a signed message twice,
+burn the money on fees; and with what the answers do not cover. An answer that rests on an owner or a key is `proved` only if who can
+change that one is proved too.
 `shown`: the kernel checked it, on the three standard axioms, and the statement is read back from the compiled module.
 `NOT shown`: with the paths that do it unauthorised as far as the tool sees; no proof of a fault. What the messages do, path by
 path, is in the words of `tools/contract-map` and is no part of the proof. A line `rules standard` in an `Inv.lean` does the same
 with that file's invariant.
 
-What is not stated: that the contract accepts any message at all; what a message costs that is accepted and then fails; that
-the holder of a key means well.
+What is not stated: that the contract accepts any message at all; that the holder of a key means well. Two things are said without a
+theorem: that no instruction but `ACCEPT` and `SETGASLIMIT` makes the account pay for an external message (read off the model:
+`GasLimits.changeLimit` has no other caller), and with which exit codes a run may fail after it has paid (a list of what the probe met:
+nothing is saved then, the counter neither, and the signed message can be sent again).
 
 Each rule is broken by a contract of `tools/contract-check/examples/standard`: `guarded.tolk` has them all, `faulty.tolk` is the
-same without the checks, `wallet3-noseqno.fif` is wallet v3 without the comparison of the seqno (only the replay is not shown).
+same without the checks, `wallet3-noseqno.fif` is wallet v3 without the comparison of the seqno (only the replay is not shown),
+`wallet3-accept-first.fif` with `ACCEPT` before the checks (only who pays is not shown).
 
 `--precheck` prints, before a proof, which instructions and control-flow patterns of the code
 symbolic execution does not cover (`tools/spec-coverage`, below).

@@ -1,3 +1,4 @@
+import TvmLean.Proofs.Exec.PaysIf
 import TvmLean.Proofs.Check.Tactic
 import TvmLean.Proofs.Exec.FineStep
 import TvmLean.Proofs.Exec.FramedDict
@@ -35,7 +36,7 @@ theorem runWith_framed_cs {cs : CommittedState} {i : Instr} {Ok : Stack → Prop
     (h : AtFine cs i st code rest) (hc2 : st.regs.c2 = .excQuit)
     (hexec : ∀ st0 : VmState, st0.stack = st.stack → st0.regs = st.regs → ExecFramed i Ok st0)
     (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[])
-    (P : StepResult → Prop) (hP : ∀ r : StepResult, r.state.cstate = cs → P r) (fuel : Nat)
+    (P : StepResult → Prop) (hP : Ends P cs st) (fuel : Nat)
     (hok : ∀ ck s' g lc ll n, n < fuel → Ok s' →
       P (VmState.runWith execInstr n { after st rest s' g lc ll with chksgnCounter := ck })) :
     P (VmState.runWith execInstr fuel st) := by
@@ -111,10 +112,22 @@ structure MapHooks where
 
 initialize mapHooks : IO.Ref (Option MapHooks) ← IO.mkRef none
 
-/-- Says to the map (`MapHooks.dead`) that a run ends with the exception `e`, if `pred` is that of a map. -/
+/-- Says to the map (`MapHooks.dead`) that a run ends with the exception `e`, if `pred` is that of a map; on the checker's output,
+that a run of the probe fails after it has accepted the gas (`Accepted`) and committed nothing. -/
 def sayDead (pred e : Expr) : MetaM Unit := do
   if pred.isAppOf ``MapsTo then
     if let some h ← mapHooks.get then h.dead e
+  else
+    let mut accepted := false
+    for d in ← getLCtx do
+      if d.type.isConstOf ``Accepted then accepted := true
+      if d.userName.eraseMacroScopes == `hcommitted then return
+    if accepted then
+      let e ← instantiateMVars e
+      let e := match ← getIntValue? (← whnfD e) with
+        | some n => toString n
+        | none => "?"
+      progressLine s!"[accepted, fails] {e}"
 
 /-- `MapHooks.mark`, `MapHooks.reset`, of the map if there is one. -/
 def deadMark : IO Nat := do
@@ -266,15 +279,16 @@ def framedBy (S : Expr) (maps : Bool := false) : TacticM Unit := withMainContext
   let some (_, r) ← keepsParts? t | throwError "check_framed: not a run"
   -- (a map keeps what an instruction gave: `foundStep`, or the fast step)
   if t.isAppOfArity ``MapsTo 3 && !maps then throwError "check_framed: a map"
+  if t.isAppOfArity ``PaysIf 2 then return ← go g t r cs none
   match ← deadOf? t cs #[] with
   | some dead => go g t r cs dead
   | none =>
     -- shown good for the first time: a hypothesis from now on
     let (ty, pf) ← committedGood t cs #[]
     let (h, g) ← (← g.assert `hcommitted ty pf).intro1P
-    g.withContext do go g t r cs (← deadOfGood t cs (mkFVar h))
+    g.withContext do go g t r cs (some (← deadOfGood t cs (mkFVar h)))
 where
-  go (g : MVarId) (t r cs dead : Expr) : TacticM Unit := do
+  go (g : MVarId) (t r cs : Expr) (dead : Option Expr) : TacticM Unit := do
     let S := r.getArg! 2
     let (code, iE, rest, hbitsNe, hverLe, hdecEx) ← Exec.framedFacts S
     let some (ok, hexec) ← framedRule? S iE | throwError "check_framed: no framed rule after a COMMIT for {iE}"
@@ -284,9 +298,19 @@ where
       ← Exec.decideProof (← mkAppM ``LT.lt #[← whnfCore (← whnfR (← mkAppM ``VmState.chainJumps #[S])),
         mkConst ``freeNestedContJump]), ← rflProof (← mkAppM ``VmState.cstate #[S]) cs]
     let pred := t.appFn!
+    let ends ← match dead with
+      | some dead => mkAppOptM ``ends_of_all #[cs, S, pred, dead, ← rflProof (← mkAppM ``VmState.cstate #[S]) cs]
+      | none => do
+        -- who pays for the gas: not in front of an `ACCEPT`
+        let pays := mkApp (mkConst ``Instr.paysGas) iE
+        let ccS := mkApp (mkConst ``VmState.cc) S
+        let q0 ← whnfD (mkApp (mkConst ``Continuation.plain) code)
+        unless q0.isAppOfArity ``Continuation.ordinary 4 do throwError "check_framed: the continuation"
+        mkAppOptM ``paysIf_ends #[t.getArg! 0, cs, S, mkAppN (mkConst ``notAt_instr) #[S, code, rest, q0.getArg! 1, q0.getArg! 2, q0.getArg! 3, iE,
+          ← rflProof ccS q0, hdecEx, ← rflProof pays (mkConst ``Bool.false)]]
     let f ← mkAppOptM ``Framed.runWith_framed_cs #[cs, iE, ok, S, code, rest, hat,
       ← refl (← mkAppM ``Regs.c2 #[← mkAppM ``VmState.regs #[S]]), hexec, ← refl (← mkAppM ``VmState.librariesRefused #[S]),
-      ← refl (← mkAppM ``VmState.librariesMissed #[S]), pred, dead, r.getArg! 1]
+      ← refl (← mkAppM ``VmState.librariesMissed #[S]), pred, ends, r.getArg! 1]
     let .forallE _ d _ _ ← whnf (← inferType f) | throwError "check_framed: not a rule"
     let m ← mkFreshExprSyntheticOpaqueMVar d (← g.getTag)
     unless ← isDefEq (← inferType (mkApp f m)) t do throwError "check_framed: the goal is not a property of the run"
@@ -294,10 +318,15 @@ where
     let (_, g') ← m.mvarId!.intro1P
     replaceMainGoal [g']
 
+/-- Whether `framedBy` takes the step: where something is committed, and for `PaysIf`. -/
+def byFramed? (S : Expr) : TacticM Bool := do
+  if (← committedState? S).isSome then return true
+  return ((← instantiateMVars (← getMainTarget)).find? (·.isAppOf ``PaysIf)).isSome
+
 /-- A framed instruction from the state `S`: by the tactic `tac` (`vm_ctos_any`, ...) where nothing is committed, else by
 `framedBy`, whose goal has the form of the last goal of `tac`. In a behaviour map too: that anything may end the run after a
 `COMMIT`, with whatever exit code, is a path of the map already. -/
 def framedAny (S : Expr) (tac : TSyntax `tactic) : TacticM Unit := withMainContext do
-  if (← committedState? S).isSome then framedBy S (maps := true) else evalTactic tac
+  if ← byFramed? S then framedBy S (maps := true) else evalTactic tac
 
 end TvmLean.Check

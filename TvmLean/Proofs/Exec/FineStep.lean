@@ -26,14 +26,63 @@ open TvmLean
 
 /-! ## Results that commit nothing more -/
 
-/-- A step result after which a run keeps the committed state `cs`, whatever its fuel. -/
+/-- The result is not of a run stopped in front of code when its `fuel` was used up (`VmState.runWith` 0: the exit code
+`fatal`, 12, which no halt of the VM has): it halted, or was about to enter the exception handler. -/
+def Calm : StepResult → Prop
+  | .halt ec st => ec = Excno.fatal.toInt → st.cc = .excQuit
+  | .continue _ => True
+
+theorem calm_runCont_halt (n : Nat) {ec : Int} (h : ec ≠ Excno.fatal.toInt) (st : VmState) : Calm (VmState.runCont execInstr n (.halt ec st)) := by
+  rw [VmState.runCont_halt]
+  unfold VmState.haltResult
+  repeat' split
+  all_goals
+    intro he
+    first | exact absurd he h | exact absurd he (by decide)
+
+/-- The exit code of the handler `excQuit` is not that of a run stopped (`excQuit_step`). -/
+theorem excQuit_ne (st : VmState) (e : Int) (hcc : st.cc = .excQuit)
+    (hs : st.stack = #[.int (.num 0), .int (.num e)]) (he : 2 ≤ e) {ec : Int} {st' : VmState}
+    (h : st.stepOnceWith execInstr = .halt ec st') : ec ≠ Excno.fatal.toInt := by
+  have h12 : Excno.fatal.toInt = 12 := rfl
+  have hpop : ExceptT.run VM.popInt st = (.ok (.num e), { st with stack := #[.int (.num 0)] }) := by
+    rw [VM.run_popInt, hs]; rfl
+  unfold VmState.stepOnceWith at h
+  rw [hcc] at h
+  simp only [VM.run_bind, hpop, VM.bindRes_ok] at h
+  have key : ∀ (n : Int) (s : VmState), 0 ≤ n →
+      (if s.jumpRanOut = true then s.countJump.outOfGasHalt else StepResult.halt (~~~n) s.countJump) = StepResult.halt ec st' → ec ≠ Excno.fatal.toInt := by
+    intro n s h0 h
+    split at h
+    · simp only [VmState.outOfGasHalt, StepResult.halt.injEq] at h
+      rw [← h.1]; decide
+    · simp only [StepResult.halt.injEq] at h
+      rw [← h.1, VM.int_complement, h12]; omega
+  by_cases hr : e < 0 ∨ e > 65535
+  · rw [if_pos hr] at h
+    exact key _ _ (by decide) h
+  · rw [if_neg hr] at h
+    exact key e _ (by omega) h
+
+/-- A step result after which a run keeps the committed state `cs`, whatever its fuel, and runs no code. -/
 def Kept (cs : CommittedState) (r : StepResult) : Prop :=
-  ∀ fuel, (VmState.runCont execInstr fuel r).state.cstate = cs
+  ∀ fuel, (VmState.runCont execInstr fuel r).state.cstate = cs ∧ Calm (VmState.runCont execInstr fuel r)
+
+/-- What a property `P` of results is to satisfy at the state `st` of a run: it holds of the run stopped there, its fuel used
+up, and of every result that commits nothing more than `cs` and stopped in front of no code. -/
+structure Ends (P : StepResult → Prop) (cs : CommittedState) (st : VmState) : Prop where
+  here : P (.halt Excno.fatal.toInt st)
+  dead : ∀ r : StepResult, r.state.cstate = cs → Calm r → P r
+
+/-- A property of what a run committed says nothing of a run stopped. -/
+theorem Ends.all {P : StepResult → Prop} {cs : CommittedState} {st : VmState} (h : ∀ r : StepResult, r.state.cstate = cs → P r)
+    (hc : st.cstate = cs) : Ends P cs st := ⟨h _ hc, fun r hr _ => h r hr⟩
 
 /-- A halt that is not a normal exit (-1, -2) commits nothing. -/
-theorem kept_halt {cs : CommittedState} {ec : Int} {st : VmState} (h1 : ec ≠ -1) (h2 : ec ≠ -2) (hc : st.cstate = cs) :
+theorem kept_halt {cs : CommittedState} {ec : Int} {st : VmState} (h1 : ec ≠ -1) (h2 : ec ≠ -2) (h0 : ec ≠ Excno.fatal.toInt) (hc : st.cstate = cs) :
     Kept cs (.halt ec st) := by
   intro fuel
+  refine ⟨?_, calm_runCont_halt _ h0 _⟩
   simp only [VmState.runCont_halt, VmState.haltResult, h1, h2, or_self, if_false, StepResult.state_halt, hc]
 
 /-- The handler `excQuit` ends the run without a commit on an exception of code at least 2 (as
@@ -44,13 +93,14 @@ theorem kept_excQuit {cs : CommittedState} {st : VmState} {e : Int} (hcc : st.cc
   intro fuel
   rw [VmState.runCont_continue]
   cases fuel with
-  | zero => exact hc
+  | zero => exact ⟨hc, fun _ => hcc⟩
   | succ n =>
     obtain ⟨ec, st', h1, h2, h3, h4, h5⟩ := excQuit_step st e hcc hs he
+    have h0 := excQuit_ne st e hcc hs he h1
     rw [VmState.runWith_succ', VmState.stepWith_unfold _ _ hr hm, h1]
     have hh : ∀ st'' : VmState, st''.cstate = st.cstate →
-        (VmState.runCont execInstr n (.halt ec st'')).state.cstate = cs :=
-      fun st'' hst => kept_halt h2 h3 (by rw [hst]; exact hc) n
+        (VmState.runCont execInstr n (.halt ec st'')).state.cstate = cs ∧ Calm (VmState.runCont execInstr n (.halt ec st'')) :=
+      fun st'' hst => kept_halt h2 h3 h0 (by rw [hst]; exact hc) n
     split
     · exact hh st' h4
     · simp only [StepResult.state_halt, h5, hm, Array.isEmpty_empty, if_true, StepResult.mapState_halt]
@@ -58,7 +108,7 @@ theorem kept_excQuit {cs : CommittedState} {st : VmState} {e : Int} (hcc : st.cc
 
 theorem kept_outOfGas {cs : CommittedState} {st : VmState} (h : st.cstate = cs) :
     Kept cs (st.outOfGasHalt.mapState clearLibs) :=
-  kept_halt (by decide) (by decide) h
+  kept_halt (by decide) (by decide) (by decide) h
 
 /-- An exception of code at least 2 raised with the handler `excQuit` (as `raise_dead`). -/
 theorem kept_raise {cs : CommittedState} {st : VmState} {x : Int} (hc2 : st.regs.c2 = .excQuit) (hcom : st.cstate = cs)
@@ -129,7 +179,7 @@ theorem Fine.ite_neg {P : StepResult → Prop} {cs : CommittedState} {fuel : Nat
 /-- An exception an instruction throws to the handler `excQuit` (`THROW`, `THROWIF`): with a number of at
 least 2 the run ends without a commit. -/
 theorem Fine.throwToHandler {P : StepResult → Prop} {cs : CommittedState} {fuel : Nat} {R : Array BitString} {mll : Option Nat}
-    {e : Int} {s : VmState} (hP : ∀ r : StepResult, r.state.cstate = cs → P r)
+    {e : Int} {s : VmState} (hP : ∀ r : StepResult, r.state.cstate = cs → Calm r → P r)
     (h1 : s.cstate = cs) (h2 : s.librariesRefused = R) (h3 : mll = none → s.librariesMissed = #[])
     (h4 : 2 ≤ e) (h5 : s.regs.c2 = .excQuit) :
     Fine P cs fuel R mll (ExceptT.run (VM.throwToHandler fun st => st.throwException e) s) := by
@@ -139,10 +189,11 @@ theorem Fine.throwToHandler {P : StepResult → Prop} {cs : CommittedState} {fue
   · exact Fine.error h1 h2 h3 (by decide) hc2
   · split
     · exact Fine.error h1 h2 h3 (by decide) hc2
-    · refine Fine.ok h1 h2 h3 (fun g lc ll ck n _ => hP _ ?_)
+    · refine Fine.ok h1 h2 h3 (fun g lc ll ck n _ => ?_)
       have := kept_excQuit (cs := cs) (st := onward ((s.throwException e).consumeGas exceptionGasPrice) g lc ll ck)
         (e := e) h5 rfl h4 h1 rfl rfl n
-      rwa [VmState.runCont_continue] at this
+      rw [VmState.runCont_continue] at this
+      exact hP _ this.1 this.2
 
 /-- A load of a cell in the outcome: it changes the gas and the loaded cells only, which are any. -/
 theorem Fine.load {P : StepResult → Prop} {cs : CommittedState} {fuel : Nat} {R : Array BitString} {mll : Option Nat} {s : VmState}
@@ -196,7 +247,7 @@ theorem Fine.loads {P : StepResult → Prop} {cs : CommittedState} {fuel : Nat} 
 def Done (P : StepResult → Prop) (r : StepResult) : Prop := ∀ fuel, P (VmState.runCont execInstr fuel r)
 
 theorem Kept.done {P : StepResult → Prop} {cs : CommittedState} {r : StepResult}
-    (hP : ∀ r : StepResult, r.state.cstate = cs → P r) (h : Kept cs r) : Done P r := fun fuel => hP _ (h fuel)
+    (hP : ∀ r : StepResult, r.state.cstate = cs → Calm r → P r) (h : Kept cs r) : Done P r := fun fuel => hP _ (h fuel).1 (h fuel).2
 
 /-- What one run of a step gives, the libraries `R` refused: a state to go on from, a halt of which `P`
 holds, or a result that commits nothing. -/
@@ -214,21 +265,21 @@ private def Whole (P : StepResult → Prop) (fuel : Nat) (r : StepResult) : Prop
     (∃ ec s, r = .halt ec s ∧ P (VmState.haltResult ec s)) ∨ Done P r
 
 private theorem once_outOfGas {P : StepResult → Prop} {cs : CommittedState} {fuel : Nat} {R : Array BitString} {mll : Option Nat}
-    {s : VmState} (hP : ∀ r : StepResult, r.state.cstate = cs → P r) (h1 : s.cstate = cs) (h2 : s.librariesRefused = R)
+    {s : VmState} (hP : ∀ r : StepResult, r.state.cstate = cs → Calm r → P r) (h1 : s.cstate = cs) (h2 : s.librariesRefused = R)
     (h3 : mll = none → s.librariesMissed = #[]) : Once P fuel R mll s.outOfGasHalt :=
   ⟨h2, h3, Or.inr (Or.inr ((kept_outOfGas h1).done hP))⟩
 
 /-- Out of gas at the end of a step, the jump of which C++ makes first before version 4
 (`VmState.finishJump`): only the gas and the steps depend on it. -/
 private theorem once_finishJump {P : StepResult → Prop} {cs : CommittedState} {fuel : Nat} {R : Array BitString}
-    {mll : Option Nat} {s : VmState} (hP : ∀ r : StepResult, r.state.cstate = cs → P r) (h1 : s.cstate = cs)
+    {mll : Option Nat} {s : VmState} (hP : ∀ r : StepResult, r.state.cstate = cs → Calm r → P r) (h1 : s.cstate = cs)
     (h2 : s.librariesRefused = R) (h3 : mll = none → s.librariesMissed = #[]) :
     Once P fuel R mll s.finishJump.outOfGasHalt := by
   rw [VmState.finishJump_eq]
   exact once_outOfGas hP h1 h2 h3
 
 private theorem once_raise {P : StepResult → Prop} {cs : CommittedState} {fuel : Nat} {R : Array BitString} {mll : Option Nat}
-    {s : VmState} {x : Int} (hP : ∀ r : StepResult, r.state.cstate = cs → P r) (h1 : s.cstate = cs) (h2 : s.librariesRefused = R)
+    {s : VmState} {x : Int} (hP : ∀ r : StepResult, r.state.cstate = cs → Calm r → P r) (h1 : s.cstate = cs) (h2 : s.librariesRefused = R)
     (h3 : mll = none → s.librariesMissed = #[]) (hx : 2 ≤ x) (hc2 : s.regs.c2 = .excQuit) :
     Once P fuel R mll (s.raiseException x) := by
   obtain ⟨d, e1, e2⟩ := kept_raise (x := x) hc2 h1 hx
@@ -242,7 +293,7 @@ private theorem once_continue {P : StepResult → Prop} {fuel : Nat} {R : Array 
 
 private theorem once_instrEnd {P : StepResult → Prop} {cs : CommittedState} {fuel : Nat} {R : Array BitString} {mll : Option Nat}
     {x : Except Excno Unit × VmState}
-    (hP : ∀ r : StepResult, r.state.cstate = cs → P r) (h : Fine P cs fuel R mll x) : Once P fuel R mll (VmState.instrEnd x) := by
+    (hP : ∀ r : StepResult, r.state.cstate = cs → Calm r → P r) (h : Fine P cs fuel R mll x) : Once P fuel R mll (VmState.instrEnd x) := by
   obtain ⟨res, s⟩ := x
   obtain ⟨h1, h2, h3, h4⟩ := h
   simp only at h1 h2 h3 h4
@@ -260,7 +311,7 @@ private theorem once_instrEnd {P : StepResult → Prop} {cs : CommittedState} {f
 
 private theorem once_retEnd {P : StepResult → Prop} {cs : CommittedState} {fuel : Nat} {R : Array BitString} {mll : Option Nat}
     {x : Except Excno Unit × VmState}
-    (hP : ∀ r : StepResult, r.state.cstate = cs → P r) (h : Fine P cs fuel R mll x) : Once P fuel R mll (VmState.retEnd x) := by
+    (hP : ∀ r : StepResult, r.state.cstate = cs → Calm r → P r) (h : Fine P cs fuel R mll x) : Once P fuel R mll (VmState.retEnd x) := by
   obtain ⟨res, s⟩ := x
   obtain ⟨h1, h2, h3, h4⟩ := h
   simp only at h1 h2 h3 h4
@@ -299,7 +350,7 @@ private theorem whole_stepRefusing {st : VmState} {P : StepResult → Prop} {fue
 /-- A run by what its first step gives, whatever libraries the step refuses. -/
 private theorem runWith_once {cs : CommittedState} {st : VmState} (hcom : st.cstate = cs)
     (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[]) {P : StepResult → Prop}
-    (hP : ∀ r : StepResult, r.state.cstate = cs → P r) {fuel : Nat}
+    (hP : Ends P cs st) {fuel : Nat}
     (hex : ∀ R, Once P fuel R st.maxLibraryLoads
       (VmState.stepOnceWith execInstr { st with librariesRefused := R, librariesMissed := #[] })) :
     P (VmState.runWith execInstr fuel st) := by
@@ -324,7 +375,7 @@ private theorem runWith_once {cs : CommittedState} {st : VmState} (hcom : st.cst
       rwa [e1] at h2
     · exact whole_stepRefusing hex _ _
   cases fuel with
-  | zero => exact hP _ hcom
+  | zero => exact hP.here
   | succ n =>
     rw [VmState.runWith_succ']
     rcases hstep with ⟨s, he, h1, h2, hs⟩ | ⟨ec, s, he, hs⟩ | hd
@@ -390,10 +441,10 @@ private theorem stepWith_entered {st : VmState} {code : Slice} {cregs : OrdCregs
 of the state with the registers set. -/
 theorem runWith_entered {cs : CommittedState} {st : VmState} {code : Slice} {cregs : OrdCregs}
     (hcc : st.cc = .ordinary code (.quit 0) cregs OrdCdata.empty) (hchain : st.chainJumps < freeNestedContJump)
-    (hcom : st.cstate = cs) {P : StepResult → Prop} (hP : ∀ r : StepResult, r.state.cstate = cs → P r) {fuel : Nat}
+    (hcom : st.cstate = cs) {P : StepResult → Prop} (hP : Ends P cs st) {fuel : Nat}
     (h : P (VmState.runWith execInstr fuel (entered st code cregs))) : P (VmState.runWith execInstr fuel st) := by
   cases fuel with
-  | zero => exact hP _ hcom
+  | zero => exact hP.here
   | succ n =>
     rw [VmState.runWith_succ', stepWith_entered hcc hchain, ← VmState.runWith_succ']
     exact h
@@ -414,7 +465,7 @@ the outcome of the instruction `i` that the run in `st` is about to execute is f
 `st` with any gas and libraries refused in the step), `P` holds of the run. -/
 theorem runWith_fine {i : Instr} {cs : CommittedState} {st : VmState} {code rest : Slice} (h : AtFine cs i st code rest)
     (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[]) {P : StepResult → Prop}
-    (hP : ∀ r : StepResult, r.state.cstate = cs → P r) {fuel : Nat}
+    (hP : Ends P cs st) {fuel : Nat}
     (hex : ∀ g R, Fine P cs fuel R st.maxLibraryLoads (ExceptT.run (execInstr i) (before st rest g R))) :
     P (VmState.runWith execInstr fuel st) := by
   obtain ⟨hcc, hcp, hbits, hver, ⟨n, hdec⟩, hchain, hcom⟩ := h
@@ -425,16 +476,16 @@ theorem runWith_fine {i : Instr} {cs : CommittedState} {st : VmState} {code rest
     VmState.countJump_of_lt { st with librariesRefused := R, librariesMissed := #[] } hchain,
     VmState.enter_empty { st with librariesRefused := R, librariesMissed := #[] } _ hchain, VmState.instrStep_eq]
   split
-  · exact once_outOfGas hP hcom rfl fun _ => rfl
+  · exact once_outOfGas hP.dead hcom rfl fun _ => rfl
   · split
-    · exact once_outOfGas hP hcom rfl fun _ => rfl
-    · exact once_instrEnd hP (hex _ R)
+    · exact once_outOfGas hP.dead hcom rfl fun _ => rfl
+    · exact once_instrEnd hP.dead (hex _ R)
 
 /-- **The implicit `RET` at the end of a cell** (`code` empty): by the outcome of `VM.ret`. -/
 theorem runWith_implicitRet {cs : CommittedState} {st : VmState} {code : Slice} (hcc : st.cc = .plain code)
     (hbits : code.bitsRemaining = 0) (hrefs : code.refsRemaining = 0) (hchain : st.chainJumps < freeNestedContJump)
     (hcom : st.cstate = cs) (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[])
-    {P : StepResult → Prop} (hP : ∀ r : StepResult, r.state.cstate = cs → P r) {fuel : Nat}
+    {P : StepResult → Prop} (hP : Ends P cs st) {fuel : Nat}
     (hex : ∀ g R, Fine P cs fuel R st.maxLibraryLoads (ExceptT.run VM.ret (before st code g R))) :
     P (VmState.runWith execInstr fuel st) := by
   refine runWith_once hcom hr hm hP (fun R => ?_)
@@ -443,10 +494,10 @@ theorem runWith_implicitRet {cs : CommittedState} {st : VmState} {code : Slice} 
     VmState.countJump_of_lt { st with librariesRefused := R, librariesMissed := #[] } hchain,
     VmState.enter_empty { st with librariesRefused := R, librariesMissed := #[] } _ hchain, VmState.retStep_eq]
   split
-  · exact once_outOfGas hP hcom rfl fun _ => rfl
+  · exact once_outOfGas hP.dead hcom rfl fun _ => rfl
   · split
-    · exact once_outOfGas hP hcom rfl fun _ => rfl
-    · exact once_retEnd hP (hex _ R)
+    · exact once_outOfGas hP.dead hcom rfl fun _ => rfl
+    · exact once_retEnd hP.dead (hex _ R)
 
 private theorem load_cstate (s : VmState) (c : Cell) : (s.registerCellLoad c).cstate = s.cstate := by
   rw [VmState.registerCellLoad_eq]
@@ -483,7 +534,7 @@ theorem runWith_implicitJmpRef {cs : CommittedState} {st : VmState} {code : Slic
     (hbits : code.bitsRemaining = 0) (hrefs : code.refsRemaining ≠ 0) (hpos : code.refPos < code.cell.refs.size)
     (hc : code.cell.refs[code.refPos]! = c) (hs : c.special = false) (hchain : st.chainJumps < freeNestedContJump)
     (hcom : st.cstate = cs) (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[])
-    {P : StepResult → Prop} (hP : ∀ r : StepResult, r.state.cstate = cs → P r) {fuel : Nat}
+    {P : StepResult → Prop} (hP : Ends P cs st) {fuel : Nat}
     (h : ∀ g lc ll ck n, n < fuel →
       P (VmState.runWith execInstr n (onward (before st (Slice.ofCell c) g #[]) g lc ll ck))) :
     P (VmState.runWith execInstr fuel st) := by
@@ -493,20 +544,20 @@ theorem runWith_implicitJmpRef {cs : CommittedState} {st : VmState} {code : Slic
     VmState.countJump_of_lt { st with librariesRefused := R, librariesMissed := #[] } hchain,
     VmState.enter_empty { st with librariesRefused := R, librariesMissed := #[] } _ hchain]
   split
-  · exact once_outOfGas hP hcom rfl fun _ => rfl
+  · exact once_outOfGas hP.dead hcom rfl fun _ => rfl
   · rw [jmpRefStep_ordinary _ code c hpos hc hs]
     split
-    · exact once_outOfGas hP hcom rfl fun _ => rfl
+    · exact once_outOfGas hP.dead hcom rfl fun _ => rfl
     · split
-      · exact once_outOfGas hP ((load_cstate _ _).symm ▸ hcom) (load_refused _ _) fun _ => load_missed _ _
+      · exact once_outOfGas hP.dead ((load_cstate _ _).symm ▸ hcom) (load_refused _ _) fun _ => load_missed _ _
       · split
-        · exact once_outOfGas hP ((load_cstate _ _).symm ▸ hcom) (load_refused _ _) fun _ => load_missed _ _
+        · exact once_outOfGas hP.dead ((load_cstate _ _).symm ▸ hcom) (load_refused _ _) fun _ => load_missed _ _
         · refine once_continue (load_refused _ _) (fun _ => load_missed _ _) ?_
           intro g lc ll ck n hn
           rw [VmState.registerCellLoad_eq]
           exact h g lc ll ck n hn
 
-private theorem once_jmpRef {cs : CommittedState} {P : StepResult → Prop} (hP : ∀ r : StepResult, r.state.cstate = cs → P r)
+private theorem once_jmpRef {cs : CommittedState} {P : StepResult → Prop} (hP : ∀ r : StepResult, r.state.cstate = cs → Calm r → P r)
     {fuel : Nat} {R : Array BitString} {mll : Option Nat} {s : VmState} {code : Slice} {c : Cell} (hcom : s.cstate = cs)
     (hr : s.librariesRefused = R) (hm : s.librariesMissed = #[]) (hmll : s.maxLibraryLoads = mll) (hc2 : s.regs.c2 = .excQuit)
     (hpos : code.refPos < code.cell.refs.size) (hc : code.cell.refs[code.refPos]! = c)
@@ -554,7 +605,7 @@ theorem runWith_implicitJmpRef_any {cs : CommittedState} {st : VmState} {code : 
     (hbits : code.bitsRemaining = 0) (hrefs : code.refsRemaining ≠ 0) (hpos : code.refPos < code.cell.refs.size)
     (hc : code.cell.refs[code.refPos]! = c) (hchain : st.chainJumps < freeNestedContJump) (hc2 : st.regs.c2 = .excQuit)
     (hcom : st.cstate = cs) (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[])
-    {P : StepResult → Prop} (hP : ∀ r : StepResult, r.state.cstate = cs → P r) {fuel : Nat}
+    {P : StepResult → Prop} (hP : Ends P cs st) {fuel : Nat}
     (h : ∀ R root, (libraryResolveLoads st.libraries st.globalVersion c R).2 = .ok root → ∀ g lc ll ck n, n < fuel →
       P (VmState.runWith execInstr n (onward (before st (Slice.ofCell root) g #[]) g lc ll ck))) :
     P (VmState.runWith execInstr fuel st) := by
@@ -564,8 +615,8 @@ theorem runWith_implicitJmpRef_any {cs : CommittedState} {st : VmState} {code : 
     VmState.countJump_of_lt { st with librariesRefused := R, librariesMissed := #[] } hchain,
     VmState.enter_empty { st with librariesRefused := R, librariesMissed := #[] } _ hchain]
   split
-  · exact once_outOfGas hP hcom rfl fun _ => rfl
-  · refine once_jmpRef hP hcom rfl rfl rfl hc2 hpos hc fun root hroot g lc ll ck n hn => ?_
+  · exact once_outOfGas hP.dead hcom rfl fun _ => rfl
+  · refine once_jmpRef hP.dead hcom rfl rfl rfl hc2 hpos hc fun root hroot g lc ll ck n hn => ?_
     exact h R root hroot g lc ll ck n hn
 
 private theorem stepOnce_quit (s : VmState) {n : Int} (h : s.cc = .quit n) (hc : s.chainJumps < freeNestedContJump) :
@@ -596,7 +647,7 @@ theorem runWith_oldVersion {cs : CommittedState} {st : VmState} {code : Slice} {
     (hcp : st.cp = 0) (hbits : code.bitsRemaining ≠ 0) (hver : cp0RequiredVersion code.opcode24 = k)
     (hk : ¬k ≤ st.globalVersion) (hchain : st.chainJumps < freeNestedContJump) (hcom : st.cstate = cs)
     (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[]) (hc2 : st.regs.c2 = .excQuit)
-    {P : StepResult → Prop} (hP : ∀ r : StepResult, r.state.cstate = cs → P r) {fuel : Nat} :
+    {P : StepResult → Prop} (hP : Ends P cs st) {fuel : Nat} :
     P (VmState.runWith execInstr fuel st) := by
   refine runWith_once hcom hr hm hP (fun R => ?_)
   rw [VmState.stepOnceWith_instrOld' execInstr { st with librariesRefused := R, librariesMissed := #[] } code (.quit 0) OrdCregs.empty _ k hcc hcp rfl hbits
@@ -605,18 +656,18 @@ theorem runWith_oldVersion {cs : CommittedState} {st : VmState} {code : Slice} {
     VmState.countJump_of_lt { st with librariesRefused := R, librariesMissed := #[] } hchain,
     VmState.enter_empty { st with librariesRefused := R, librariesMissed := #[] } _ hchain]
   split
-  · exact once_outOfGas hP hcom rfl fun _ => rfl
+  · exact once_outOfGas hP.dead hcom rfl fun _ => rfl
   · split
-    · exact once_outOfGas hP hcom rfl fun _ => rfl
-    · exact once_raise hP hcom rfl (fun _ => rfl) (by decide) hc2
+    · exact once_outOfGas hP.dead hcom rfl fun _ => rfl
+    · exact once_raise hP.dead hcom rfl (fun _ => rfl) (by decide) hc2
 
 /-- **`COMMIT`**: `c4` and `c5` committed, the run goes on with any gas; or cell_ov, as an exception. The
 results that commit nothing more satisfy `P` whether they keep what was committed before (`hP`) or
 the state `COMMIT` commits (`hP'`). -/
 theorem runWith_commit {cs : CommittedState} {st : VmState} {code rest : Slice}
     (h : AtFine cs (.tonEnvOp .commit) st code rest) (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[])
-    (hc2 : st.regs.c2 = .excQuit) {P : StepResult → Prop} (hP : ∀ r : StepResult, r.state.cstate = cs → P r)
-    (hP' : ∀ r : StepResult, r.state.cstate = { c4 := st.regs.c4, c5 := st.regs.c5, committed := true } → P r)
+    (hc2 : st.regs.c2 = .excQuit) {P : StepResult → Prop} (hP : Ends P cs st)
+    (hP' : ∀ r : StepResult, r.state.cstate = { c4 := st.regs.c4, c5 := st.regs.c5, committed := true } → Calm r → P r)
     {fuel : Nat}
     (hok : ∀ g lc ll ck n, n < fuel → P (VmState.runWith execInstr n (onward { before st rest g #[] with
       cstate := { c4 := st.regs.c4, c5 := st.regs.c5, committed := true } } g lc ll ck))) :
@@ -629,9 +680,9 @@ theorem runWith_commit {cs : CommittedState} {st : VmState} {code rest : Slice}
     VmState.countJump_of_lt { st with librariesRefused := R, librariesMissed := #[] } hchain,
     VmState.enter_empty { st with librariesRefused := R, librariesMissed := #[] } _ hchain, VmState.instrStep_eq]
   split
-  · exact once_outOfGas hP hcom rfl fun _ => rfl
+  · exact once_outOfGas hP.dead hcom rfl fun _ => rfl
   · split
-    · exact once_outOfGas hP hcom rfl fun _ => rfl
+    · exact once_outOfGas hP.dead hcom rfl fun _ => rfl
     · rw [Spec.commit]
       unfold VmState.tryCommit
       split
@@ -640,12 +691,12 @@ theorem runWith_commit {cs : CommittedState} {st : VmState} {code rest : Slice}
         · exact once_finishJump hP' rfl rfl fun _ => rfl
         · exact once_continue rfl (fun _ => rfl) hok
       · simp only [Bool.false_eq_true, if_false, VmState.instrEnd]
-        exact once_raise hP hcom rfl (fun _ => rfl) (by decide) hc2
+        exact once_raise hP.dead hcom rfl (fun _ => rfl) (by decide) hc2
 
 /-- **The run halts at `quit n`** with the exit code `~n`. -/
 theorem runWith_quit {cs : CommittedState} {st : VmState} {n : Int} (hcc : st.cc = .quit n) (hchain : st.chainJumps < freeNestedContJump)
     (hcom : st.cstate = cs) (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[])
-    {P : StepResult → Prop} (hP : ∀ r : StepResult, r.state.cstate = cs → P r) {fuel : Nat}
+    {P : StepResult → Prop} (hP : Ends P cs st) {fuel : Nat}
     (h : P (VmState.haltResult (~~~ n) { st with chainJumps := st.chainJumps + 1 })) :
     P (VmState.runWith execInstr fuel st) := by
   refine runWith_once hcom hr hm hP (fun R => ?_)
@@ -662,7 +713,7 @@ the stack (`THROW 0`, `THROW 1`: a normal exit, as C++ `ExcQuitCont::jump` retur
 theorem runWith_excQuit {cs : CommittedState} {st : VmState} {s : Stack} {e : Int} (hcc : st.cc = .excQuit)
     (hs : st.stack = s.push (.int (.num e))) (he : 0 ≤ e ∧ e ≤ 65535) (hchain : st.chainJumps < freeNestedContJump)
     (hcom : st.cstate = cs) (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[])
-    {P : StepResult → Prop} (hP : ∀ r : StepResult, r.state.cstate = cs → P r) {fuel : Nat}
+    {P : StepResult → Prop} (hP : Ends P cs st) {fuel : Nat}
     (h : P (VmState.haltResult (~~~ e) { st with stack := s, chainJumps := st.chainJumps + 1 })) :
     P (VmState.runWith execInstr fuel st) := by
   refine runWith_once hcom hr hm hP (fun R => ?_)
@@ -684,7 +735,7 @@ its own (`hasC0`), as the code of a `PUSHCONT` has none. -/
 /-- A step that only jumps: to `x` what `VmState.jumped` gives. -/
 private theorem runWith_jumped {cs : CommittedState} {st : VmState} (hcom : st.cstate = cs)
     (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[]) {P : StepResult → Prop}
-    (hP : ∀ r : StepResult, r.state.cstate = cs → P r) {fuel : Nat} (t : Array BitString → VmState)
+    (hP : Ends P cs st) {fuel : Nat} (t : Array BitString → VmState)
     (hstep : ∀ R, VmState.stepOnceWith execInstr { st with librariesRefused := R, librariesMissed := #[] } = (t R).jumped)
     (hchain : ∀ R, (t R).chainJumps < freeNestedContJump)
     (hex : ∀ R, Fine P cs fuel R st.maxLibraryLoads (.ok (), { t R with chainJumps := (t R).chainJumps + 1 })) :
@@ -762,7 +813,7 @@ variable {cs : CommittedState} {st : VmState} {P : StepResult → Prop} {fuel : 
 theorem runWith_whileCond {cond body after : Continuation} {s : Stack} {n : Int}
     (hcc : st.cc = .whileCond cond body after) (hs : st.stack = s.push (.int (.num n))) (hb : body.hasC0 = false)
     (hchain : st.chainJumps < freeNestedContJump) (hcom : st.cstate = cs) (hr : st.librariesRefused = #[])
-    (hm : st.librariesMissed = #[]) (hP : ∀ r : StepResult, r.state.cstate = cs → P r)
+    (hm : st.librariesMissed = #[]) (hP : Ends P cs st)
     (hex : ∀ R, Fine P cs fuel R st.maxLibraryLoads
       (if n = 0 then (.ok (), looped st s st.regs.c0 after R) else (.ok (), looped st s (.whileBody cond body after) body R))) :
     P (VmState.runWith execInstr fuel st) := by
@@ -776,7 +827,7 @@ theorem runWith_whileCond {cond body after : Continuation} {s : Stack} {n : Int}
 /-- **The end of the body of a `WHILE`**: the condition again. -/
 theorem runWith_whileBody {cond body after : Continuation} (hcc : st.cc = .whileBody cond body after) (hb : cond.hasC0 = false)
     (hchain : st.chainJumps < freeNestedContJump) (hcom : st.cstate = cs) (hr : st.librariesRefused = #[])
-    (hm : st.librariesMissed = #[]) (hP : ∀ r : StepResult, r.state.cstate = cs → P r)
+    (hm : st.librariesMissed = #[]) (hP : Ends P cs st)
     (hex : ∀ R, Fine P cs fuel R st.maxLibraryLoads (.ok (), looped st st.stack (.whileCond cond body after) cond R)) :
     P (VmState.runWith execInstr fuel st) :=
   runWith_jumped hcom hr hm hP (fun R => loopTo st st.stack (.whileCond cond body after) cond R)
@@ -786,7 +837,7 @@ theorem runWith_whileBody {cond body after : Continuation} (hcc : st.cc = .while
 theorem runWith_untilBody {body after : Continuation} {s : Stack} {n : Int}
     (hcc : st.cc = .untilBody body after) (hs : st.stack = s.push (.int (.num n))) (hb : body.hasC0 = false)
     (hchain : st.chainJumps < freeNestedContJump) (hcom : st.cstate = cs) (hr : st.librariesRefused = #[])
-    (hm : st.librariesMissed = #[]) (hP : ∀ r : StepResult, r.state.cstate = cs → P r)
+    (hm : st.librariesMissed = #[]) (hP : Ends P cs st)
     (hex : ∀ R, Fine P cs fuel R st.maxLibraryLoads
       (if n = 0 then (.ok (), looped st s (.untilBody body after) body R) else (.ok (), looped st s st.regs.c0 after R))) :
     P (VmState.runWith execInstr fuel st) := by
@@ -800,7 +851,7 @@ theorem runWith_untilBody {body after : Continuation} {s : Stack} {n : Int}
 /-- **The end of the body of an `AGAIN`**: the body again. -/
 theorem runWith_againBody {body : Continuation} (hcc : st.cc = .againBody body) (hb : body.hasC0 = false)
     (hchain : st.chainJumps < freeNestedContJump) (hcom : st.cstate = cs) (hr : st.librariesRefused = #[])
-    (hm : st.librariesMissed = #[]) (hP : ∀ r : StepResult, r.state.cstate = cs → P r)
+    (hm : st.librariesMissed = #[]) (hP : Ends P cs st)
     (hex : ∀ R, Fine P cs fuel R st.maxLibraryLoads (.ok (), looped st st.stack (.againBody body) body R)) :
     P (VmState.runWith execInstr fuel st) :=
   runWith_jumped hcom hr hm hP (fun R => loopTo st st.stack (.againBody body) body R)
@@ -809,7 +860,7 @@ theorem runWith_againBody {body : Continuation} (hcc : st.cc = .againBody body) 
 /-- **The end of the body of a `REPEAT`**, `count` more to run. -/
 theorem runWith_repeatBody {body after : Continuation} {count : Nat} (hcc : st.cc = .repeatBody body after count)
     (hb : body.hasC0 = false) (hchain : st.chainJumps < freeNestedContJump) (hcom : st.cstate = cs)
-    (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[]) (hP : ∀ r : StepResult, r.state.cstate = cs → P r)
+    (hr : st.librariesRefused = #[]) (hm : st.librariesMissed = #[]) (hP : Ends P cs st)
     (hex : ∀ R, Fine P cs fuel R st.maxLibraryLoads
       (if count = 0 then (.ok (), looped st st.stack st.regs.c0 after R)
         else (.ok (), looped st st.stack (.repeatBody body after (count - 1)) body R))) :

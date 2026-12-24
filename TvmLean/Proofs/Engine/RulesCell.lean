@@ -386,7 +386,7 @@ theorem later_excArg {Γ : Ctx} {n : Nat} {s : SState} {e : Int} {l : List SVal}
     (hch : s.ch < freeNestedContJump) : Later Γ n s := by
   refine ⟨fun m _ x hd h1 h2 => ?_⟩
   refine runWith_excQuit (cs := x.cstate) (e := e) (s := denStack l) (hd.cc.trans (by rw [hc]; rfl)) (hd.stack.trans (by rw [hs]; rfl))
-    ⟨by omega, he.2⟩ (Nat.lt_of_le_of_lt hd.chain hch) rfl h1 h2 hd.com ?_
+    ⟨by omega, he.2⟩ (Nat.lt_of_le_of_lt hd.chain hch) rfl h1 h2 (.all hd.com rfl) ?_
   have : ¬((~~~ e) = -1 ∨ (~~~ e) = -2) := by rw [VM.int_complement]; omega
   unfold VmState.haltResult
   rw [if_neg this]

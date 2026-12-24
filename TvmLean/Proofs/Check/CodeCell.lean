@@ -33,7 +33,7 @@ theorem RunsCode.start {Lib : LibCond} {L C : Cell} (h : RunsCode Lib L C) {gv :
       refine Framed.runWith_implicitJmpRef_any (cs := CommittedState.empty) (c := libraryCell C)
         (code := Slice.ofCell (Cell.mkOrdinary #[] #[libraryCell C])) (P := fun r => r.state.cstate.committed = false)
         rfl rfl (show (1 : Nat) ≠ 0 by decide) (show (0 : Nat) < 1 by decide) rfl
-        (show (0 : Nat) < freeNestedContJump by decide) rfl rfl rfl rfl (fun r hr => ?_) ?_
+        (show (0 : Nat) < freeNestedContJump by decide) rfl rfl rfl rfl (Framed.Ends.all (fun r hr => ?_) rfl) ?_
       · show r.state.cstate.committed = false
         rw [hr]; rfl
       intro R root hroot
