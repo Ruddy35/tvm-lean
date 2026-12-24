@@ -33,7 +33,7 @@ def isArith (p : Expr) : (depth : Nat := 32) → Bool
   | 0 => false
   | depth + 1 =>
     let p := p.consumeMData
-    let num (α : Expr) : Bool := α.isConstOf ``Nat || α.isConstOf ``Int
+    let num (α : Expr) : Bool := α.consumeMData.isConstOf ``Nat || α.consumeMData.isConstOf ``Int
     if p.isAppOfArity ``Eq 3 || p.isAppOfArity ``Ne 3 then num (p.getArg! 0)
     else if p.isAppOfArity ``LT.lt 4 || p.isAppOfArity ``LE.le 4 || p.isAppOfArity ``GT.gt 4 ||
       p.isAppOfArity ``GE.ge 4 then num (p.getArg! 0)

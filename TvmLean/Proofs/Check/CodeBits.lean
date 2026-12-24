@@ -26,7 +26,20 @@ def groundBits (e : Expr) : SimpM Step := do
   unless Exec.isClosed e do return .continue
   let v := toExpr (← Exec.evalBits e)
   if e == v then return .continue
-  return .done { expr := v, proof? := ← Exec.kernelEq e v }
+  return .done { expr := v, proof? := ← closedEq e v }
+
+/-- A continuation of the code, closed: as the decoder's term has it, its bits read from the cell of the code
+(`Exec.pushContExpr?`), the projections of structures in it reduced. Written out, up to 1016 bits, they were nine tenths of every state of the run that holds it, and
+its place in the code was lost. -/
+def closedCont (e : Expr) : SimpM Step := do
+  let e ← instantiateMVars e
+  unless Exec.isClosed e do return .continue
+  -- (the cell of `⟨c, 0, 0⟩.cell`, as a jump to a reference leaves it, is `c`: a loop's head has one form)
+  return .done { expr := (← reduceProjs? e).getD e }
+
+simproc ↓ codeContValue (Value.cont _) := closedCont
+
+simproc ↓ codeCont (Continuation.ordinary _ _ _ _) := closedCont
 
 /-- The bits read from a slice of the code (`pref.readBits n`). -/
 simproc ↓ codeReadBits (Slice.readBits _ _) := groundBits
@@ -41,7 +54,7 @@ simproc ↓ codeSliceRefs (Cell.refs (Slice.toCellRemaining _)) := fun e => do
   let n ← Exec.evalNat (← mkAppM ``Array.size #[e])
   unless n == 0 do return .continue
   let v := mkApp2 (mkConst ``List.toArray [0]) (mkConst ``Cell) (mkApp (mkConst ``List.nil [0]) (mkConst ``Cell))
-  return .done { expr := v, proof? := ← Exec.kernelEq e v }
+  return .done { expr := v, proof? := ← closedEq e v }
 
 /-- The size of an array written out, a numeral. -/
 simproc ↓ litSize (Array.size _) := fun e => do
@@ -91,6 +104,6 @@ simproc ↓ constBitsEq (@Eq (Array Bool) _ _) := fun e => do
 -- a position moved by nothing (`refs[p + 0]!`, the first reference left)
 attribute [check_run_simp, check_close] Nat.add_zero
 
-attribute [check_run_simp_proc ↓] constBitsEq codeReadBits codeSliceBits codeSliceRefs litSize
+attribute [check_run_simp_proc ↓] codeContValue codeCont constBitsEq codeReadBits codeSliceBits codeSliceRefs litSize
 
 end TvmLean.Check

@@ -25,6 +25,7 @@ import TvmLean.Proofs.Exec.Spec.LoopBrk
 import TvmLean.Proofs.Exec.Closure
 import TvmLean.Proofs.Check.Attr
 import TvmLean.Proofs.Check.Closers
+import TvmLean.Proofs.Check.CodeEq
 import TvmLean.Proofs.Check.Conds
 import TvmLean.Proofs.Check.Disch
 import TvmLean.Proofs.Check.CodeValue
@@ -502,6 +503,10 @@ def timed {m : Type → Type} [Monad m] [MonadLiftT BaseIO m] {α : Type} (part 
   let t0 ← (IO.monoNanosNow : BaseIO Nat)
   let r ← x
   let dt := (← (IO.monoNanosNow : BaseIO Nat)) - t0
+  -- `CONTRACT_CHECK_SLOW=MS`: every part that took longer said on the checker's output
+  if let some ms := ((← (IO.getEnv "CONTRACT_CHECK_SLOW" : BaseIO _)).bind (·.toNat?)) then
+    if dt ≥ ms * 1000000 then
+      discard <| ((IO.eprintln s!"[check]   slow: {part}, {dt / 1000000} ms").toBaseIO : BaseIO _)
   (partTimes.modify fun t => t.alter part fun v => some (((v.getD (0, 0)).1 + 1, (v.getD (0, 0)).2 + dt)) : BaseIO Unit)
   return r
 
@@ -591,93 +596,6 @@ def destructUser (g : MVarId) (names : Array Name) (old : Array FVarId) :
     for sg in subs do
       out := out ++ (← destructUser sg.mvarId names old fuel)
     return out
-
-/-! ## The position in the code -/
-
-/-- A cell of the code written `C.refs[i]!.refs[j]!...`: the constant `C` and the path `[i, j, ...]`
-(at most `depth` references deep). -/
-def cellPath? (e : Expr) : (depth : Nat := 64) → MetaM (Option (Name × List Nat))
-  | 0 => pure none
-  | depth + 1 => do
-    if let .const n _ := e then return some (n, [])
-    if e.isAppOfArity ``getElem! 8 then
-      let xs := e.getArg! 6
-      let i ← whnfR (e.getArg! 7)
-      let some k := i.rawNatLit? <|> i.nat? | return none
-      if xs.isAppOfArity ``Cell.refs 1 then
-        let some (n, p) ← cellPath? xs.appArg! depth | return none
-        return some (n, p ++ [k])
-    return none
-
-/-- The tag of a goal that notes the code position `(root, path, bit, refs)` of the step. -/
-def posTag (root : String) (path : List Nat) (bit refs : Nat) : Name :=
-  Name.mkStr (Name.mkStr .anonymous "vmpos") s!"{root}|{",".intercalate (path.map toString)}|{bit}|{refs}"
-
-/-- The instruction at the slice `sl` of the code, described. -/
-def instrAt (sl : Slice) : String :=
-  if sl.bitsRemaining == 0 then
-    if sl.refsRemaining == 0 then "the implicit RET at the end of the cell" else "the implicit JMPREF"
-  else
-    match decodeCp0WithBits sl with
-    | .ok (i, _, _) => toString i
-    | .error _ => "(no instruction decodes there)"
-
-/-- `check_mark_pos`: notes in the goal's tag the code position the run in the goal is about to
-run (the current continuation's slice), for the report of a path that is not proved. -/
-elab "check_mark_pos" : tactic => withMainContext do
-  let g ← getMainGoal
-  let some st := Exec.runState? (← instantiateMVars (← g.getType)) | return
-  let cc ← whnfCore (← whnfR (← mkAppM ``VmState.cc #[st]))
-  unless cc.isAppOfArity ``Continuation.ordinary 4 do return
-  let code ← whnfR (cc.getArg! 0)
-  unless code.isAppOfArity ``Slice.mk 3 do return
-  let bit ← whnfR (code.getArg! 1)
-  let refs ← whnfR (code.getArg! 2)
-  let some b := bit.rawNatLit? <|> bit.nat? | return
-  let some r := refs.rawNatLit? <|> refs.nat? | return
-  match ← cellPath? (code.getArg! 0) with
-  | some (root, path) => g.setTag (posTag (toString root) path b r)
-  | none =>
-    -- the code of a `PUSHCONT`, a cell the decoder made: the tag keeps the instruction, as the cell
-    -- has no place in the code to decode it from again
-    let mut instr := ""
-    if Exec.isClosed code then
-      try instr := instrAt (← codeValue code) catch _ => pure ()
-    g.setTag (posTag ("_" ++ instr.replace "|" "/") [] b r)
-
-/-- The code positions described (`describePos`), by their tags. -/
-initialize describedPos : IO.Ref (Std.HashMap Name String) ← IO.mkRef {}
-
-/-- The code position noted in a tag (`posTag`), described: the cell, the bit and the instruction
-there. -/
-def describePos (tag : Name) : MetaM String := do
-  if let some s := (← describedPos.get)[tag]? then return s
-  let s ← describe
-  describedPos.modify (·.insert tag s)
-  return s
-where describe : MetaM String := do
-  let comps := tag.components.filterMap fun c =>
-    match c with
-    | .str _ s => if s.contains '|' then some s else none
-    | _ => none
-  let some s := comps.getLast? | return "(unknown)"
-  let parts := s.splitOn "|"
-  let [rootS, pathS, bitS, refsS] := parts | return s
-  let path := (pathS.splitOn ",").filterMap String.toNat?
-  let some bit := bitS.toNat? | return s
-  let some refs := refsS.toNat? | return s
-  if rootS.startsWith "_" then
-    return s!"a continuation of the code (PUSHCONT), bit {bit}: {rootS.drop 1}"
-  let root := rootS.toName
-  let cellDesc := rootS ++ String.join (path.map fun k => s!".refs[{k}]!")
-  let mut instr := ""
-  try
-    let mut e := mkConst root
-    for k in path do
-      e ← mkAppOptM ``getElem! #[none, none, none, none, none, none, ← mkAppM ``Cell.refs #[e], mkNatLit k]
-    instr := instrAt (← codeValue (mkApp3 (mkConst ``Slice.mk) e (mkNatLit bit) (mkNatLit refs)))
-  catch _ => pure ()
-  return s!"cell {cellDesc}, bit {bit}: {instr}"
 
 /-! ## The run -/
 
@@ -1145,17 +1063,9 @@ def stuckAt (t : Expr) : MetaM (Option String) := do
   let cc ← whnfCore (← whnfR (← mkAppM ``VmState.cc #[st]))
   let mut out := ""
   if cc.isAppOfArity ``Continuation.ordinary 4 then
-    let code ← whnfR (cc.getArg! 0)
-    if Exec.isClosed code then
-      try
-        let sl ← codeValue code
-        let instr := instrAt sl
-        let cellS ← match ← cellPath? (code.getArg! 0) with
-          | some (root, path) => pure s!"cell {root}{String.join (path.map fun k => s!".refs[{k}]!")}"
-          | none => pure "a continuation of the code (PUSHCONT)"
-        out := s!"{cellS}, bit {sl.bitPos}: {instr}"
-      catch _ => out := "an ordinary continuation"
-    else out := "an ordinary continuation on code that is not known"
+    match ← observing? (runPlace? t) with
+    | some (some tag) => out := ← describePos tag
+    | _ => out := "an ordinary continuation on code that is not known"
   else if let .const n _ := cc.getAppFn then
     out := s!"the continuation {n}"
   if let some i := t.find? (·.isAppOfArity ``execInstr 1) then
@@ -1417,6 +1327,13 @@ def commitPath (g : MVarId) (args : Array Syntax) (what : String)
   -- the data
   let mut gP := gA.mvarId!
   let pTy ← instantiateMVars (← gP.getType)
+  -- (the data of a `COMMIT` before, known good)
+  if ks.isEmpty && gR?.isNone then
+    for d in ← getLCtx do
+      let hTy ← instantiateMVars d.type
+      if hTy.isAppOfArity ``And 2 && hTy.getArg! 0 == pTy then
+        gP.assign (← mkAppM ``And.left #[d.toExpr])
+        return none
   if let .const n _ := pTy.getAppFn then
     unless n == ``Exists || n == ``And || n == ``Eq do
       if let some pTy' ← unfoldDefinition? pTy then
@@ -1728,6 +1645,33 @@ def generalizeC5 (g : MVarId) : TacticM MVarId := g.withContext do
   let (_, g') ← m.mvarId!.introNP 2
   return g'
 
+/-- The data a `COMMIT` committed made a variable, of which the invariant is known: a hypothesis says so (`proveGood`,
+TvmLean/Proofs/Check/Committed.lean). A run that commits its seqno and then reads the messages it sends (highload v3, v5)
+has a path for each form of what it stored, and from there on they are one run. Only for `Keeps`: a rule may speak of the
+data stored. `g` as it is otherwise. -/
+def generalizeData (g : MVarId) : MetaM MVarId := g.withContext do
+  let ty ← instantiateMVars (← g.getType)
+  unless ty.isAppOfArity ``Keeps 2 do return g
+  let some st := Exec.runState? ty | return g
+  unless Exec.isVmStateMk st do return g
+  let some i := (getStructureFields (← getEnv) ``VmState).idxOf? `cstate | return g
+  let c4 ← projTerm (mkApp (mkConst ``CommittedState.c4) (st.getArg! i))
+  if c4.isFVar || c4.hasLooseBVars || c4.isAppOf ``CommittedState.c4 then return g
+  let good := (mkApp (ty.getArg! 0) (← mkAppM ``Option.some #[c4])).headBeta
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let hTy ← instantiateMVars d.type
+    unless hTy.isAppOfArity ``And 2 && hTy.getArg! 0 == good do continue
+    let newTy ← withLocalDeclD `data' (mkConst ``Cell) fun x => do
+      let put (e : Expr) : Expr := e.replace fun y => if y == c4 then some x else none
+      withLocalDeclD `hcommitted (put hTy) fun h => mkForallFVars #[x, h] (put ty)
+    unless ← isTypeCorrect newTy do return g
+    let m ← mkFreshExprSyntheticOpaqueMVar newTy (← g.getTag)
+    g.assign (mkApp2 m c4 d.toExpr)
+    let (_, g') ← m.mvarId!.introNP 2
+    return g'
+  return g
+
 /-- The fuel of the run in the goal `g` (`Keeps P (VmState.runWith execInstr f st)`) made a
 variable: a path that reaches a code position a step before or after its fuel was split
 (`vm_fuel`, `n` or `n + 1`) then reaches one statement there (`cutGoal`). The fuel of a loop's
@@ -2027,6 +1971,7 @@ def cutGoal (memo : CutMemo) (g : MVarId) (sub : List MVarId → TacticM (Array 
   let reuse := check.reuse.get opts
   let g ← generalizeGas g reuse
   let g ← if reuse then generalizeC5 g else pure g
+  let g ← if reuse then generalizeData g else pure g
   let g ← if reuse && check.cutFuel.get opts then generalizeFuel g else pure g
   g.withContext do
   let ty ← instantiateMVars (← g.getType)
@@ -2297,6 +2242,14 @@ def explore (memo : CutMemo) (step : TSyntax `tactic) (args : Array Syntax) (cut
       let some (g, n) := work.back? | break
       work := work.pop
       if ← g.isAssigned then continue
+      -- a goal that is a run and nothing else (not in the middle of a step's cases): its place noted
+      let clean ← do
+        match ← keepsParts? (← g.getType) with
+        | some (_, r) => pure (r.isAppOfArity ``VmState.runWith 3)
+        | none => pure false
+      if clean then
+        if let some (some tag) ← observing? (g.withContext do runPlace? (← instantiateMVars (← g.getType))) then
+          g.setTag tag
       if progress then
         -- (a goal no step has noted the code position of: where its run stands, as in a report)
         let pos ← whereAt g
@@ -2316,11 +2269,6 @@ def explore (memo : CutMemo) (step : TSyntax `tactic) (args : Array Syntax) (cut
       -- share the theorem of the rest
       let posKey? ← if cut != 0 then runPosKey? g else pure none
       let positions ← memo.positions.get
-      -- (at a goal that is a run and nothing else: not in the middle of a step's cases)
-      let clean ← do
-        match ← keepsParts? (← g.getType) with
-        | some (_, r) => pure (r.isAppOfArity ``VmState.runWith 3)
-        | none => pure false
       -- the head of a loop: a path back closed by the loop's hypothesis; else a join point (the paths that reach
       -- the loop share its theorem)
       let atHead ← if memo.enterLoop.isNone then pure false
@@ -2414,7 +2362,9 @@ def explore (memo : CutMemo) (step : TSyntax `tactic) (args : Array Syntax) (cut
         statusLine s!"done\t{(← IO.monoMsNow) - t1}\t{((← IO.getNumHeartbeats) - hb1) / 1000}\t\
           {if r.isSome then "ok" else if late then "budget" else "end"}\t{pos}"
       match r with
-      | some gs => work := work ++ (gs.reverse.map (·, n + 1)).toArray
+      | some gs =>
+        for g' in gs do unless hasPlace (← g'.getTag) do g'.setTag (← g.getTag)
+        work := work ++ (gs.reverse.map (·, n + 1)).toArray
       | none =>
         if late then if let some k := posKey? then
           memo.timeouts.modify fun t => t.insert k (t.getD k 0 + 1)

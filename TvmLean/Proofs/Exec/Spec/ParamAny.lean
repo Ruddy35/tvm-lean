@@ -272,6 +272,23 @@ set_option maxHeartbeats 2000000 in
     | _ => (vm_simp [h0, h7] <;> simp [h0, h7])
   · (vm_simp [h0] <;> simp [h0])
 
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 2000000 in
+/-- `GETPRECOMPILEDGAS` on any `c7`: the parameter pushed, or range_chk or type_chk. -/
+@[vm_spec] theorem getPrecompiledGas_any (st : VmState) :
+    ExceptT.run (execInstr (.tonEnvOp .getPrecompiledGas)) st =
+      if paramOk st.regs.c7 16 = true then (.ok (), { st with stack := st.stack.push (paramValue st.regs.c7 16) })
+      else if paramRange st.regs.c7 16 = true then (.error .rangeChk, st) else (.error .typeChk, st) := by
+  unfold paramOk paramValue paramRange
+  by_cases h0 : 0 < st.regs.c7.size
+  · cases h7 : st.regs.c7[0]! with
+    | tuple params =>
+      by_cases h1 : 255 < params.size
+      · (vm_simp [h0, h7, h1] <;> simp [h0, h7, h1])
+      · by_cases h2 : 16 < params.size <;> (vm_simp [h0, h7, h1, h2] <;> simp [h0, h7, h1, h2])
+    | _ => (vm_simp [h0, h7] <;> simp [h0, h7])
+  · (vm_simp [h0] <;> simp [h0])
+
 end Spec
 
 attribute [irreducible] paramOk paramValue paramRange
