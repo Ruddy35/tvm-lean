@@ -3,6 +3,8 @@ import Tests.Tx.Coverage
 import Tests.Tx.Aborts
 import Tests.Tx.Mutate
 import Tests.Tx.Replay
+import Tests.Tx.Verdict
+import Tests.Tx.Wide
 
 /-!
 `tvm-lean-tx-test`: whole ordinary transactions of the model against the C++ transaction emulator
@@ -14,72 +16,19 @@ aborts on (`Tests.Tx.abortCases`) run in processes of C++ that may die. Options:
 <substring>`; `--fuzz <n>` `--seed <s>`: `n` random cases (versions, accounts, contracts with
 actions, messages) instead; `--mutate <n>` `--seed <s>`: `n` of the cases with random changes in their cells
 (`Tests.Tx.mutatedCases`), each run of C++ in a process that may die: where it does the model must say so
-(`unsupported`, "(C++ aborts)"). With `--base DIR FILE` the cases changed are those of `FILE`, transactions of the mainnet
+(`unsupported`, "(C++ aborts)"; `TVMLEAN_DUMP`, `Tests/Tx/Verdict.lean`); `--wide <n>`: `n` random transactions (`Tests.Tx.Wide`); `--reversion <n>`: `n` of the
+cases under another global version, half of them changed. With `--base DIR FILE` the cases changed are those of `FILE`, transactions of the mainnet
 (`tools/replay/cpp.py`; `DIR/cells`: the configurations and libraries).
 -/
 
 open TvmLean TvmLean.Tx Tests.Tx
 
-def hexOf (c : Cell) : String :=
-  match stdBocSerialize c with
-  | .ok b => String.join (b.toList.map fun x =>
-      let s := (Nat.toDigits 16 x.toNat).asString
-      if s.length = 1 then "0" ++ s else s)
-  | .error _ => "?"
-
-/-- What is wrong with the model's outcome, given the answer of C++. -/
-def verdictOf (model : Outcome) (ans : TxAnswer) : Option String :=
-  match model, ans with
-  | .unsupported w, .aborted => if w.endsWith "(C++ aborts)" then none else some s!"unsupported: {w}, C++ aborted"
-  | .ok _ _, .aborted => some "[abort] C++ aborted, model ok"
-  | .failed r, .aborted => some s!"[abort] C++ aborted, model failed ({r})"
-  | .externalNotAccepted e, .aborted => some s!"[abort] C++ aborted, model not accepted ({e})"
-  | .unsupported w, _ => some s!"unsupported: {w}"
-  | .ok tx acc, .ok tx' acc' =>
-      if tx.hashBytes != tx'.hashBytes then some s!"FAIL transaction differs\n  C++   {hexOf tx'}\n  model {hexOf tx}"
-      else if acc.hashBytes != acc'.hashBytes then some s!"FAIL account differs\n  C++   {hexOf acc'}\n  model {hexOf acc}"
-      else none
-  | .externalNotAccepted e, .externalNotAccepted e' =>
-      if e == e' then none else some s!"FAIL not accepted with {e}, C++ {e'}"
-  | .failed _, .error _ => none
-  | .ok _ _, .error e => some s!"FAIL model ok, C++ error: {e}"
-  | .failed r, _ => some s!"FAIL model failed ({r}), C++ succeeded"
-  | .externalNotAccepted e, _ => some s!"FAIL model: not accepted ({e})"
-  | .ok _ _, .externalNotAccepted e => some s!"FAIL C++: not accepted ({e})"
-
-/-- The inputs of a case, to run it again: hexadecimal bags of cells. -/
-def caseInputs (c : TxCase) : String :=
-  s!"account={cellB64 c.account} msg={cellB64 c.msg} lt={c.lt} now={c.now}" ++
-    (match c.libs with | some l => s!" libs={cellB64 l}" | none => "")
-
-/-- `--mutate`: batches of changed cases of `base`, each batch with its own seed. -/
-def runMutated (base : Array TxCase) (count seed : Nat) : IO UInt32 := do
-  let batch := 500
-  let mut bad := 0
-  let mut aborted := 0
-  let mut same := 0
-  let mut kinds : Std.HashMap String Nat := {}
-  for b in [0:(count + batch - 1) / batch] do
-    let cs := Mutate.mutatedCases base (Nat.min batch (count - b * batch)) (seed + b)
-    let answers ← runOracle cs (isolate := true)
-    for (c, ans) in cs.zip answers do
-      let kind := match ans with
-        | .ok _ _ => "ok" | .externalNotAccepted _ => "not-accepted" | .error _ => "error" | .aborted => "aborted"
-      kinds := kinds.insert kind ((kinds.getD kind 0) + 1)
-      match verdictOf c.emulate ans with
-      | none => same := same + 1
-      | some v =>
-          if v.startsWith "FAIL" then bad := bad + 1 else aborted := aborted + 1
-          IO.println s!"[{if v.startsWith "FAIL" then "FAIL" else "note"}] seed={seed + b} {c.name}: {v}\n  {caseInputs c}"
-    (← IO.getStdout).flush
-  IO.println s!"C++ outcomes: {kinds.toList}"
-  IO.println s!"tx mutated: cases={count} same={same} notes={aborted} failures={bad}"
-  return if bad = 0 then 0 else 1
-
 def main (args : List String) : IO UInt32 := do
-  let mutating := args.contains "--mutate"
+  let wide := args.contains "--wide"
+  let reversioning := args.contains "--reversion"
+  let mutating := args.contains "--mutate" || reversioning || args.contains "--wide"
   let baseFile := (args.dropWhile (· != "--base")).drop 1
-  let args := args.map fun a => if a == "--mutate" then "--fuzz" else a
+  let args := args.map fun a => if a == "--mutate" || a == "--reversion" || a == "--wide" then "--fuzz" else a
   let rec opt : List String → List Nat × String × Nat × Nat → List Nat × String × Nat × Nat
     | "--versions" :: v :: rest, (_, f, n, sd) => opt rest ((v.splitOn ",").filterMap String.toNat?, f, n, sd)
     | "--filter" :: f :: rest, (vs, _, n, sd) => opt rest (vs, f, n, sd)
@@ -99,11 +48,13 @@ def main (args : List String) : IO UInt32 := do
   let real ← match realCases (← loadContracts) cfg versions with
     | .ok r => pure r
     | .error e => throw (IO.userError e)
+  if wide then return ← Wide.runWide cfg fuzzCount fuzzSeed
   if mutating then
+    let run := if reversioning then runReversioned else runMutated
     if let dir :: file :: _ := baseFile then
-      return ← runMutated (← Replay.loadCases dir file) fuzzCount fuzzSeed
+      return ← run (← Replay.loadCases dir file) fuzzCount fuzzSeed
     let base := cases cfg versions ++ real ++ coverageCases cfg versions
-    return ← runMutated (base.filter fun c => filter.isEmpty || (c.name.splitOn filter).length > 1) fuzzCount fuzzSeed
+    return ← run (base.filter fun c => filter.isEmpty || (c.name.splitOn filter).length > 1) fuzzCount fuzzSeed
   let base := if fuzzCount > 0 then fuzzCases cfg fuzzCount fuzzSeed else cases cfg versions ++ real ++ coverageCases cfg versions
   let all := base.filter (fun c => filter.isEmpty || (c.name.splitOn filter).length > 1)
   -- a cell that does not serialize (more than 1023 bits, ...) is a broken case, not a result

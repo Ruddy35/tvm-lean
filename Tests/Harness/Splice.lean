@@ -18,18 +18,18 @@ namespace Tests.Splice
 
 open TvmLean
 
-private def pickFrom (xs : Array α) (d : α) (rng : StdGen) : α × StdGen :=
+def pickFrom (xs : Array α) (d : α) (rng : StdGen) : α × StdGen :=
   let (i, rng) := randNat rng 0 (xs.size - 1)
   (xs[i]?.getD d, rng)
 
-private def instrBits (is : List Instr) : BitString × Array Cell :=
+def instrBits (is : List Instr) : BitString × Array Cell :=
   is.foldl (fun acc i => match encodeCp0Code i with
     | .ok (b, r) => (acc.1 ++ b, acc.2 ++ r)
     | .error _ => acc) (#[], #[])
 
 /-- The pieces one after another: in one cell while they fit, the rest in the last reference, to which the code jumps
 at its end. -/
-private def chainCode : List Cell → Cell
+def chainCode : List Cell → Cell
   | [] => Cell.empty
   | [c] => c
   | c :: rest =>
@@ -61,7 +61,7 @@ private def pushValue : Nat → Value → Option (List Cell)
     | _ => none
 
 /-- The pieces, each on the stack of its own case and under a handler that does nothing. -/
-private def separate (pieces : List (Cell × Array Value)) : Option (List Cell) := do
+def separate (pieces : List (Cell × Array Value)) : Option (List Cell) := do
   let mk (is : List Instr) : Cell := let (b, r) := instrBits is; Cell.mkOrdinary b r
   let parts ← pieces.mapM fun (code, stack) => do
     let ps ← stack.toList.mapM (pushValue 5)
@@ -69,7 +69,7 @@ private def separate (pieces : List (Cell × Array Value)) : Option (List Cell) 
   return parts.flatten
 
 /-- `code` in a construct that runs it. -/
-private def wrap (code : Cell) (k : Nat) : Cell :=
+def wrap (code : Cell) (k : Nat) : Cell :=
   let mk (is : List Instr) : Cell := let (b, r) := instrBits is; Cell.mkOrdinary b r
   let handler := mk [.pushInt (.num 77)]
   match k with
@@ -80,7 +80,7 @@ private def wrap (code : Cell) (k : Nat) : Cell :=
   | 4 => mk [.pushRefCont code, .contExt (.atexit), .pushInt (.num 1)]
   | _ => code
 
-private def flipBits (c : Cell) (n : Nat) (rng : StdGen) : Cell × StdGen := Id.run do
+def flipBits (c : Cell) (n : Nat) (rng : StdGen) : Cell × StdGen := Id.run do
   let mut c := c
   let mut rng := rng
   for _ in [0:n] do
@@ -153,13 +153,17 @@ private def describe (c : OracleCase) : String :=
   let stack := match oracleCaseInvocation c with | .ok (_, args, _) => String.intercalate " " args | .error e => s!"({e})"
   s!"  gas={c.gasLimits.gasLimit} libs={c.initLibraries.size} code={code}\n  stack={stack}"
 
-/-- `count` joined cases (seed `seed`) of the pool, in batches; prints those on which the model and C++ differ, and returns
-their number. -/
-def run (cases : Array OracleCase) (count seed : Nat) : IO Nat := do
-  let pool := cases.filterMap fun c =>
+/-- The cases with their code. -/
+def poolOf (cases : Array OracleCase) : Array (OracleCase × Cell) :=
+  cases.filterMap fun c =>
     match c.codeCell? with
     | some cc => some (c, cc)
     | none => match assembleCp0 c.program.toList with | .ok cc => some (c, cc) | .error _ => none
+
+/-- `count` joined cases (seed `seed`) of the pool, in batches; prints those on which the model and C++ differ, and returns
+their number. -/
+def run (cases : Array OracleCase) (count seed : Nat) : IO Nat := do
+  let pool := poolOf cases
   let batch := 2000
   let mut bad := 0
   let mut ran := 0

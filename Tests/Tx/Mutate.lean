@@ -147,4 +147,23 @@ def mutatedCases (base : Array TxCase) (count seed : Nat) : Array TxCase := Id.r
       rng := r
   return out
 
+/-- `count` cases of `base` under another global version (0..16, drawn at random), with the capabilities 46; half of them
+changed too. Contracts of the mainnet so run in versions they never ran in. -/
+def reversionedCases (base : Array TxCase) (count seed : Nat) : Array TxCase := Id.run do
+  let mut rng := mkStdGen seed
+  let mut out := #[]
+  for i in [0:count] do
+    let (k, r) := randNat rng 0 (base.size - 1)
+    let (v, r) := randNat r 0 16
+    let (m, r) := randBool r
+    rng := r
+    if let some b := base[k]? then
+      let b := { b with config := withVersion b.config v 46, name := s!"v{v}/{b.name}" }
+      if m then
+        let (c, r) := mutateCase b i rng
+        out := out.push c
+        rng := r
+      else out := out.push { b with name := s!"version/{i}/{b.name}" }
+  return out
+
 end Tests.Tx.Mutate

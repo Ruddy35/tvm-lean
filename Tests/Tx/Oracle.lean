@@ -80,10 +80,8 @@ inductive TxAnswer where
   /-- the process died (`txoracle.py --isolate`) -/
   | aborted
 
-/-- The emulator's answers for `cases`, in order. -/
-def runOracle (cases : Array TxCase) (workDir : String := ".") (isolate : Bool := false) : IO (Array TxAnswer) := do
-  let reqFile := s!"{workDir}/.txoracle-req-{← IO.monoNanosNow}.jsonl"
-  let lines := cases.map fun c =>
+/-- The request of a case to `txoracle.py`, a line of JSON. -/
+def requestLine (c : TxCase) : String :=
     Lean.Json.compress (Lean.Json.mkObj ([
       ("config", Lean.Json.str (cellB64 c.config)), ("account", Lean.Json.str (cellB64 c.account)),
       ("msg", Lean.Json.str (cellB64 c.msg)), ("utime", Lean.Json.num c.now), ("lt", Lean.Json.num c.lt),
@@ -96,6 +94,11 @@ def runOracle (cases : Array TxCase) (workDir : String := ".") (isolate : Bool :
       (match c.libs with
        | some l => [("libs", Lean.Json.str (cellB64 l))]
        | none => [])))
+
+/-- The emulator's answers for `cases`, in order. -/
+def runOracle (cases : Array TxCase) (workDir : String := ".") (isolate : Bool := false) : IO (Array TxAnswer) := do
+  let reqFile := s!"{workDir}/.txoracle-req-{← IO.monoNanosNow}.jsonl"
+  let lines := cases.map requestLine
   IO.FS.writeFile reqFile (String.intercalate "\n" lines.toList ++ "\n")
   let script := (← IO.getEnv "TVMLEAN_TXORACLE").getD "tools/txoracle/txoracle.py"
   let out ← IO.Process.output { cmd := "sh", args := #["-c", s!"python3 {script}{if isolate then " --isolate" else ""} < {reqFile}"] }

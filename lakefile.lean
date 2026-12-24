@@ -235,7 +235,10 @@ lean_lib TvmLeanTests where
     `Tests.Tx.Real,
     `Tests.Tx.Coverage,
     `Tests.Tx.Aborts,
-    `Tests.Tx.Mutate
+    `Tests.Tx.Mutate,
+    `Tests.Tx.Verdict,
+    `Tests.Tx.Wide,
+    `Tests.Tx.SpliceTx
   ]
 
 lean_exe "tvm-lean" where

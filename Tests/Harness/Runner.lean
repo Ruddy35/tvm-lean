@@ -31,6 +31,7 @@ structure RunnerOpts where
   /-- `--cases-file <path>`: run the cases of a case file (`Tests.CaseFile`). -/
   casesFile? : Option String := none
   splice? : Option (Nat × Nat) := none
+  spliceTx? : Option (Nat × Nat) := none
   /-- `--shard k/n`: only the selected suites whose index (in registration order, after `--filter`)
   is `k` modulo `n`. -/
   shard? : Option (Nat × Nat) := none
