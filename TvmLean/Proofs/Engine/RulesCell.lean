@@ -98,14 +98,15 @@ theorem Out.popNat' {max : Nat} {l : List SVal} {F : Nat → List SVal → Prop}
 theorem Out.gas (h : Here Γ x₀ R s x) (a : Int) {Q : Unit → VmState → Prop} (k : ∀ y, Here Γ x₀ R s y → Q () y) :
     Out x₀ R (ExceptT.run (modify fun st : VmState => st.consumeGas a : VM Unit) x) Q := k _ (h.gas _)
 
-/-- The depth of a new cell checked. -/
+/-- The depth of a new cell checked: out of gas, if its charge exhausted the gas, or too deep. -/
 theorem Out.newCell (h : Here Γ x₀ R s x) {refs : Array Cell} {Q : Unit → VmState → Prop} (k : Q () x) :
     Out x₀ R (ExceptT.run (VM.checkNewCellDepth refs) x) Q := by
-  unfold VM.checkNewCellDepth
-  rw [VM.run_ite]
+  rw [VM.run_checkNewCellDepth]
   split
-  · exact h.err' (e := .cellOv) (by decide)
   · exact k
+  · split
+    · exact h.err' (e := .outOfGas) (by decide)
+    · exact h.err' (e := .cellOv) (by decide)
 
 end
 

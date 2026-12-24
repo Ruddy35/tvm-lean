@@ -25,7 +25,7 @@ theorem EmulateFinal.inMsgState (h : EmulateFinal configRoot sa inMsg now lt see
   obtain ⟨a, ha', hpr, hfwd, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15, n16, n17, n18, n19, n20,
     n21, n22, n23, n24⟩ := OKe_of (newTx_funds cfg sa inMsg .ord wc addr addrBits lt now libs) hnew
   dsimp only at hpr hfwd n1 n2 n3 n4 n5 n6 n7 n8 n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19 n20 n21 n22 n23 n24
-  have hwc := OKo_of (unpack_wc sa wc addr _) ha'
+  have hwc := OKo_of (load_wc sa wc addr _) ha'
   obtain ⟨m, hm, _, l1, l2, l3, l4, l5, l6, l7, l8, _⟩ :=
     OKe_of (OKo_of (unpackInputMsg_funds t0 sl fwd n19 n20 n12 n13 (by rw [n2, n1])
       (by rw [n1, n6]; exact hwc ▸ hfwd)) hin) rfl

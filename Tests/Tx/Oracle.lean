@@ -77,11 +77,11 @@ inductive TxAnswer where
   | ok (transaction : Cell) (account : Cell)
   | externalNotAccepted (exitCode : Int)
   | error (msg : String)
+  /-- the process died (`txoracle.py --isolate`) -/
+  | aborted
 
-/-- The emulator's answers for `cases`, in order. -/
-def runOracle (cases : Array TxCase) (workDir : String := ".") : IO (Array TxAnswer) := do
-  let reqFile := s!"{workDir}/.txoracle-req-{← IO.monoNanosNow}.jsonl"
-  let lines := cases.map fun c =>
+/-- The request of a case to `txoracle.py`, a line of JSON. -/
+def requestLine (c : TxCase) : String :=
     Lean.Json.compress (Lean.Json.mkObj ([
       ("config", Lean.Json.str (cellB64 c.config)), ("account", Lean.Json.str (cellB64 c.account)),
       ("msg", Lean.Json.str (cellB64 c.msg)), ("utime", Lean.Json.num c.now), ("lt", Lean.Json.num c.lt),
@@ -94,9 +94,14 @@ def runOracle (cases : Array TxCase) (workDir : String := ".") : IO (Array TxAns
       (match c.libs with
        | some l => [("libs", Lean.Json.str (cellB64 l))]
        | none => [])))
+
+/-- The emulator's answers for `cases`, in order. -/
+def runOracle (cases : Array TxCase) (workDir : String := ".") (isolate : Bool := false) : IO (Array TxAnswer) := do
+  let reqFile := s!"{workDir}/.txoracle-req-{← IO.monoNanosNow}.jsonl"
+  let lines := cases.map requestLine
   IO.FS.writeFile reqFile (String.intercalate "\n" lines.toList ++ "\n")
   let script := (← IO.getEnv "TVMLEAN_TXORACLE").getD "tools/txoracle/txoracle.py"
-  let out ← IO.Process.output { cmd := "sh", args := #["-c", s!"python3 {script} < {reqFile}"] }
+  let out ← IO.Process.output { cmd := "sh", args := #["-c", s!"python3 {script}{if isolate then " --isolate" else ""} < {reqFile}"] }
   IO.FS.removeFile reqFile
   if out.exitCode != 0 then
     throw (IO.userError s!"txoracle failed: {out.stderr}")
@@ -120,6 +125,7 @@ def runOracle (cases : Array TxCase) (workDir : String := ".") : IO (Array TxAns
           | _, _ => return .error "bad boc"
         else if (j.getObjValAs? Bool "external_not_accepted").toOption == some true then
           return .externalNotAccepted ((j.getObjValAs? Int "vm_exit_code").toOption.getD 0)
+        else if (j.getObjValAs? Bool "aborted").toOption == some true then return .aborted
         else
           return .error (str "error")
 

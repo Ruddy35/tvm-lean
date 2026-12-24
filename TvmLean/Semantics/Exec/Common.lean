@@ -49,8 +49,17 @@ def VM.loadLibrary (hash : BitString) : VM (Option Cell) := do
 
 /-- C++ `DataCell::create` (cells/DataCell.cpp:78) of a new ordinary cell with references `refs`,
 its creation already charged: cell_ov if it would be deeper than `Cell.maxDepth` (`CellBuilder::
-finalize` throws `CellWriteError`, `VmState::run_inner` turns it into cell_ov). -/
+finalize` throws `CellWriteError`, `VmState::run_inner` turns it into cell_ov). The charge comes before
+(`register_cell_create`, CellBuilder.cpp:45-66, 85-98), and from version 4 it throws at once where it exhausts the
+gas: out of gas then, not cell_ov. -/
 def VM.checkNewCellDepth (refs : Array Cell) : VM Unit := do
+  if !Cell.refsDepthOk refs then
+    if (← get).gasExhaustedNow then
+      throw .outOfGas
+    throw .cellOv
+
+/-- `VM.checkNewCellDepth` where the creation is not charged (`CellBuilder::finalize_novm`: `BTOS`, `HASHBU`): cell_ov. -/
+def VM.checkNovmCellDepth (refs : Array Cell) : VM Unit := do
   if !Cell.refsDepthOk refs then
     throw .cellOv
 

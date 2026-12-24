@@ -58,6 +58,54 @@ decreasing_by
       | (simp_wf; apply Prod.Lex.left; omega)
       | (simp_wf; apply Prod.Lex.right; simp [Array.size_pop]; omega)
 
+/-- `VM.countMsgCells` for compiled code: the hashes with a memo of the level information (`Cell.levelInfoM`), so that each
+cell is hashed once and not once for each cell above it. -/
+def VM.countMsgCellsM (maxCells : Nat) (todo : Array Cell) (seen : Array (Array UInt8))
+    (cells bits : Nat) (memo : LevelMemo) : VM (Array (Array UInt8) × Nat × Nat) := do
+  if h : todo.size > 0 ∧ cells < maxCells then
+    let c := todo[todo.size - 1]!
+    let todo' := todo.pop
+    let (hsh, memo) := c.hashBytesM memo
+    if !(seen.any (fun x => x == hsh.1)) then
+      VM.registerCellLoadHash hsh.1
+      VM.countMsgCellsM maxCells (todo' ++ c.refs.reverse) (seen.push hsh.1) (cells + 1) (bits + c.bits.size) memo
+    else
+      VM.countMsgCellsM maxCells todo' seen cells bits memo
+  else
+    return (seen, cells, bits)
+termination_by (maxCells - cells, todo.size)
+decreasing_by
+  all_goals
+    obtain ⟨h1, h2⟩ := h
+    first
+      | (apply Prod.Lex.left; omega)
+      | (apply Prod.Lex.right; simp [Array.size_pop]; omega)
+      | (simp_wf; apply Prod.Lex.left; omega)
+      | (simp_wf; apply Prod.Lex.right; simp [Array.size_pop]; omega)
+
+theorem VM.countMsgCellsM_eq (maxCells : Nat) (todo : Array Cell) (seen : Array (Array UInt8)) (cells bits : Nat)
+    (memo : LevelMemo) :
+    VM.countMsgCellsM maxCells todo seen cells bits memo = VM.countMsgCells maxCells todo seen cells bits := by
+  induction todo, seen, cells, bits using VM.countMsgCells.induct maxCells generalizing memo with
+  | case1 todo seen cells bits h c todo' hsh hnew ih =>
+    rw [VM.countMsgCells, dif_pos h, VM.countMsgCellsM, dif_pos h]
+    simp only [(Cell.hashBytesM _ memo).1.2, VM.registerCellLoadHash_eq]
+    rw [if_pos hnew, if_pos hnew]
+    exact congrArg _ (funext fun _ => ih _)
+  | case2 todo seen cells bits h c todo' hsh hnew ih =>
+    rw [VM.countMsgCells, dif_pos h, VM.countMsgCellsM, dif_pos h]
+    simp only [(Cell.hashBytesM _ memo).1.2]
+    rw [if_neg hnew, if_neg hnew, ih]
+  | case3 todo seen cells bits h => rw [VM.countMsgCells, dif_neg h, VM.countMsgCellsM, dif_neg h]
+
+def VM.countMsgCellsCompiled (maxCells : Nat) (todo : Array Cell) (seen : Array (Array UInt8)) (cells bits : Nat) :
+    VM (Array (Array UInt8) × Nat × Nat) :=
+  VM.countMsgCellsM maxCells todo seen cells bits .empty
+
+@[csimp] theorem VM.countMsgCells_eq_compiled : @VM.countMsgCells = @VM.countMsgCellsCompiled := by
+  funext maxCells todo seen cells bits
+  rw [VM.countMsgCellsCompiled, VM.countMsgCellsM_eq]
+
 /-- `max_msg_cells` of C++ `Config::do_get_size_limits_config` (mc-config.cpp) on a slice: a
 `size_limits_config` v1, v2 or v3 record that fills the slice exactly (`tlb::csr_unpack`), else
 `none` (the configuration is invalid). -/

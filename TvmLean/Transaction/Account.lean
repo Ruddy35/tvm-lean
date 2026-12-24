@@ -196,6 +196,19 @@ def unpack (shardAccount : Cell) (wc : Int) (addr : BitString) (special : Bool) 
                     addrRewriteLength := 0, addrOrig := a.addr, myAddr := a.myAddrExact,
                     addrRewrite := a.addr.extract 0 32 }
 
+/-- The account of an ordinary transaction as the transaction emulator reads it (`transaction_emulator_emulate_transaction`,
+emulator-extern.cpp:124-179): `Account::unpack` only if the account exists; for `account_none$0` a new account
+(`Account::init_new`) with the last transaction of the `ShardAccount`. The two records are read there by
+`tlb::unpack`, which allows data after the record: `account_none` is not the whole cell, nor the `ShardAccount`. The
+new account is not special (`Account::is_special` stays `false`), even if the configuration lists its address. -/
+def load (shardAccount : Cell) (wc : Int) (addr : BitString) (special : Bool) : Option Account := do
+  let (acc, lastTransHash, lastTransLt) ← Reader.run (do
+    return (← Reader.ref, ← Reader.bits 256, ← Reader.uint 64)) shardAccount
+  let s := Slice.ofCell acc
+  if s.haveBits 1 && !(s.readBits 1)[0]! then
+    return { initNew wc addr with lastTransLt, lastTransHash }
+  unpack shardAccount wc addr special
+
 end Account
 
 end TvmLean.Tx

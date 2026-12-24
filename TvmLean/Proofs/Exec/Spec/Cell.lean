@@ -97,6 +97,8 @@ cell_ov if it would be too deep. -/
     ExceptT.run (execInstr .endc) st =
       if Cell.refsDepthOk b.refs then
         (.ok (), { st with stack := s.push (.cell b.finalize), gas := st.gas.consume cellCreateGasPrice })
+      else if ({ st with stack := s, gas := st.gas.consume cellCreateGasPrice } : VmState).gasExhaustedNow then
+        (.error .outOfGas, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
       else (.error .cellOv, { st with stack := s, gas := st.gas.consume cellCreateGasPrice }) := by
   vm_simp [hs, VmState.consumeGas]
 

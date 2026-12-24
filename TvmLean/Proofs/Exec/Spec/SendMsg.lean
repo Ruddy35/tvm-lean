@@ -518,14 +518,14 @@ theorem sendMsg_end (next : VM Unit) (s : Stack) (msg : Cell) (m : Int) (hm : 0 
     by_cases hs : send = true
     · have hs' : decide ((m.toNat &&& 1024) = 0) = true := hs
       rw [if_pos hs]
-      simp only [VM.run_bind, VM.run_modify, VM.bindRes_ok, VM.run_get, VM.checkNewCellDepth, VM.run_ite,
+      simp only [VM.run_bind, VM.run_modify, VM.bindRes_ok, VM.run_get, VM.run_checkNewCellDepth, VM.run_ite,
         VM.run_throw, VM.run_pure]
       split
-      · exact ⟨rfl, rfl⟩
       · simp only [VM.bindRes_ok, VM.run_set]
         refine ⟨rfl, ⟨⟨d + e, by simp only [VmState.consumeGas, hp]⟩, ?_⟩⟩
         simp only [hs', if_true]
         rfl
+      · split <;> exact ⟨rfl, rfl⟩
     · have hs' : decide ((m.toNat &&& 1024) = 0) = false := Bool.eq_false_iff.mpr hs
       rw [if_neg hs]
       simp only [VM.run_pure]

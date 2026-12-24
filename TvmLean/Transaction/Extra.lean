@@ -38,6 +38,12 @@ def varUIntSkip? (n : Nat) (s : Slice) : Option (Nat × Slice) := do
   if len > 0 && v >>> (8 * len - 8) == 0 then none
   return (v, s.advanceBits (8 * len))
 
+/-- `block::tlb::VarUIntegerPos::as_integer_skip` (block-parse.cpp:361-364): an amount of no bytes, zero, is not one either. -/
+def varUIntPosSkip? (n : Nat) (s : Slice) : Option (Nat × Slice) := do
+  let (v, r) ← varUIntSkip? n s
+  if v == 0 then none
+  return (v, r)
+
 /-- `as_integer` of the whole slice. -/
 def varUIntExact? (n : Nat) (s : Slice) : Option Nat := do
   let (v, r) ← varUIntSkip? n s
@@ -50,11 +56,14 @@ def varUIntBits? (n v : Nat) : Option BitString :=
   if len ≥ n then none else some ((({} : W).varUInt v n).bits)
 
 /-- The label of node `c` of a dictionary with `n + skip`-bit keys after its first `skip` bits
-(`LabelParser` with `n + skip`), and the payload after the label. -/
+(`LabelParser` with `n + skip`, which throws where a fork has not exactly its label and two references:
+`validate_ext`, dict.cpp:341-348), and the payload after the label. -/
 def dictNode (c : Cell) (n skip : Nat) : DictM (BitString × Slice) := do
   let lbl ← match parseDictLabel c (n + skip) with
     | .ok l => pure l
     | .error _ => throw .malformed
+  if lbl.len < n + skip && (lbl.remainder.bitsRemaining != lbl.storedBits || lbl.remainder.refsRemaining != 2) then
+    throw .malformed
   if lbl.len < skip then throw .malformed
   return ((dictLabelBits lbl).extract skip lbl.len, lbl.remainder.advanceBits lbl.storedBits)
 
@@ -158,15 +167,16 @@ def dictFilter (keep : Slice → StateT Nat DictM Bool) :
 
 /-! ## `ExtraCurrencyCollection` -/
 
-/-- `add_extra_currency`: `none` if the sum does not fit (`CombineError`). -/
+/-- `add_extra_currency`: `none` if the sum does not fit or one of the two amounts of a currency is not positive
+(`CombineError`; `add_values` of `VarUIntegerPos`). -/
 def extraAdd (a b : Option Cell) : DictM (Option (Option Cell)) :=
   match a, b with
   | a, none => pure (some a)
   | none, b => pure (some b)
   | a, b =>
       let leaf (x y : Slice) : DictM (Option BitString) := do
-        let some (u, _) := varUIntSkip? 32 x | throw .combine
-        let some (v, _) := varUIntSkip? 32 y | throw .combine
+        let some (u, _) := varUIntPosSkip? 32 x | throw .combine
+        let some (v, _) := varUIntPosSkip? 32 y | throw .combine
         let some bits := varUIntBits? 32 (u + v) | throw .combine
         return some bits
       match dictCombine leaf 0 33 a b 32 0 0 with
@@ -174,7 +184,8 @@ def extraAdd (a b : Option Cell) : DictM (Option (Option Cell)) :=
       | .error .combine => pure none
       | .error .malformed => throw .malformed
 
-/-- `sub_extra_currency`: `none` if `b` has a currency `a` lacks or more of one (`CombineError`);
+/-- `sub_extra_currency`: `none` if `b` has a currency `a` lacks or more of one, or one of the two amounts of a currency
+is not positive (`CombineError`; `sub_values` of `VarUIntegerPos`);
 currencies that become zero are removed. -/
 def extraSub (a b : Option Cell) : DictM (Option (Option Cell)) :=
   match a, b with
@@ -182,8 +193,8 @@ def extraSub (a b : Option Cell) : DictM (Option (Option Cell)) :=
   | none, some _ => pure none
   | a, b =>
       let leaf (x y : Slice) : DictM (Option BitString) := do
-        let some (u, _) := varUIntSkip? 32 x | throw .combine
-        let some (v, _) := varUIntSkip? 32 y | throw .combine
+        let some (u, _) := varUIntPosSkip? 32 x | throw .combine
+        let some (v, _) := varUIntPosSkip? 32 y | throw .combine
         if u < v then throw .combine
         if u == v then return none
         let some bits := varUIntBits? 32 (u - v) | throw .combine

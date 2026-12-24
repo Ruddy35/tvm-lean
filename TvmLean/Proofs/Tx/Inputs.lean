@@ -128,7 +128,7 @@ def Env.ofTickTock (cfg : Config) (a : Account) (addrBits : BitString) (isTock :
 /-- The address of the account of the shard account `sa`: that of the account, or for `account_none` the
 destination of the message (transaction-emulator, `emulate`). -/
 def accountAddr (sa inMsg : Cell) : Option BitString := do
-  let (acc, _, _) ← Reader.runExact (do return (← Reader.ref, ← Reader.bits 256, ← Reader.uint 64)) sa
+  let (acc, _, _) ← Reader.run (do return (← Reader.ref, ← Reader.bits 256, ← Reader.uint 64)) sa
   let accS := Slice.ofCell acc
   if accS.haveBits 1 && (accS.readBits 1)[0]! then
     (Reader.msgAddressInt (accS.advanceBits 1)).map (·.1)
@@ -145,7 +145,7 @@ def configOf (configRoot : Cell) (prevBlocks : Value) : Option Config :=
 /-- The account of the shard account `sa` at the address `addrBits`. -/
 def accountOf (cfg : Config) (sa : Cell) (addrBits : BitString) : Option Account := do
   let (wc, addr) ← stdAddressOf addrBits
-  Account.unpack sa wc addr (wc == -1 && cfg.isSpecialSmc addr)
+  Account.load sa wc addr (wc == -1 && cfg.isSpecialSmc addr)
 
 /-- **The environment the contract of the shard account `sa` runs in when it gets the message `inMsg`** under the
 configuration `configRoot`, at the time `now` and the logical time `lt`, with the previous blocks `prevBlocks`: the
@@ -274,7 +274,7 @@ theorem StorageCreditRun.of_eq {external : Bool} {pricing : Array StoragePrices}
 
 /-- The address as `emulate` and `emulateTickTock` read it. -/
 theorem accountAddr_of {sa inMsg acc : Cell} {h : BitString} {lt : Nat} {addrBits : BitString}
-    (h1 : Reader.runExact (do return (← Reader.ref, ← Reader.bits 256, ← Reader.uint 64)) sa = some (acc, h, lt))
+    (h1 : Reader.run (do return (← Reader.ref, ← Reader.bits 256, ← Reader.uint 64)) sa = some (acc, h, lt))
     (h2 : some addrBits = if ((Slice.ofCell acc).haveBits 1 && ((Slice.ofCell acc).readBits 1)[0]!) = true then
         (Reader.msgAddressInt ((Slice.ofCell acc).advanceBits 1)).map (·.1)
       else

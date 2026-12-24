@@ -172,10 +172,21 @@ theorem LibHolds.of_not {C lib : Cell} (h : ¬LibHolds C lib) : ∃ c, c ≠ C �
 /-- A collection, if there is one, satisfies `Lib`. -/
 @[reducible] def LibOk (Lib : Cell → Prop) (o : Option Cell) : Prop := ∀ l, o = some l → Lib l
 
+/-- An account with libraries is one `Account.unpack` reads (`account_none` gives an account without). -/
+theorem load_library (sa : Cell) (wc : Int) (addr : BitString) (sp : Bool) :
+    OKo (fun a : Account => ∀ l, a.library = some l → Account.unpack sa wc addr sp = some a) (Account.load sa wc addr sp) := by
+  unfold Account.load
+  tx_vcg
+  all_goals first
+    | (intro _ h; cases h; done)
+    | (cases Account.unpack sa wc addr sp with
+       | none => trivial
+       | some a => exact fun _ _ => rfl)
+
 theorem newTx_libs (cfg : Config) (shardAccount inMsg : Cell) (kind : TxKind) (wc : Int) (addr addrBits : BitString)
     (lt now : Nat) (libs : Option Cell) :
     OKe (fun r : Tx × Array StoragePrices × SizeLimits × GasPrices × MsgPrices =>
-        (∃ a, Account.unpack shardAccount wc addr (wc == -1 && cfg.isSpecialSmc addr) = some a ∧
+        (∃ a, Account.load shardAccount wc addr (wc == -1 && cfg.isSpecialSmc addr) = some a ∧
           r.1.newLibrary = a.library) ∧ r.1.inMsgLibrary = none ∧ r.1.globalLibs = libs)
       (newTx cfg shardAccount inMsg kind wc addr addrBits lt now libs) := by
   unfold newTx
@@ -328,7 +339,7 @@ theorem vmLibs_of {Lib : LibCond} {cfg : Config} {configRoot sa inMsg : Cell} {k
   have h : LibInv (LibOk Lib.lib) t2 t2 := by
     refine ⟨?_, ?_, rfl, rfl, ?_⟩
     · rw [e1, hm0]; intro l h; cases h
-    · rw [e2, hla]; intro l h; exact hl.own _ _ _ a l hu h
+    · rw [e2, hla]; intro l h; exact hl.own _ _ _ a l (OKo_of (load_library _ _ _ _) hu l h) h
     · intro l h
       unfold stateLib at h
       rw [← hin] at h

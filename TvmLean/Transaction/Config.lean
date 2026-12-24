@@ -11,8 +11,9 @@ needCapabilities`), and the phase configurations `FetchConfigParams::fetch_confi
 
 namespace TvmLean.Tx
 
-/-- The entries of a `Hashmap n X` in ascending key order (C++ `check_for_each`), `none` for a
-malformed dictionary. `fuel` bounds the depth (the key length suffices). -/
+/-- The entries of a `Hashmap n X` in ascending key order (C++ `Dictionary::check_for_each`, dict.cpp:2264-2308), `none`
+for a malformed dictionary, where C++ throws (`LabelParser::validate_ext`, 341-348: a fork has exactly its label and two
+references). `fuel` bounds the depth (the key length suffices). -/
 def dictEntriesAux : Nat → Cell → Nat → BitString → Option (Array (BitString × Slice))
   | 0, _, _, _ => none
   | fuel + 1, cell, n, pfx =>
@@ -24,7 +25,7 @@ def dictEntriesAux : Nat → Cell → Nat → BitString → Option (Array (BitSt
             let key := pfx ++ dictLabelBits lbl
             let rest := lbl.remainder.advanceBits lbl.storedBits
             if lbl.len = n then some #[(key, rest)]
-            else if !rest.haveRefs 2 then none
+            else if rest.bitsRemaining != 0 || rest.refsRemaining != 2 then none
             else do
               let l ← dictEntriesAux fuel rest.cell.refs[rest.refPos]! (n - lbl.len - 1) (key.push false)
               let r ← dictEntriesAux fuel rest.cell.refs[rest.refPos + 1]! (n - lbl.len - 1) (key.push true)
@@ -50,6 +51,18 @@ structure StoragePrices where
   mcBitPrice : Nat
   mcCellPrice : Nat
   deriving Inhabited
+
+/-- `do_get_one_storage_prices` (mc-config.cpp:767-774): the record, with data after it allowed. -/
+def StoragePrices.read : Reader StoragePrices := do
+  if (← Reader.uint 8) != 0xcc then Reader.fail
+  return { validSince := ← Reader.uint 32, bitPrice := ← Reader.uint 64, cellPrice := ← Reader.uint 64,
+           mcBitPrice := ← Reader.uint 64, mcCellPrice := ← Reader.uint 64 }
+
+/-- `get_storage_prices` (mc-config.cpp:744-765) takes the entry `v` under `key`. -/
+def StoragePrices.validAt (key : BitString) (v : Slice) : Bool :=
+  match StoragePrices.read v with
+  | some (p, _) => p.validSince == bitsToNat key
+  | none => false
 
 /-- C++ `ComputePhaseConfig` gas fields with the due limits of `StoragePhaseConfig`
 (`parse_GasLimitsPrices`): `gas_prices#dd`, `gas_prices_ext#de` (with `special_gas_limit`),
@@ -92,6 +105,57 @@ structure SizeLimits where
   maxTotalMsgBits : Nat := 2 ^ 21 * 5 / 2
   maxTotalMsgCells : Nat := 2 ^ 13 * 5 / 2
 
+/-- C++ `WorkchainInfo` (parameter 12), the fields the destination checks use. -/
+structure WorkchainInfo where
+  acceptMsgs : Bool
+  minAddrLen : Nat
+  maxAddrLen : Nat
+  addrLenStep : Nat
+
+/-- `WorkchainInfo::unpack` (mc-config.cpp:2211-2274) of `workchain#a6` or `workchain_v2#a7` with the constraints of
+their records (block.tlb:654-685; `WorkchainDescr::unpack` and `WorkchainFormat::skip` generated from it); data after the
+record is allowed (`tlb::unpack`). -/
+def WorkchainInfo.read : Reader WorkchainInfo := do
+  let tag ← Reader.uint 8
+  if tag != 0xa6 && tag != 0xa7 then Reader.fail
+  let _ ← Reader.uint 32
+  let monitorMinSplit ← Reader.uint 8
+  let minSplit ← Reader.uint 8
+  let maxSplit ← Reader.uint 8
+  if monitorMinSplit > minSplit || minSplit > maxSplit || maxSplit > 60 then Reader.fail
+  let basic ← Reader.bool
+  let _ ← Reader.bool
+  let accept ← Reader.bool
+  if (← Reader.uint 13) != 0 then Reader.fail
+  let _ ← Reader.bits (256 + 256 + 32)
+  -- `format:(WorkchainFormat basic)`: `wfmt_basic#1` or `wfmt_ext#0`; the tag of the first is only told from the second's
+  -- (`get_tag` is `bselect(4, 3)`, the largest tag not above it: `skip` does not check it again)
+  let info ← if basic then do
+      if (← Reader.uint 4) == 0 then Reader.fail
+      let _ ← Reader.bits (32 + 64)
+      pure ({ acceptMsgs := accept, minAddrLen := 256, maxAddrLen := 256, addrLenStep := 256 } : WorkchainInfo)
+    else do
+      if (← Reader.uint 4) != 0 then Reader.fail
+      let mn ← Reader.uint 12
+      let mx ← Reader.uint 12
+      let st ← Reader.uint 12
+      if mn < 64 || mn > mx || mx > 1023 || st > 1023 then Reader.fail
+      if (← Reader.uint 32) < 1 then Reader.fail
+      pure { acceptMsgs := accept, minAddrLen := mn, maxAddrLen := mx, addrLenStep := st }
+  if tag == 0xa7 then
+    -- `split_merge_timings:WcSplitMergeTimings` (`wc_split_merge_timings#0`), `persistent_state_split_depth:(## 8)`
+    if (← Reader.uint 4) != 0 then Reader.fail
+    let _ ← Reader.bits (4 * 32)
+    if (← Reader.uint 8) > 63 then Reader.fail
+  return info
+
+/-- `Config::unpack_workchain_list_ext` (mc-config.cpp:502-520): every entry of the dictionary is a workchain's
+description, and none is that of `workchainInvalid`. -/
+def workchainsValid (workchains : Option Cell) : Bool :=
+  match dictEntries workchains 32 with
+  | none => false
+  | some es => es.all fun (key, v) => bitsToNat key != 2 ^ 31 && (WorkchainInfo.read v).isSome
+
 /-- The configuration: the dictionary and what C++ unpacks from it. -/
 structure Config where
   root : Cell
@@ -117,23 +181,28 @@ def param (cfg : Config) (n : Nat) : Option Cell := do
   if v.haveRefs 1 then some v.cell.refs[v.refPos]! else none
 
 /-- `decode_config` and `Config::unpack` (`needWorkchainInfo | needSpecialSmc | needCapabilities`):
-parameter 0 of 256 bits; parameter 8 read exactly if present. -/
+parameter 0 of 256 bits (references are allowed, emulator-extern.cpp:77); parameter 12, if present, a dictionary of workchain
+descriptions; parameter 8 read exactly if present. -/
 def decode (root : Cell) : Option Config := do
   let base : Config := { root, configAddr := #[], globalVersion := 0, capabilities := 0, specialSmc := none,
                          workchains := none }
   let p0 ← base.param 0
-  if p0.bits.size != 256 || p0.refs.size != 0 then none
+  if p0.bits.size != 256 then none
   let (gv, caps) ←
     match base.param 8 with
     | none => some (0, 0)
     | some c =>
         Reader.runExact (do
           if (← Reader.uint 8) != 0xc4 then Reader.fail
-          return (← Reader.uint 32, ← Reader.uint 64)) c
+          -- C++ keeps the version in an `int` (mc-config.h:594): from 2^31 on it is negative, below every
+          -- version it is compared with, as 0 is
+          let v ← Reader.uint 32
+          return (if v < 2 ^ 31 then v else 0, ← Reader.uint 64)) c
   let special := (base.param 31).bind fun c =>
     -- `vm::Dictionary(load_cell_slice_ref(param), 256)`: the HashmapE in the parameter's cell
     Reader.run Reader.hashmapE c |>.join
   let wcs := (base.param 12).bind fun c => Reader.run Reader.hashmapE c |>.join
+  if !workchainsValid wcs then none
   return { base with configAddr := p0.bits, globalVersion := gv, capabilities := caps, specialSmc := special,
                      workchains := wcs }
 
@@ -143,10 +212,7 @@ def storagePrices (cfg : Config) : Option (Array StoragePrices) := do
   let c ← cfg.param 18
   let entries ← dictEntries (some c) 32
   entries.mapM fun (key, s) => do
-    let (p, _) ← (do
-        if (← Reader.uint 8) != 0xcc then Reader.fail
-        return ({ validSince := ← Reader.uint 32, bitPrice := ← Reader.uint 64, cellPrice := ← Reader.uint 64,
-                  mcBitPrice := ← Reader.uint 64, mcCellPrice := ← Reader.uint 64 } : StoragePrices)) s
+    let (p, _) ← StoragePrices.read s
     if p.validSince != bitsToNat key then none
     return p
 

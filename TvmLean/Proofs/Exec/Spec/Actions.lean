@@ -81,14 +81,16 @@ in `0..2`: the action `OutAction.setLibCode mode c5 code` becomes `c5`. -/
       if Cell.refsDepthOk #[st.regs.c5, code] then
         (.ok (), { st with stack := s, gas := st.gas.consume cellCreateGasPrice,
                            regs := { st.regs with c5 := OutAction.setLibCode mode.toNat st.regs.c5 code } })
+      else if ({ st with stack := s, gas := st.gas.consume cellCreateGasPrice } : VmState).gasExhaustedNow then
+        (.error .outOfGas, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
       else (.error .cellOv, { st with stack := s, gas := st.gas.consume cellCreateGasPrice }) := by
   have h1 : ¬ mode < 0 := by omega
   have h2 : ¬ mode.toNat > 31 := by omega
   have h2' : ¬ mode.toNat > 2 := by omega
   have h3 := and15_le_of_le (m := mode.toNat) (by omega)
   by_cases hv : st.globalVersion ≥ 4
-  · vm_simp [hs, hv, h1, h2, h2', h3, VM.checkNewCellDepth, VmState.consumeGas, OutAction.setLibCode]
-  · vm_simp [hs, hv, h1, h2, h2', VM.checkNewCellDepth, VmState.consumeGas, OutAction.setLibCode]
+  · vm_simp [hs, hv, h1, h2, h2', h3, VmState.consumeGas, OutAction.setLibCode]
+  · vm_simp [hs, hv, h1, h2, h2', VmState.consumeGas, OutAction.setLibCode]
 
 set_option maxHeartbeats 1000000 in
 /-- `SETLIBCODE` from version 4, on the stack `s code mode` with a mode valid there (`0..31`, its
@@ -100,12 +102,14 @@ bits but 16 at most 2): the action `OutAction.setLibCode mode c5 code` becomes `
       if Cell.refsDepthOk #[st.regs.c5, code] then
         (.ok (), { st with stack := s, gas := st.gas.consume cellCreateGasPrice,
                            regs := { st.regs with c5 := OutAction.setLibCode mode.toNat st.regs.c5 code } })
+      else if ({ st with stack := s, gas := st.gas.consume cellCreateGasPrice } : VmState).gasExhaustedNow then
+        (.error .outOfGas, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
       else (.error .cellOv, { st with stack := s, gas := st.gas.consume cellCreateGasPrice }) := by
   have hv' : st.globalVersion ≥ 4 := hv
   have h1 : ¬ mode < 0 := by omega
   have h2 : ¬ mode.toNat > 31 := by omega
   have h3 := hm.2.2
-  vm_simp [hs, hv', h1, h2, h3, VM.checkNewCellDepth, VmState.consumeGas, OutAction.setLibCode]
+  vm_simp [hs, hv', h1, h2, h3, VmState.consumeGas, OutAction.setLibCode]
 
 set_option maxHeartbeats 1000000 in
 /-- `CHANGELIB` (C++ `exec_change_lib`) in any version, on the stack `s h mode` with the mode in
@@ -118,6 +122,8 @@ set_option maxHeartbeats 1000000 in
         if Cell.refsDepthOk #[st.regs.c5] then
           (.ok (), { st with stack := s, gas := st.gas.consume cellCreateGasPrice,
                              regs := { st.regs with c5 := OutAction.changeLib mode.toNat st.regs.c5 h.toNat } })
+        else if ({ st with stack := s, gas := st.gas.consume cellCreateGasPrice } : VmState).gasExhaustedNow then
+          (.error .outOfGas, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
         else (.error .cellOv, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
       else (.error .rangeChk, { st with stack := s }) := by
   have h1 : ¬ mode < 0 := by omega
@@ -128,8 +134,8 @@ set_option maxHeartbeats 1000000 in
   · have h4 : ¬ (h < 0 ∨ h ≥ 2 ^ 256) := by omega
     rw [if_pos hh]
     by_cases hv : st.globalVersion ≥ 4
-    · vm_simp [hs, hv, h1, h2, h2', h3, h4, VM.checkNewCellDepth, VmState.consumeGas, OutAction.changeLib]
-    · vm_simp [hs, hv, h1, h2, h2', h4, VM.checkNewCellDepth, VmState.consumeGas, OutAction.changeLib]
+    · vm_simp [hs, hv, h1, h2, h2', h3, h4, VmState.consumeGas, OutAction.changeLib]
+    · vm_simp [hs, hv, h1, h2, h2', h4, VmState.consumeGas, OutAction.changeLib]
   · have h4 : h < 0 ∨ h ≥ 2 ^ 256 := by omega
     rw [if_neg hh]
     by_cases hv : st.globalVersion ≥ 4
@@ -146,6 +152,8 @@ set_option maxHeartbeats 1000000 in
         if Cell.refsDepthOk #[st.regs.c5] then
           (.ok (), { st with stack := s, gas := st.gas.consume cellCreateGasPrice,
                              regs := { st.regs with c5 := OutAction.changeLib mode.toNat st.regs.c5 h.toNat } })
+        else if ({ st with stack := s, gas := st.gas.consume cellCreateGasPrice } : VmState).gasExhaustedNow then
+          (.error .outOfGas, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
         else (.error .cellOv, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
       else (.error .rangeChk, { st with stack := s }) := by
   have hv' : st.globalVersion ≥ 4 := hv
@@ -155,7 +163,7 @@ set_option maxHeartbeats 1000000 in
   by_cases hh : 0 ≤ h ∧ h < 2 ^ 256
   · have h4 : ¬ (h < 0 ∨ h ≥ 2 ^ 256) := by omega
     rw [if_pos hh]
-    vm_simp [hs, hv', h1, h2, h3, h4, VM.checkNewCellDepth, VmState.consumeGas, OutAction.changeLib]
+    vm_simp [hs, hv', h1, h2, h3, h4, VmState.consumeGas, OutAction.changeLib]
   · have h4 : h < 0 ∨ h ≥ 2 ^ 256 := by omega
     rw [if_neg hh]
     vm_simp [hs, hv', h1, h2, h3, h4]
@@ -181,6 +189,8 @@ becomes `c5`. -/
           if Cell.refsDepthOk #[st.regs.c5] then
             (.ok (), { st with stack := s, gas := st.gas.consume cellCreateGasPrice,
                                regs := { st.regs with c5 := OutAction.reserve f.toNat x.toNat st.regs.c5 } })
+          else if ({ st with stack := s, gas := st.gas.consume cellCreateGasPrice } : VmState).gasExhaustedNow then
+            (.error .outOfGas, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
           else (.error .cellOv, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
         else (.error .cellOv, { st with stack := s })
       else (.error .rangeChk, { st with stack := s }) := by
@@ -195,10 +205,10 @@ becomes `c5`. -/
       have h4 : ¬ (natLenBits x.toNat + 7) / 8 ≥ 16 := by omega
       have h5 := reserveBits_size_le f.toNat x.toNat (none : Option Cell).isSome hl (by omega)
       by_cases hv : st.globalVersion ≥ 4
-      · vm_simp_flat [hs, hv, h1, h2, h2', h3, h4, h5, VM.popMaybeCell, VM.checkNewCellDepth]
+      · vm_simp_flat [hs, hv, h1, h2, h2', h3, h4, h5, VM.popMaybeCell]
         simp only [VmState.consumeGas]
         split <;> rfl
-      · vm_simp_flat [hs, hv, h1, h2, h2', h3, h4, h5, VM.popMaybeCell, VM.checkNewCellDepth]
+      · vm_simp_flat [hs, hv, h1, h2, h2', h3, h4, h5, VM.popMaybeCell]
         simp only [VmState.consumeGas]
         split <;> rfl
     · rw [if_neg hl]
@@ -224,6 +234,8 @@ dictionary `y` of extra currencies (a cell): the action `OutAction.reserveExtra 
           if Cell.refsDepthOk #[st.regs.c5, y] then
             (.ok (), { st with stack := s, gas := st.gas.consume cellCreateGasPrice,
                                regs := { st.regs with c5 := OutAction.reserveExtra f.toNat x.toNat st.regs.c5 y } })
+          else if ({ st with stack := s, gas := st.gas.consume cellCreateGasPrice } : VmState).gasExhaustedNow then
+            (.error .outOfGas, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
           else (.error .cellOv, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
         else (.error .cellOv, { st with stack := s })
       else (.error .rangeChk, { st with stack := s }) := by
@@ -238,10 +250,10 @@ dictionary `y` of extra currencies (a cell): the action `OutAction.reserveExtra 
       have h4 : ¬ (natLenBits x.toNat + 7) / 8 ≥ 16 := by omega
       have h5 := reserveBits_size_le f.toNat x.toNat (some y).isSome hl (by omega)
       by_cases hv : st.globalVersion ≥ 4
-      · vm_simp_flat [hs, hv, h1, h2, h2', h3, h4, h5, VM.popMaybeCell, VM.checkNewCellDepth]
+      · vm_simp_flat [hs, hv, h1, h2, h2', h3, h4, h5, VM.popMaybeCell]
         simp only [VmState.consumeGas]
         split <;> rfl
-      · vm_simp_flat [hs, hv, h1, h2, h2', h3, h4, h5, VM.popMaybeCell, VM.checkNewCellDepth]
+      · vm_simp_flat [hs, hv, h1, h2, h2', h3, h4, h5, VM.popMaybeCell]
         simp only [VmState.consumeGas]
         split <;> rfl
     · rw [if_neg hl]

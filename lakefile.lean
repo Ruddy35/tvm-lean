@@ -204,6 +204,7 @@ lean_lib TvmLeanTests where
     `Tests.Harness.Runner,
     `Tests.Harness.Cli,
     `Tests.Harness.CaseFile,
+    `Tests.Harness.Splice,
     `Tests.Harness.OpcodeCheck,
     `Tests.Harness.Coverage,
     `Tests.Harness.Gen.Arith,
@@ -214,6 +215,7 @@ lean_lib TvmLeanTests where
     `Tests.Harness.Gen.Msg,
     `Tests.Harness.Gen.CryptoVectors,
     `Tests.Harness.Gen.Crypto,
+    `Tests.Harness.Gen.SharedCells,
     `Tests.Harness.Gen.VmCore,
     `Tests.Harness.Gen.Dict,
     `Tests.Harness.Gen.CellDepth,
@@ -227,12 +229,17 @@ lean_lib TvmLeanTests where
     `Tests.Harness.Gen.GasSweep,
     `Tests.Harness.Gen.ExactGas,
     `Tests.Tx.Oracle,
+    `Tests.Tx.Replay,
     `Tests.Tx.Gen,
     `Tests.Tx.StorageContract,
     `Tests.Tx.Corpus,
     `Tests.Tx.Real,
     `Tests.Tx.Coverage,
-    `Tests.Tx.Aborts
+    `Tests.Tx.Aborts,
+    `Tests.Tx.Mutate,
+    `Tests.Tx.Verdict,
+    `Tests.Tx.Wide,
+    `Tests.Tx.SpliceTx
   ]
 
 lean_exe "tvm-lean" where

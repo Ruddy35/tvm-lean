@@ -1,4 +1,4 @@
-import TvmLean.Model.Cell.LevelInfo
+import TvmLean.Model.Cell.Shared
 
 namespace TvmLean
 

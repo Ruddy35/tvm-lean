@@ -1,7 +1,7 @@
 import Std
 import TvmLean.Model.Basics.Bytes
 import TvmLean.Model.Cell.Bitstring
-import TvmLean.Model.Cell.LevelInfo
+import TvmLean.Model.Cell.Shared
 import TvmLean.Model.Cell.Slice
 import TvmLean.Model.Cell.Builder
 import TvmLean.Model.Cell.Primitives
@@ -545,6 +545,49 @@ theorem Cell.keyed_snd (c : Cell) :
   rw [Cell.keyed] at hfst ⊢
   rw [Cell.hashBytes, ← hfst, hrefs refs]
   rfl
+
+mutual
+/-- `Cell.keyed` for compiled code, that of the cells in the memo not computed again: the keyed cell is as large in memory as
+the cell, its shared references shared. -/
+def Cell.keyedM : (c : Cell) → WalkMemo Cell.keyed → Val Cell.keyed c × WalkMemo Cell.keyed
+  | ⟨bits, ⟨refs⟩, special, levelMask⟩, m =>
+    let c : Cell := ⟨bits, ⟨refs⟩, special, levelMask⟩
+    m.get c fun m =>
+      let (kids, m) := Cell.keyedRefsM refs m
+      let info : Except String CellLevelInfo := do
+        if c.refs.size > 4 then
+          throw "Too many references"
+        if c.bits.size > 1023 then
+          throw "Too many data bits"
+        let childInfos ← kids.1.1
+        Cell.levelInfoFromChildren c childInfos
+      let hash : Array UInt8 :=
+        match info with
+        | .ok i => i.getHash Cell.maxLevel
+        | .error _ => Array.replicate 32 0
+      (⟨(info, { cell := c, key := ByteArray.mk hash, refs := kids.1.2.toArray }), by
+        rw [Cell.keyed]; simp only [info, hash, kids.2]; rfl⟩, m)
+termination_by structural c => c
+/-- `Cell.keyedRefs` with the memo. -/
+def Cell.keyedRefsM : (rs : List Cell) → WalkMemo Cell.keyed →
+    { r : Except String (Array CellLevelInfo) × List KeyedCell // r = Cell.keyedRefs rs } × WalkMemo Cell.keyed
+  | [], m => (⟨(pure #[], []), rfl⟩, m)
+  | r :: rs, m =>
+    let (k, m) := Cell.keyedM r m
+    let (ks, m) := Cell.keyedRefsM rs m
+    let infos : Except String (Array CellLevelInfo) := do
+      let i ← k.1.1
+      let is ← ks.1.1
+      pure (#[i] ++ is)
+    (⟨(infos, k.1.2 :: ks.1.2), by rw [Cell.keyedRefs]; simp only [infos, k.2, ks.2]⟩, m)
+termination_by structural rs => rs
+end
+
+/-- `Cell.keyed` for compiled code. -/
+def Cell.keyedCompiled (c : Cell) : Except String CellLevelInfo × KeyedCell := (c.keyedM .empty).1.1
+
+@[csimp] theorem Cell.keyed_eq_compiled : @Cell.keyed = @Cell.keyedCompiled :=
+  funext fun c => (c.keyedM .empty).1.2.symm
 
 mutual
 /-- C++ `BagOfCells::import_cell` (crypto/vm/boc.cpp:213) of a keyed cell: a cell already imported

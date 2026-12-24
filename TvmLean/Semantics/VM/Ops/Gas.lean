@@ -102,6 +102,17 @@ def VM.registerCellLoadSpecial (c : Cell) : VM Unit := do
   if (← get).gasExhaustedNow then
     throw .outOfGas
 
+/-- `VM.registerCellLoadSpecial` of the cell with the hash `h`: compiled code that walks a cell keeps the hashes. -/
+def VM.registerCellLoadHash (h : Array UInt8) : VM Unit := do
+  modify fun st =>
+    let seen : Bool := st.loadedCells.any (fun x => x == h)
+    let st' : VmState := if seen then st else { st with loadedCells := st.loadedCells.push h }
+    st'.consumeGas (if seen then cellReloadGasPrice else cellLoadGasPrice)
+  if (← get).gasExhaustedNow then
+    throw .outOfGas
+
+theorem VM.registerCellLoadHash_eq (c : Cell) : VM.registerCellLoadHash c.hashBytes = VM.registerCellLoadSpecial c := rfl
+
 /-- C++ `VmState::consume_gas`: out of gas at once from version 4 (`VmState.gasExhaustedNow`). -/
 def VM.consumeGas (amount : Int) : VM Unit := do
   modify fun st => st.consumeGas amount
