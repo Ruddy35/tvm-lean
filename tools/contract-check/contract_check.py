@@ -80,7 +80,8 @@ stood reported; every 5 minutes a line says where each run stands.
 What was proved is read from the compiled module by a program of its own (`Verify.lean`), not from the
 checker's messages, which an Inv file can print too: every theorem is there, with the statement
 generated here (whatever the Inv file has defined under the names it uses), on no axiom but
-`propext`, `Classical.choice` and `Quot.sound`; also with `--only`. `--recheck` sends the module's
+`propext`, `Classical.choice` and `Quot.sound`; also with `--only`. A module that has any declaration on `sorry`,
+used by these theorems or not, is refused. `--recheck` sends the module's
 declarations to the kernel once more (an Inv file can turn its check off). The binders of the
 statements are renamed where the Inv file uses their names; the few names a parameter may not have
 are refused.
@@ -966,7 +967,7 @@ class Checker:
 
     def verify(self, module: str, ns: str, params: int, theorems: list[str]) -> tuple[bool, list[list[str]]]:
         """What the compiled module proves, read from it by `Verify.lean`: whether every theorem is there
-        with its statement and on the standard axioms, and its lines."""
+        with its statement and on the standard axioms and nothing in it rests on `sorry`, and its lines."""
         cmd = [self.lake, "env", "lean", "--tstack=65536", "--run", str(VERIFY)]
         if self.args.recheck:
             cmd.append("--recheck")
@@ -1212,7 +1213,7 @@ def main() -> None:
     if ok:
         ok, lines = ck.verify(module, ns, parts["params"], theorems)
         if ok:
-            msg = "\n  ".join(f"{l[1]}: " + (l[2] if l[1] == "kernel" else f"axioms: {l[2] if len(l) > 2 and l[2] else 'none'}")
+            msg = "\n  ".join(f"{l[1]}: " + (l[2] if l[1] in ("kernel", "module") else f"axioms: {l[2] if len(l) > 2 and l[2] else 'none'}")
                               for l in lines if l[0] == "ok")
         else:
             msg = "\n".join(f"  {l[1]}: {l[2] if len(l) > 2 else ''}" for l in lines if l[0] == "bad")

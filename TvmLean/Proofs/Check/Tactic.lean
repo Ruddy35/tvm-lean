@@ -2004,6 +2004,15 @@ def reuseCut (g : MVarId) (c : Expr) : MetaM Bool := g.withContext do
     s.restore
     return false
 
+/-- What stands for the theorem of a cut while a loop is run only to see what its iterations change
+(`CutMemo.scout`): the statement `mkAuxTheorem ty pf` would have, admitted. The paths out of the loop are admitted
+in `pf`, and nothing of that run is kept: no declaration is made. The term for `ty`, and the function in it (for
+`CutMemo.thms`). -/
+def scoutTheorem (ty pf : Expr) : MetaM (Expr × Expr) := do
+  let r ← Closure.mkValueTypeClosure ty pf true
+  let c ← mkSorry (r.type.instantiateLevelParamsArray r.levelParams r.levelArgs) (synthetic := true)
+  return (mkAppN c r.exprArgs, c)
+
 /-- Cuts the path at the goal `g`: its run with the gas, the loaded cells, the steps run, the
 libraries loaded (`generalizeGas`), the actions written (`generalizeC5`) and the fuel
 (`generalizeFuel`) made variables, over the hypotheses it uses, is proved as an auxiliary theorem
@@ -2059,12 +2068,16 @@ def cutGoal (memo : CutMemo) (g : MVarId) (sub : List MVarId → TacticM (Array 
   -- `zetaDelta`: the let-variables of the context (if any) expanded in the theorem, rather than
   -- sorted out by `Meta.check` of the whole proof (`Closure.preprocess`), which unfolds by `whnf`
   -- what the kernel compares at once and on a long path does not end
-  let c ← mkAuxTheorem ty pf (zetaDelta := true)
+  let (c, thm) ←
+    if memo.scout.isSome then scoutTheorem ty pf
+    else do
+      let c ← mkAuxTheorem ty pf (zetaDelta := true)
+      pure (c, c.getAppFn)
   -- the assignments made on the paths below are in the theorem: dropped, so that a long run does
   -- not keep every step of every path it has proved
   setMCtx mctx0
   g.assign c
-  memo.thms.modify fun t => t.insert h ((t.getD h #[]).push (key, c.getAppFn))
+  memo.thms.modify fun t => t.insert h ((t.getD h #[]).push (key, thm))
   progressLine s!"a cut at {pos}: its theorem made (checked by the kernel) in {(← IO.monoMsNow) - t1} ms"
   return #[]
 
@@ -2157,7 +2170,8 @@ def loopBack (memo : CutMemo) (g : MVarId) : TacticM (Option (List MVarId)) := d
 
 /-- At the head of a loop: the loop rule with the invariant of the user, if one holds here; else with an
 invariant found by running the iterations (the section above): first only to see what they change
-(`CutMemo.scout`: the paths out of the loop not run, nothing kept), then for the proof. `sub` explores goals.
+(`CutMemo.scout`: the paths out of the loop not run, nothing kept: no theorem is made, and the messages of the
+declarations a step makes go with them), then for the proof. `sub` explores goals.
 The reports of the paths not proved, or `none` if the rule does not apply. -/
 def exploreLoop (memo : CutMemo) (sub : CutMemo → List MVarId → TacticM (Array MessageData)) (g : MVarId) :
     TacticM (Option (Array MessageData)) := do
@@ -2176,11 +2190,17 @@ def exploreLoop (memo : CutMemo) (sub : CutMemo → List MVarId → TacticM (Arr
   let idS := Syntax.mkNumLit (toString id)
   let back ← memo.snapshot
   let s ← saveState
+  -- (the kernel checks a declaration beside the elaborator: what it says of it comes by these tasks, which
+  -- `restore` keeps)
+  let tasks := (← getThe Core.State).snapshotTasks
+  let undo : TacticM Unit := do
+    s.restore
+    modifyThe Core.State ({ · with snapshotTasks := tasks })
   let pos ← describePos (← g.getTag)
   let mut seen := (← loopGuesses.get).guesses[id]!.entries.size != 0
   for i in [0:40] do
     let some gs ← tryTac g (← `(tactic| (check_loop_auto $idS <;> $enter:tactic))) | do
-      s.restore
+      undo
       -- (at a head inside the loop itself, a path back that did not close: the guess it is being run with stays)
       loopGuesses.set runs
       -- why, on the checker's output
@@ -2189,14 +2209,14 @@ def exploreLoop (memo : CutMemo) (sub : CutMemo → List MVarId → TacticM (Arr
           (do discard <| Term.withoutErrToSorry (Tactic.run g (evalTactic (← `(tactic| check_loop_auto $idS))))
               pure m!"the first step into the loop fails")
           (fun ex => pure ex.toMessageData)
-        s.restore
+        undo
         progressLine s!"the loop at {pos}: no invariant found: {(← why.toString).take 300}"
       return none
     let t0 ← IO.monoMsNow
     let r ← tryCatch
       (do
         if seen then
-          s.restore
+          undo
           return ← share idS enter
         -- to see what the iterations change
         discard <| sub { memo with scout := some id } gs
@@ -2205,15 +2225,16 @@ def exploreLoop (memo : CutMemo) (sub : CutMemo → List MVarId → TacticM (Arr
         match ex with
         | .internal k _ =>
           if k == loopAgain && (← loopGuesses.get).again == some id then return none
+          undo; back
           throw ex
-        | _ => throw ex)
+        | _ => undo; back; throw ex)
     let again := (← loopGuesses.get).again == some id
     if let some fs := r then
       if let some k := posKey? then
         let guess := (← loopGuesses.get).guesses[id]!
         memo.guesses.modify (·.insert k guess)
       return some fs
-    s.restore
+    undo
     back
     loopGuesses.modify ({ · with again := none })
     -- (a guess that failed in the proof, from any entries that have it, is tried there again: a run from the entries
