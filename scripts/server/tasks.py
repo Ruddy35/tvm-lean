@@ -4,6 +4,8 @@
     tasks.py check [VERSIONS]   > tasks.jsonl   the full check: unit tests, the opcode check, the oracle and
                                                 the fuzz of every version in shards, the transactions
     tasks.py contracts [NAME..] > tasks.jsonl   contract-check of the examples (all, or those named)
+    tasks.py proved [RANK..]    > tasks.jsonl   contract-check of the codes of tools/corpus that are proved, by their rank,
+                                                with the data of a real account; `--share` prints their share of the runs
     tasks.py summary DIR                        the counts of a full check in DIR (dispatch.py --out)
 
 The summary fails if a task is missing or failed, if the versions did not all run the same number of
@@ -20,7 +22,7 @@ FUZZ, TX_FUZZ = 8, 3000
 CONTRACTS = {
     "wallet3": ("wallet3", 310, ""), "wallet2": ("wallet2", 270, ""), "simple-wallet": ("simple-wallet", 210, ""),
     "simple-wallet-ext": ("simple-wallet-ext", 270, ""), "upgradable-wallet": (None, 230, ""),
-    "highload-wallet": ("highload1", 770, ""), "highload-wallet-v2": ("highload2", 25600, "--split"),
+    "highload-wallet": ("highload1", 770, ""), "highload-wallet-v2": ("highload2", 70, ""),
     "restricted-wallet": ("restricted1", 970, ""), "restricted-wallet2": ("restricted2", 2400, ""),
     "restricted-wallet3": ("restricted3", 2400, ""), "jetton-wallet": ("jetton.wallet", 3500, ""),
     "jetton-minter": ("jetton.minter", 1500, ""), "nft-collection": ("nft.collection", 1230, ""),
@@ -53,6 +55,27 @@ def contracts(names):
         name = "".join(w.title() for w in n.split("-"))
         emit(f"cc-{n}", f"LEAN_NUM_THREADS=1 tools/contract-check/contract-check '{src}' tools/contract-check/examples/{n}.lean "
              f"--name {name} --out $HOME/ws/runs/cc-{os.path.basename(os.environ.get("TASKS_DIR", "tvm-lean"))}/{n}/Check.lean {args}", est, 2 if args else 1)
+
+
+# rank in tools/corpus/corpus.jsonl -> the invariant's file under tools/contract-check
+PROVED = {1: "examples/wallet5", 2: "examples/wallet4", 3: "corpus/highload-v3r1", 5: "corpus/jetton-governed", 6: "corpus/wallet-v3",
+          10: "corpus/jetton-wallet-v1", 11: "corpus/jetton-v2", 12: "corpus/wallet-v3", 16: "corpus/highload-v2r2",
+          24: "examples/highload-wallet-v2", 32: "examples/jetton-wallet", 73: "examples/nft-item"}
+
+
+def proved(ranks, share=False):
+    root = Path(__file__).resolve().parents[2] / "tools/corpus"
+    codes = {r["rank"]: r for r in map(json.loads, (root / "corpus.jsonl").open())}
+    libs = {r["hash"]: r["boc"] for r in map(json.loads, (root / "libs.jsonl").open())}
+    ranks = ranks or list(PROVED)
+    if share:
+        print(f"{len(ranks)} codes, {100 * sum(codes[r]['share'] for r in ranks):.1f} % of the runs of the VM"); return
+    out = f'$HOME/ws/runs/proved-{os.path.basename(os.environ.get("TASKS_DIR", "tvm-lean"))}'
+    for r in ranks:
+        c = codes[r]
+        code, lib = (libs[c["impl"]], " --as-library") if c["library"] else (c["code"], "")
+        emit(f"rank{r}", f"LEAN_NUM_THREADS=1 tools/contract-check/contract-check b64:{code} tools/contract-check/{PROVED[r]}.lean "
+             f"--name Rank{r} --data b64:{c['addresses'][0]['data']} --out {out}/{r}/Check.lean --timeout 7000{lib}", 500 if r in (1, 3, 5, 11) else 120)
 
 
 def summary(d):
@@ -90,6 +113,8 @@ if __name__ == "__main__":
         check([int(x) for x in a[1].split(",")] if a[1:] else range(17))
     elif a[:1] == ["contracts"]:
         contracts(a[1:])
+    elif a[:1] == ["proved"]:
+        proved([int(x) for x in a[1:] if x != "--share"], "--share" in a)
     elif a[:1] == ["summary"] and a[1:]:
         sys.exit(summary(a[1]))
     else:
