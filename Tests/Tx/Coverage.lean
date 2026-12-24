@@ -595,6 +595,15 @@ def inMsgCases (x : Ctx) : Array TxCase := Id.run do
   let acc := active accept
   let dest := stdA 0 a1
   out := out.push (x.case "in-msg/created-lt-later" acc (intMsgX dest 100000000 (createdLt := 5000000)))
+  -- an external message whose source has the tag `$10` or `$11`: unpacked as `addr_extern$01` (931), refused only when
+  -- `serialize` validates the transaction, so that an account that does not accept it answers with its exit code
+  for tag in [0, 1, 2, 3] do
+    let src : W := (({} : W).uint 2 2).uint tag 2
+    let src := if tag = 0 then src else (src.uint 13 9).uint 0x1abc 13
+    let m := (((src.bitStr dest).grams 0).bool false).bool false |>.uint 7 32 |>.cell
+    for (cname, code) in [("accept", accept), ("no-accept", asm [.throw 33]), ("silent", asm [])] do
+      out := out.push (x.case s!"in-msg/ext-src-tag{tag}/{cname}" (active code) m)
+    out := out.push (x.case s!"in-msg/ext-src-tag{tag}/none" (mkAccount 0 a1 .none 0 0 0 0) m)
   let header : W := (((((((({} : W).bool false).bool true).bool false).bool false).bitStr (stdA 0 src0)).bitStr dest).grams 100000000
     |>.bool false |>.grams 0 |>.grams 0 |>.uint 2000 64 |>.uint 1700000100 32)
   let badLib := stateInitX (some accept) (some data0) (library := some Cell.empty)

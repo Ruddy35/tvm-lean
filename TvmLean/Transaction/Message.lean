@@ -39,6 +39,16 @@ def Reader.msgAddressExt : Reader BitString := do
   let _ ← Reader.bits len
   return start.readBits (2 + 9 + len)
 
+/-- `MsgAddressExt` as the generated `MsgAddressExt::skip` reads it, in a message nothing has validated: `get_tag` is
+`bselect(2, 3)`, the largest tag not above the two bits, so `$10` and `$11` are read as `addr_extern$01`, their tag not
+checked again (`validate_skip`, `Reader.msgAddressExt`, checks it). -/
+def Reader.msgAddressExtLoose : Reader BitString := do
+  let start ← Reader.peek
+  if (← Reader.uint 2) == 0 then return start.readBits 2
+  let len ← Reader.uint 9
+  let _ ← Reader.bits len
+  return start.readBits (2 + 9 + len)
+
 /-- The fields of `int_msg_info$0` (C++ `CommonMsgInfo::Record_int_msg_info`); for an external
 message C++ fills `src`, `dest` and zeros. -/
 structure IntMsgInfo where
@@ -70,10 +80,12 @@ def Reader.intMsgInfo : Reader IntMsgInfo := do
   return { ihrDisabled, bounce, bounced, src, dest, value, extraFlags, fwdFee, createdLt, createdAt,
            extraFlagsCanonical }
 
-/-- `ext_in_msg_info$10 src:MsgAddressExt dest:MsgAddressInt import_fee:Grams`. -/
+/-- `ext_in_msg_info$10 src:MsgAddressExt dest:MsgAddressInt import_fee:Grams`, unpacked without a validation before
+(`unpack_input_msg`, transaction.cpp:931-934): any tag but `$00` in `src` is an external address there; the transaction
+fails when `serialize` validates the message. -/
 def Reader.extInMsgInfo : Reader (BitString × BitString × Nat) := do
   if (← Reader.uint 2) != 2 then Reader.fail
-  return (← Reader.msgAddressExt, ← Reader.msgAddressInt, ← Reader.grams)
+  return (← Reader.msgAddressExtLoose, ← Reader.msgAddressInt, ← Reader.grams)
 
 /-! ## Validation of a message
 
