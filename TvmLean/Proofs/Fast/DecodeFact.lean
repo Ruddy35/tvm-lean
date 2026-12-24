@@ -1,5 +1,6 @@
 import TvmLean.Proofs.Fast.Decode
 import TvmLean.Proofs.Fast.Run
+import TvmLean.Proofs.Fast.MadeLemmas
 import TvmLean.Proofs.Exec.Step
 
 /-!
@@ -68,14 +69,15 @@ theorem placeEnd {s : Slice} {size pos b v op rem : Nat} {D d : Except Excno (In
   rw [opcode24_head hr (Nat.le_of_ble_eq_true hle), h2, hop, hdec hr h1, h3, hr]
 
 /-- The numbers of the bits of the cells of codes, proved. -/
-initialize sizeCache : IO.Ref (Std.HashMap Expr Name) ← IO.mkRef {}
+initialize sizeCache : IO.Ref (Std.HashMap Expr (Name × MadeLemmas)) ← IO.mkRef {}
 
 /-- A proof of `cell.bits.size = n`. -/
 def sizeFact (cellE : Expr) (n : Nat) : MetaM Expr := do
-  if let some c := (← sizeCache.get)[cellE]? then if (← getEnv).contains c then return mkConst c
+  if let some (c, made) := (← sizeCache.get)[cellE]? then if ← made.still then return mkConst c
   let ty ← mkEq (← mkAppM ``Array.size #[← mkAppM ``Cell.bits #[cellE]]) (mkNatLit n)
   let name ← mkAuxLemma [] ty (← fastRflProof ty)
-  sizeCache.modify (·.insert cellE name)
+  let made ← madeLemmas #[mkConst name]
+  sizeCache.modify (·.insert cellE (name, made))
   return mkConst name
 
 /-- A proof of a closed equation: by the kernel as it is, or over the fast twins if it reads bits by the model's functions. -/

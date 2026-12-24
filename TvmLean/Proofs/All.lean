@@ -77,6 +77,7 @@ import TvmLean.Proofs.Fast.Dispatch
 import TvmLean.Proofs.Fast.Run
 import TvmLean.Proofs.Fast.Checkpoint
 import TvmLean.Proofs.Fast.Wallet3
+import TvmLean.Proofs.Fast.MadeLemmas
 import TvmLean.Proofs.Fast.DecodeFact
 import TvmLean.Proofs.Engine.Case
 import TvmLean.Proofs.Tx.Phases

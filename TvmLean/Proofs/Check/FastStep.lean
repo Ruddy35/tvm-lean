@@ -51,7 +51,7 @@ structure StepSimp where
   procs : Simp.SimprocsArray
   /-- The auxiliary lemmas its theorems name (`_simp_1`, ...), made with it in the environment of a
   theorem: another theorem, or a state restored, lacks them, and `simp` would then do without them. -/
-  needs : Array Name
+  needs : MadeLemmas
 
 /-- The simplifiers made, by the hints: made once, not at each step (0.1 s: some 400 lemmas). -/
 initialize stepSimps : IO.Ref (Std.HashMap String StepSimp) ← IO.mkRef {}
@@ -68,17 +68,18 @@ structure CodeFacts where
   dec : Expr
   /-- The place, for the reports (`posTag`). -/
   tag : Name
+  /-- The lemmas these proofs name. -/
+  made : MadeLemmas
 
 /-- The facts of the places of the code, by the code (a closed slice). -/
 initialize codeFactsCache : IO.Ref (Std.HashMap Expr CodeFacts) ← IO.mkRef {}
 
 /-- `Exec.framedFacts` without the comparison of the version, kept in `codeFactsCache`. -/
 def codeFacts (code : Expr) : MetaM CodeFacts := do
-  let env ← getEnv
   if let some f := (← codeFactsCache.get)[code]? then
-    -- the lemmas it names are those of an environment: another theorem, or a state restored, may lack them
-    if (f.bitsNe.getUsedConstants ++ f.verEq.getUsedConstants ++ f.dec.getUsedConstants).all env.contains then
-      return f
+    -- the lemmas it names are those of an environment: another theorem, or a state put back, may lack them, or have
+    -- others by these names
+    if ← f.made.still then return f
   let some (cellE, _, _) ← Exec.sliceParts? code | throwError "check_fast_step: the code is not a slice"
   let sv ← codeValue code
   if sv.bitsRemaining == 0 then throwError "check_fast_step: no instruction"
@@ -110,7 +111,7 @@ def codeFacts (code : Expr) : MetaM CodeFacts := do
     (← mkEq (mkApp2 (mkConst ``Framed.versionIn) ranges opcode) (mkNatLit version))
   let verEq ← mkAppOptM ``Framed.version_of_opcode #[code, opcode, mkNatLit version, hop, hv]
   let tag ← placeTag cellE sv
-  let f : CodeFacts := { instr := iE, rest := restE, bitsNe, verEq, version, dec, tag }
+  let f : CodeFacts := { instr := iE, rest := restE, bitsNe, verEq, version, dec, tag, made := ← madeLemmas #[bitsNe, verEq, dec] }
   codeFactsCache.modify (·.insert code f)
   return f
 
@@ -121,25 +122,22 @@ structure EndFacts where
   refs : Expr
   next : Option (Expr × Expr × Expr)
   tag : Name
+  /-- The lemmas these proofs name. -/
+  made : MadeLemmas
 
 /-- The facts of the ends of cells, by the code (a closed slice). -/
 initialize endFactsCache : IO.Ref (Std.HashMap Expr EndFacts) ← IO.mkRef {}
 
 /-- The facts of the end of a cell of the code, kept in `endFactsCache`. -/
 def endFacts (code : Expr) : MetaM EndFacts := do
-  let env ← getEnv
-  if let some f := (← endFactsCache.get)[code]? then
-    let more := match f.next with
-      | some (_, a, b) => a.getUsedConstants ++ b.getUsedConstants
-      | none => #[]
-    if (f.bits.getUsedConstants ++ f.refs.getUsedConstants ++ more).all env.contains then return f
+  if let some f := (← endFactsCache.get)[code]? then if ← f.made.still then return f
   let some (cellE, _, _) ← Exec.sliceParts? code | throwError "check_fast_step: the code is not a slice"
   let sv ← codeValue code
   unless sv.bitsRemaining == 0 do throwError "check_fast_step: not the end of a cell"
   let bits ← closedEq (← mkAppM ``Slice.bitsRemaining #[code]) (mkNatLit 0)
   let hrefs ← closedEq (← mkAppM ``Slice.refsRemaining #[code]) (mkNatLit sv.refsRemaining)
   let tag ← placeTag cellE sv
-  let f ← if sv.refsRemaining == 0 then pure { bits, refs := hrefs, next := none, tag } else do
+  let f ← if sv.refsRemaining == 0 then pure { bits, refs := hrefs, next := none, tag, made := ← madeLemmas #[bits, hrefs] } else do
     let refs ← mkAppM ``Framed.ne_zero_of_eq_ne
       #[hrefs, ← Exec.decideProof (← mkAppM ``Ne #[mkNatLit sv.refsRemaining, mkNatLit 0])]
     if sv.cell.refs[sv.refPos]!.special then throwError "check_fast_step: a library of the code"
@@ -148,7 +146,7 @@ def endFacts (code : Expr) : MetaM EndFacts := do
     let pos ← Exec.decideProof (← mkAppM ``LT.lt #[mkNatLit sv.refPos, mkNatLit sv.cell.refs.size])
     let hpos ← mkAppM ``Nat.lt_of_lt_of_eq #[pos, ← mkEqSymm size]
     let special ← closedEq (← mkAppM ``Cell.special #[c]) (mkConst ``Bool.false)
-    pure { bits, refs, next := some (c, hpos, special), tag }
+    pure { bits, refs, next := some (c, hpos, special), tag, made := ← madeLemmas #[bits, refs, hpos, special] }
   endFactsCache.modify (·.insert code f)
   return f
 
@@ -653,7 +651,7 @@ def stepSimp (args : Array Syntax) : TacticM StepSimp := do
     unless ← isLocal a do hints := hints.push a
   let key := toString hints
   if let some s := (← stepSimps.get)[key]? then
-    if s.needs.all (← getEnv).contains then return s
+    if ← s.needs.still then return s
   let hs : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Parser.Tactic.simpErase,
     `Lean.Parser.Tactic.simpLemma] "," := .ofElems (hints.map (⟨·⟩))
   let mut stx : Syntax := (← `(tactic| check_step_simp [$hs,*])).raw
@@ -663,11 +661,10 @@ def stepSimp (args : Array Syntax) : TacticM StepSimp := do
     stx := stx'
   let some simpStx := stx.find? (·.isOfKind ``Lean.Parser.Tactic.simp) | throwError "check_fast_step: no simp"
   let r ← mkSimpContext simpStx (eraseLocal := false)
-  let mut needs : Array Name := #[]
+  let mut proofs : Array Expr := #[]
   for ts in r.ctx.simpTheorems do
-    for th in ts.pre.values ++ ts.post.values do
-      for n in th.proof.getUsedConstants do
-        if n.isInternalDetail then needs := needs.push n
+    for th in ts.pre.values ++ ts.post.values do proofs := proofs.push th.proof
+  let needs ← madeLemmas proofs
   let s : StepSimp := { ctx := r.ctx, procs := r.simprocs, needs }
   stepSimps.modify (·.insert key s)
   return s
@@ -680,7 +677,7 @@ def isValueCtor (v : Expr) : MetaM Bool := do
 
 /-- The outcomes of instructions on stacks without a specification, once computed: theorems over any state
 and any arguments of the entries (`derivedSpec`), by their statement's left side. -/
-initialize derivedSpecs : IO.Ref (Std.HashMap Expr (Expr × Expr)) ← IO.mkRef {}
+initialize derivedSpecs : IO.Ref (Std.HashMap Expr (Expr × Expr × MadeLemmas)) ← IO.mkRef {}
 
 theorem run_bind_error {α β : Type} {m : ExceptT Excno (StateM VmState) α} {f : α → ExceptT Excno (StateM VmState) β}
     {s s' : VmState} {e : Excno} (h : ExceptT.run m s = (.error e, s')) : ExceptT.run (m >>= f) s = (.error e, s') := by
@@ -807,14 +804,15 @@ def derivedSpec (simps : StepSimp) (run : Expr → Expr) (S : Expr) : MetaM (Opt
     let use (rhs lem : Expr) : MetaM (Option Simp.Result) := do
       let pf ← mkExpectedTypeHint (mkAppN lem actual) (← mkEq (run S) (rhs.beta actual))
       return some { expr := rhs.beta actual, proof? := some pf }
-    if let some (rhs, lem) := (← derivedSpecs.get)[key]? then
-      if (← getEnv).contains lem.constName! then return ← use rhs lem
+    if let some (rhs, lem, made) := (← derivedSpecs.get)[key]? then
+      if ← made.still then return ← use rhs lem
     if (← notRefused.get).contains key then return none
     if let some (rhs, pf) ← timed "refusal" (refusal? simps lhs) then
       let lem := mkConst (← withOptions (Elab.async.set · true) do
         mkAuxLemma [] (← mkForallFVars xs (← mkEq lhs rhs)) (← mkLambdaFVars xs pf))
       let rhs ← mkLambdaFVars xs rhs
-      derivedSpecs.modify (·.insert key (rhs, lem))
+      let made ← madeLemmas #[lem]
+      derivedSpecs.modify (·.insert key (rhs, lem, made))
       return ← use rhs lem
     notRefused.modify (·.insert key)
     return none
