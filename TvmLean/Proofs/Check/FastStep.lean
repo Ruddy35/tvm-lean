@@ -1,5 +1,7 @@
 import TvmLean.Proofs.Check.Framed
 import TvmLean.Proofs.Check.FastDispatch
+import TvmLean.Proofs.Check.Globals
+import TvmLean.Proofs.Check.Found
 import TvmLean.Proofs.Exec.FineStep
 import TvmLean.Proofs.Exec.FineDict
 import TvmLean.Proofs.Exec.FineMinMax
@@ -439,6 +441,11 @@ def fineProof (C : StepCtx) (fuel R mll : Expr) (out : IO.Ref (Array MVarId)) :
     let x := (← instantiateMVars x).consumeMData.headBeta
     let fineOf (y : Expr) : MetaM Expr := applied ``Framed.Fine #[C.pred, C.cs, fuel, R, mll, y]
     if x.isLet then return ← fineProof C fuel R mll out depth (x.letBody!.instantiate1 x.letValue!)
+    -- a global variable set (`SETGLOB`): the entries of `c7` written out
+    if let some (y, h) ← setGlobOutcome? x then
+      let pf ← fineProof C fuel R mll out depth y
+      let motive ← withLocalDeclD `x (← inferType x) fun z => do mkLambdaFVars #[z] (← fineOf z)
+      return mprOf (← fineOf x) (← fineOf y) (← mkCongrArg motive h) pf
     -- a load of a cell: with any gas and loaded cells after it
     if let some l := x.find? fun e => e.isAppOfArity ``VmState.registerCellLoad 2 && !e.hasLooseBVars then
       let f := Expr.lam `s (mkConst ``VmState) (← kabstract x l) .default
@@ -547,7 +554,14 @@ def fineProof (C : StepCtx) (fuel R mll : Expr) (out : IO.Ref (Array MVarId)) :
       let missed ← missedProof mll s
       if res.isAppOfArity ``Except.error 3 then
         let e := res.appArg!
-        let two ← Exec.decideProof (← mkAppM ``LE.le #[toExpr (2 : Int), ← mkAppM ``Excno.toInt #[e]])
+        let twoTy ← mkAppM ``LE.le #[toExpr (2 : Int), ← mkAppM ``Excno.toInt #[e]]
+        -- (an exception the run does not know, of an update of a dictionary: by what is known of its number)
+        let known? ← if e.isFVar then (← getLCtx).findDeclM? fun d => do
+            return if (← instantiateMVars d.type) == twoTy then some d.toExpr else none
+          else pure none
+        let two ← match known? with
+          | some h => pure h
+          | none => Exec.decideProof twoTy
         let c2 ← rflProof (← mkAppM ``Regs.c2 #[← mkAppM ``VmState.regs #[s]]) (mkConst ``Continuation.excQuit)
         sayDead C.pred (mkApp (mkConst ``Excno.toInt) e)
         return ← applied ``Framed.Fine.error #[C.pred, C.cs, fuel, R, mll, e, s, com, refused, missed, two, c2]
@@ -1053,6 +1067,19 @@ def fastStep (args : Array Syntax) : (depth : Nat := 4) → TacticM Unit
   let hcp ← rflProof (fieldOf ``VmState.cp S) (toExpr (0 : Int))
   let hat ← mkAppOptM ``Framed.AtFine.mk #[cs, facts.instr, S, code, facts.rest, hcc, hcp, facts.bitsNe, ver, facts.dec,
     hchain, hcom]
+  -- an instruction on a dictionary the run does not know: the runs from each stack it may leave (`foundStep`), for the
+  -- behaviour map always, for an invariant after a `COMMIT` (before one `check_framed` runs it), but on a dictionary known
+  -- well formed, the empty one too, of which the specifications say more
+  let isMap := t.isAppOfArity ``MapsTo 3
+  if isMap || !(← whnfR (← projTerm (mkApp (mkConst ``CommittedState.committed) cs))).isConstOf ``Bool.false then
+    if let some (i, _) ← nextInstr? t then
+      let known ← match topEntries (← field `stack) 2 with
+        | #[_, (root, _)] => if isMap then pure false else if root.isAppOfArity ``Value.cell 1 then wfKnown root.appArg! else pure true
+        | _ => pure false
+      if !known then
+        if let some hF ← framedOf? i (← field `stack) isMap then
+          replaceMainGoal (← foundStep g pred S fuel facts.instr facts.rest hat hF hr hm predDead facts.tag)
+          return
   -- `COMMIT`: `c4` and `c5` are committed, shown good now, or an exception
   if (facts.instr.find? (·.isConstOf ``TonEnvInstr.commit)).isSome then
     let cs' := mkApp3 (mkConst ``CommittedState.mk) (regs.getArg! 4) (regs.getArg! 5) (mkConst ``Bool.true)

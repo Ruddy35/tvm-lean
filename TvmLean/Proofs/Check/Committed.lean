@@ -257,14 +257,15 @@ def committedState? (S : Expr) : MetaM (Option Expr) := do
   return if ← nothingCommitted cs then none else some cs
 
 /-- A framed instruction from the state `S`, whatever is committed in it, by `runWith_framed_cs` and one of `framedRules`:
-the goal of the run that goes on, `∀ s' g lc ll fuel, fuel < _ → Ok s' → _`. The path of an exception is closed here. -/
-def framedBy (S : Expr) : TacticM Unit := withMainContext do
+the goal of the run that goes on, `∀ s' g lc ll fuel, fuel < _ → Ok s' → _`. The path of an exception is closed here.
+`maps`: of a behaviour map too. -/
+def framedBy (S : Expr) (maps : Bool := false) : TacticM Unit := withMainContext do
   let cs ← projTerm (← mkAppM ``VmState.cstate #[S])
   let g ← getMainGoal
   let t ← instantiateMVars (← g.getType)
   let some (_, r) ← keepsParts? t | throwError "check_framed: not a run"
-  -- (a map lists the exceptions of a path: the framed rules do not say which)
-  if t.isAppOfArity ``MapsTo 3 then throwError "check_framed: a map"
+  -- (a map keeps what an instruction gave: `foundStep`, or the fast step)
+  if t.isAppOfArity ``MapsTo 3 && !maps then throwError "check_framed: a map"
   match ← deadOf? t cs #[] with
   | some dead => go g t r cs dead
   | none =>
@@ -294,8 +295,9 @@ where
     replaceMainGoal [g']
 
 /-- A framed instruction from the state `S`: by the tactic `tac` (`vm_ctos_any`, ...) where nothing is committed, else by
-`framedBy`, whose goal has the form of the last goal of `tac`. -/
+`framedBy`, whose goal has the form of the last goal of `tac`. In a behaviour map too: that anything may end the run after a
+`COMMIT`, with whatever exit code, is a path of the map already. -/
 def framedAny (S : Expr) (tac : TSyntax `tactic) : TacticM Unit := withMainContext do
-  if (← committedState? S).isSome then framedBy S else evalTactic tac
+  if (← committedState? S).isSome then framedBy S (maps := true) else evalTactic tac
 
 end TvmLean.Check

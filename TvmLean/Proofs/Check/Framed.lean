@@ -2,6 +2,7 @@ import TvmLean.Proofs.Check.Tactic
 import TvmLean.Proofs.Check.Attr
 import TvmLean.Proofs.Check.Forget
 import TvmLean.Proofs.Check.Committed
+import TvmLean.Proofs.Check.Found
 import TvmLean.Proofs.Exec.JoinFuel
 import TvmLean.Proofs.Exec.Spec.DictEmpty
 import TvmLean.Proofs.Exec.FramedDict
@@ -11,6 +12,7 @@ import TvmLean.Proofs.Exec.FramedAddr
 import TvmLean.Proofs.Exec.FramedStdAddr
 import TvmLean.Proofs.Exec.FramedDictMinMax
 import TvmLean.Proofs.Exec.FramedDictNear
+import TvmLean.Proofs.Exec.Spec.DictNearEmpty
 import TvmLean.Proofs.Exec.FramedDictSet
 import TvmLean.Proofs.Exec.FramedDictOptRef
 import TvmLean.Proofs.Exec.FramedDictPfx
@@ -703,6 +705,10 @@ the global version split on first if the run does not know whether it reaches th
 (`Exec.versionLe?`). Fails for any other instruction. -/
 elab "check_framed" : tactic => do
   let (g, i, S) ← mainNextInstr "check_framed"
+  -- (the behaviour map keeps what came out of a dictionary: `foundStep`, a part of the fast step)
+  if (← instantiateMVars (← g.getType)).consumeMData.isAppOfArity ``MapsTo 3 then
+    if (← g.withContext do framedOf? i (← whnfR (← mkAppM ``VmState.stack #[S])) true).isSome then
+      throwError "check_framed: the map's own step"
   if i matches .xctos then
     knownSpecial g i S
     return

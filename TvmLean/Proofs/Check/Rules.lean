@@ -2,6 +2,7 @@ import TvmLean.Proofs.Check.InMsg
 import TvmLean.Proofs.Check.MsgAddr
 import TvmLean.Proofs.Check.Loops
 import TvmLean.Proofs.Check.Layout
+import TvmLean.Proofs.Check.Globals
 import TvmLean.Proofs.Layout.Change
 import TvmLean.Proofs.Check.Sent
 import TvmLean.Proofs.Tx.Rules
@@ -35,49 +36,49 @@ section
 variable {e : Env} {code : Cell} {params : Array Value}
 
 /-- The start of a read of `c7[0]`: what the specifications of TvmLean/Proofs/Exec/Spec/TonEnv.lean ask. -/
-theorem Params.c7 {st : VmState} (h : e.Params code params) (hc7 : st.regs.c7 = #[.tuple params]) :
+theorem Params.c7 {st : VmState} (h : e.Params code params) (hc7 : st.regs.c7[0]? = some (.tuple params)) :
     0 < st.regs.c7.size ∧ st.regs.c7[0]! = .tuple params ∧ params.size ≤ 255 := by
-  rw [hc7]
-  exact ⟨by simp, rfl, Nat.le_trans h.size_le (by decide)⟩
+  obtain ⟨h0, h1⟩ := Array.getElem?_eq_some_iff.1 hc7
+  exact ⟨h0, by rw [getElem!_pos st.regs.c7 0 h0]; exact h1, Nat.le_trans h.size_le (by decide)⟩
 
-theorem Params.run_now (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7 = #[.tuple params]) :
+theorem Params.run_now (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7[0]? = some (.tuple params)) :
     ExceptT.run (execInstr (.tonEnvOp .now)) st =
       (.ok (), { st with stack := st.stack.push (.int (.num (Int.ofNat e.now))) }) := by
   obtain ⟨h0, h1, h2⟩ := h.c7 hc7
   rw [Spec.now' st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h.size_ge) h2, h.now]
 
-theorem Params.run_blockLt (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7 = #[.tuple params]) :
+theorem Params.run_blockLt (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7[0]? = some (.tuple params)) :
     ExceptT.run (execInstr (.tonEnvOp .blockLt)) st =
       (.ok (), { st with stack := st.stack.push (.int (.num (Int.ofNat e.blockLt))) }) := by
   obtain ⟨h0, h1, h2⟩ := h.c7 hc7
   rw [Spec.blockLt st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h.size_ge) h2, h.blockLt]
 
-theorem Params.run_lTime (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7 = #[.tuple params]) :
+theorem Params.run_lTime (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7[0]? = some (.tuple params)) :
     ExceptT.run (execInstr (.tonEnvOp .lTime)) st =
       (.ok (), { st with stack := st.stack.push (.int (.num (Int.ofNat e.lt))) }) := by
   obtain ⟨h0, h1, h2⟩ := h.c7 hc7
   rw [Spec.lTime st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h.size_ge) h2, h.lt]
 
-theorem Params.run_balance (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7 = #[.tuple params]) :
+theorem Params.run_balance (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7[0]? = some (.tuple params)) :
     ExceptT.run (execInstr (.tonEnvOp .balance)) st =
       (.ok (), { st with stack := st.stack.push (balanceTuple e.balance e.balanceExtra) }) := by
   obtain ⟨h0, h1, h2⟩ := h.c7 hc7
   rw [Spec.balance st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h.size_ge) h2, h.balance]
 
-theorem Params.run_myAddr (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7 = #[.tuple params]) :
+theorem Params.run_myAddr (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7[0]? = some (.tuple params)) :
     ExceptT.run (execInstr (.tonEnvOp .myAddr)) st =
       (.ok (), { st with stack := st.stack.push (.slice (Slice.ofCell e.myAddr)) }) := by
   obtain ⟨h0, h1, h2⟩ := h.c7 hc7
   rw [Spec.myAddr st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h.size_ge) h2, h.myAddr]
 
-theorem Params.run_configRoot (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7 = #[.tuple params]) :
+theorem Params.run_configRoot (h : e.Params code params) (st : VmState) (hc7 : st.regs.c7[0]? = some (.tuple params)) :
     ExceptT.run (execInstr (.tonEnvOp .configRoot)) st =
       (.ok (), { st with stack := st.stack.push (.cell e.configRoot) }) := by
   obtain ⟨h0, h1, h2⟩ := h.c7 hc7
   rw [Spec.configRoot st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h.size_ge) h2, h.config]
 
 theorem Params.run_myCode (h : e.Params code params) (hv : 4 ≤ e.gv) (st : VmState)
-    (hc7 : st.regs.c7 = #[.tuple params]) :
+    (hc7 : st.regs.c7[0]? = some (.tuple params)) :
     ExceptT.run (execInstr (.tonEnvOp .myCode)) st =
       (.ok (), { st with stack := st.stack.push (.cell code) }) := by
   obtain ⟨h0, h1, h2⟩ := h.c7 hc7
@@ -85,7 +86,7 @@ theorem Params.run_myCode (h : e.Params code params) (hv : 4 ≤ e.gv) (st : VmS
   rw [Spec.myCode st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h3) h2, h4]
 
 theorem Params.run_incomingValue (h : e.Params code params) (hv : 4 ≤ e.gv) (st : VmState)
-    (hc7 : st.regs.c7 = #[.tuple params]) :
+    (hc7 : st.regs.c7[0]? = some (.tuple params)) :
     ExceptT.run (execInstr (.tonEnvOp .incomingValue)) st =
       (.ok (), { st with stack := st.stack.push (balanceTuple e.value e.valueExtra) }) := by
   obtain ⟨h0, h1, h2⟩ := h.c7 hc7
@@ -93,7 +94,7 @@ theorem Params.run_incomingValue (h : e.Params code params) (hv : 4 ≤ e.gv) (s
   rw [Spec.incomingValue st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h3) h2, h4]
 
 theorem Params.run_prevBlocks (h : e.Params code params) (hv : 4 ≤ e.gv) (st : VmState)
-    (hc7 : st.regs.c7 = #[.tuple params]) :
+    (hc7 : st.regs.c7[0]? = some (.tuple params)) :
     ExceptT.run (execInstr (.tonEnvOp .prevBlocksInfoTuple)) st =
       (.ok (), { st with stack := st.stack.push e.prevBlocks }) := by
   obtain ⟨h0, h1, h2⟩ := h.c7 hc7
@@ -101,7 +102,7 @@ theorem Params.run_prevBlocks (h : e.Params code params) (hv : 4 ≤ e.gv) (st :
   rw [Spec.prevBlocksInfoTuple st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h3) h2, h4]
 
 theorem Params.run_storageFees (h : e.Params code params) (hv : 4 ≤ e.gv) (st : VmState)
-    (hc7 : st.regs.c7 = #[.tuple params]) :
+    (hc7 : st.regs.c7[0]? = some (.tuple params)) :
     ExceptT.run (execInstr (.tonEnvOp .storageFees)) st =
       (.ok (), { st with stack := st.stack.push (.int (.num (Int.ofNat e.storageFees))) }) := by
   obtain ⟨h0, h1, h2⟩ := h.c7 hc7
@@ -109,7 +110,7 @@ theorem Params.run_storageFees (h : e.Params code params) (hv : 4 ≤ e.gv) (st 
   rw [Spec.storageFees st params h0 h1 (Nat.lt_of_lt_of_le (by decide) h3) h2, h4]
 
 theorem Params.run_duePayment (h : e.Params code params) (hv : 6 ≤ e.gv) (st : VmState)
-    (hc7 : st.regs.c7 = #[.tuple params]) :
+    (hc7 : st.regs.c7[0]? = some (.tuple params)) :
     ExceptT.run (execInstr (.tonEnvOp .duePayment)) st =
       (.ok (), { st with stack := st.stack.push (.int (.num (Int.ofNat e.duePayment))) }) := by
   obtain ⟨h0, h1, h2⟩ := h.c7 hc7
@@ -118,7 +119,7 @@ theorem Params.run_duePayment (h : e.Params code params) (hv : 6 ≤ e.gv) (st :
 
 /-- `INMSG_*` and `INMSGPARAM i`: the parameter `i` of the message of the environment. -/
 theorem Params.run_inMsgParam (h : e.Params code params) (hv : 11 ≤ e.gv) (i : Nat) (hi : i < 10) (st : VmState)
-    (hc7 : st.regs.c7 = #[.tuple params]) :
+    (hc7 : st.regs.c7[0]? = some (.tuple params)) :
     ExceptT.run (execInstr (.tonEnvOp (.inMsgParam i))) st =
       (.ok (), { st with stack := st.stack.push e.inMsgParams[i]! }) := by
   obtain ⟨h0, h1, h2⟩ := h.c7 hc7
@@ -241,7 +242,8 @@ def envParams? (params : Expr) : MetaM (Option (Expr × Expr × Expr)) := do
       return some (d.toExpr, ty.getArg! 0, ty.getArg! 1)
   return none
 
-/-- The register `c7` of the state `S` written out, and the term `params` if it is `#[.tuple params]`. -/
+/-- The register `c7` of the state `S` written out, and the term `params` if its first entry is `.tuple params` (the others:
+the global variables the code has set, `SETGLOB`). -/
 def c7Params? (S : Expr) : MetaM (Option (Expr × Expr)) := do
   unless TvmLean.Exec.isVmStateMk S do return none
   let fields := getStructureFields (← getEnv) ``VmState
@@ -249,15 +251,7 @@ def c7Params? (S : Expr) : MetaM (Option (Expr × Expr)) := do
   let regs := S.getArg! iR
   unless regs.isAppOfArity ``Regs.mk 7 do return none
   let c7 := regs.getArg! 6
-  let isEmpty (b : Expr) : Bool := (b.isAppOfArity ``List.toArray 2 && (b.getArg! 1).isAppOfArity ``List.nil 1) ||
-    b.isAppOfArity ``Array.empty 1 || b.isAppOfArity ``Array.mkEmpty 2
-  let one? : Option Expr :=
-    if c7.isAppOfArity ``Array.push 3 && isEmpty (c7.getArg! 1) then some (c7.getArg! 2)
-    else if c7.isAppOfArity ``List.toArray 2 then
-      let l := c7.getArg! 1
-      if l.isAppOfArity ``List.cons 3 && (l.getArg! 2).isAppOfArity ``List.nil 1 then some (l.getArg! 1) else none
-    else none
-  let some v := one? | return none
+  let some (v :: _) := arrayEntries? c7 | return none
   unless v.isAppOfArity ``Value.tuple 1 do return none
   return some (c7, v.appArg!)
 
@@ -318,7 +312,11 @@ elab "check_env_param" : tactic => do
     let (ty, val) ← withLocalDeclD `st stTy fun st => do
       let c7st ← mkAppM ``Regs.c7 #[← mkAppM ``VmState.regs #[st]]
       withLocalDeclD `h (← mkEq c7st c7) fun hc => do
-        let e := mkApp2 pf st hc
+        -- (its first entry read off)
+        let first (x : Expr) : MetaM Expr := mkAppM ``GetElem?.getElem? #[x, mkNatLit 0]
+        let hc0 ← mkEqTrans (← mkCongrArg (← withLocalDeclD `x (← inferType c7) fun x => do mkLambdaFVars #[x] (← first x)) hc)
+          (← mkExpectedTypeHint (← mkEqRefl (← first c7)) (← mkEq (← first c7) (← mkAppM ``Option.some #[mkApp (mkConst ``Value.tuple) params])))
+        let e := mkApp2 pf st hc0
         let ty0 ← inferType e
         let some (α, lhs, rhs) := ty0.eq? | throwError "check_env_param: the lemma"
         -- the value pushed: the last argument of the `Array.push`
