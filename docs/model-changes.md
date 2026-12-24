@@ -284,6 +284,8 @@ and its budget»); случаи на обеих сторонах каждой г
 | `Cell/Cell.lean`, `Cell/LevelInfo.lean` | `bitsToByte`, `bitsToPaddedLastByte`, `bitStringToBytesBE`; `Cell.levelInfoFromChildren` для обычной ячейки уровня 0 | `Compiled.*_eq` |
 | `Cell/LevelInfo.lean` | `Cell.computeLevelInfo?`, `hashBytes`, `depth`: таблица уже виденных объектов-ячеек, каждая хэшируется один раз за вызов | `Cell.computeLevelInfo?_eq_compiled` |
 | `Transaction/StorageStat.lean`, `Action.lean`, `Run.lean` | `collectCells`, `sliceStorage`, `refsStorage`, `checkStateLimits`, `storageStat`, `storageDictHash`: одна таблица на вызов, сортировка ключей по байтам | `Tx.Compiled.*_eq` |
+| `Cell/Shared.lean` (новый), `Boc.lean` | `Cell.depthLe`, `depthAt`, `maxRefDepthAt`, `refsDepthOk`, `==` ячеек, `Cell.keyed` (сериализация): каждая ячейка посещается один раз. Данные-граф из 531 ячейки — 10^300 вершин дерева: такие есть в сети (`docs/audit/replay.md`), и модель на них не кончалась | `Cell.depthLe_eq_compiled`, `depthAt_eq_compiled`, `refsDepthOk_eq_compiled`, `beq_eq_compiled`, `keyed_eq_compiled` |
+| `Exec/Msg/SendMsg.lean`, `Exec/Misc.lean` | подсчёт ячеек в `SENDMSG`, `CDATASIZE`, `SDATASIZE`: каждая ячейка хэшируется один раз, а не по разу на каждую над ней | `VM.countMsgCells_eq_compiled`, `VM.visitDataSizeCell_eq_compiled` |
 | `Boc.lean` | чтение BoC: одна таблица на весь BoC (это не двойник, а само определение: значение то же по типу `Cell.LevelInfo`), биты ячейки по байтам | `Compiled.dataBits_eq` |
 
 Таблица ищет ячейку по адресу объекта. Адрес даёт стандартная библиотека Lean (`withPtrAddr`, `withPtrEqDecEq`), которая

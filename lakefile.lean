@@ -213,6 +213,7 @@ lean_lib TvmLeanTests where
     `Tests.Harness.Gen.Msg,
     `Tests.Harness.Gen.CryptoVectors,
     `Tests.Harness.Gen.Crypto,
+    `Tests.Harness.Gen.SharedCells,
     `Tests.Harness.Gen.VmCore,
     `Tests.Harness.Gen.Dict,
     `Tests.Harness.Gen.CellDepth,
