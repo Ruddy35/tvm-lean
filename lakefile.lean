@@ -136,10 +136,11 @@ lean_lib TvmLeanProofs where
     `TvmLean.Proofs.Layout.Field, `TvmLean.Proofs.Layout.MsgAddr, `TvmLean.Proofs.Layout.Header, `TvmLean.Proofs.Layout.Pilot,
     `TvmLean.Proofs.Layout.DictVals, `TvmLean.Proofs.Exec.DictGetValue, `TvmLean.Proofs.Exec.FineDict, `TvmLean.Proofs.Exec.FineMinMax, `TvmLean.Proofs.Exec.FineAddr, `TvmLean.Proofs.Exec.DictCodes, `TvmLean.Proofs.Check.DictVals,
     `TvmLean.Proofs.Check.AutoLoop, `TvmLean.Proofs.Check.SliceView, `TvmLean.Proofs.Check.TailView, `TvmLean.Proofs.Check.Flags, `TvmLean.Proofs.Check.CodeValue,
-    `TvmLean.Proofs.Check.MapsTo, `TvmLean.Proofs.Check.KnownErrors, `TvmLean.Proofs.Check.Map,
+    `TvmLean.Proofs.Check.MapsTo, `TvmLean.Proofs.Check.Globals, `TvmLean.Proofs.Check.KnownErrors, `TvmLean.Proofs.Check.Map,
     `TvmLean.Proofs.Check.MapTx, `TvmLean.Proofs.Check.MapReport, `TvmLean.Proofs.Check.MapCheck,
-    `TvmLean.Proofs.Exec.FramedDictMinMax, `TvmLean.Proofs.Exec.FramedDictNear,
-    `TvmLean.Proofs.Exec.FramedDictSet, `TvmLean.Proofs.Exec.FramedDictOptRef,
+    `TvmLean.Proofs.Exec.FramedDictMinMax, `TvmLean.Proofs.Exec.FramedDictNear, `TvmLean.Proofs.Exec.Spec.DictNearEmpty,
+    `TvmLean.Proofs.Exec.FramedDictSet, `TvmLean.Proofs.Exec.FramedDictOptRef, `TvmLean.Proofs.Exec.DictErr,
+    `TvmLean.Proofs.Exec.FramedDictMut, `TvmLean.Proofs.Exec.FramedDictSome, `TvmLean.Proofs.Exec.FramedAny, `TvmLean.Proofs.Check.Found, `TvmLean.Proofs.Check.ReduceMatch,
     `TvmLean.Proofs.Exec.FramedDictPfx, `TvmLean.Proofs.Exec.FramedDictSubdict,
     `TvmLean.Proofs.Exec.FramedExtraBalance, `TvmLean.Proofs.Exec.FramedBls,
     `TvmLean.Proofs.Exec.Dict.Near, `TvmLean.Proofs.Check.Unknown, `TvmLean.Proofs.Check.Tactic,
@@ -284,7 +285,7 @@ target checkNative pkg : Dynlib := do
   for root in #[`TvmLean.Proofs.Check.Rules, `TvmLean.Proofs.Check.FastStep, `TvmLean.Proofs.Check.DataHolds,
       `TvmLean.Proofs.Check.CodeBits, `TvmLean.Proofs.Check.DictVals, `TvmLean.Proofs.Check.SliceView, `TvmLean.Proofs.Check.TailView, `TvmLean.Proofs.Check.Flags,
       `TvmLean.Proofs.Check.AutoLoop, `TvmLean.Proofs.Check.InMsg, `TvmLean.Proofs.Check.StackNorm,
-      `TvmLean.Proofs.Check.Upgrade, `TvmLean.Proofs.Check.Sent, `TvmLean.Proofs.Engine.Case] do
+      `TvmLean.Proofs.Check.Upgrade, `TvmLean.Proofs.Check.Sent, `TvmLean.Proofs.Engine.Case, `TvmLean.Proofs.Check.MapReport] do
     let some mod ← findModule? root | error s!"checkNative: no module {root}"
     let .ok imports _ ← (← mod.transImports.fetch).wait | error s!"checkNative: the imports of {root}"
     for m in imports.push mod do

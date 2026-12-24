@@ -344,7 +344,8 @@ def cell_literal(source: str, name: str, what: str) -> tuple[str, str, bytes]:
     shown = source if len(source) < 200 else source[:80] + "..."
     parts = [
         em.defs(),
-        f"/-- The BOC of the {what} (`{shown}`). -/\n"
+        # (a literal of thousands of bytes needs more recursion than Lean allows by default)
+        f"set_option maxRecDepth 100000 in\n/-- The BOC of the {what} (`{shown}`). -/\n"
         f"def {name}Boc : ByteArray :=\n  ⟨{boc2lean.byte_array(boc, '  ')}⟩\n",
         f"/-- The representation hash of the {what}, computed by `tools/boc2lean/boc2lean.py` from the BOC. -/\n"
         f"def {name}Hash : Array UInt8 :=\n  {boc2lean.byte_array(h, '  ')}\n",
