@@ -4,6 +4,7 @@ import TvmLean.Proofs.Exec.FineDict
 import TvmLean.Proofs.Exec.FineMinMax
 import TvmLean.Proofs.Exec.FineAddr
 import TvmLean.Proofs.Exec.DictCodes
+import TvmLean.Proofs.Fast.DecodeFact
 import TvmLean.Proofs.Exec.Spec.InMsgAny
 import TvmLean.Proofs.Exec.Spec.ParamAny
 import TvmLean.Proofs.Exec.Spec.TypeErrors
@@ -146,6 +147,7 @@ def codeFacts (code : Expr) : MetaM CodeFacts := do
   let bitsE ← mkAppM ``Slice.bitsRemaining #[code]
   let opE ← mkAppM ``Slice.opcode24 #[code]
   let all ← timed "code by the kernel" (do
+    if let some p ← Fast.Decode.decodeFact? code cellE sv decE then return p
     Exec.kernelEq (← mkAppM ``Prod.mk #[bitsE, ← mkAppM ``Prod.mk #[opE, decodeE]])
       (← mkAppM ``Prod.mk #[mkNatLit b, ← mkAppM ``Prod.mk #[opcode, decE]]))
   let parts ← mkAppOptM ``Framed.code_facts #[code, mkNatLit b, opcode, decE, all]
