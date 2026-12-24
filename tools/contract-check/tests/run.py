@@ -356,6 +356,31 @@ def parameter_named_h():
     check(SIMPLE, f, "--split", code=0, want=("PROVED",))
 
 
+# the end of the code of wallet v5r1 that takes an action list from a message (`verify_c5_actions`): the list and a flag on
+# the stack; a WHILE over its nodes (SEMPTY; the tag of `action_send_msg` by SDBEGINS, 8 bits and 2 references after it, the
+# mode), then POP c5
+WALK = ("0221d73930709421c700b38e2d01d72820761e436c20d749c008f2e09320d74ac002f2e09320d71d06c712c2005230b0f2d089d74cd739"
+        "3001a4e86c128407bbf2e093d74ac000f2e093ed55")
+
+
+@test(full=True)
+def walk_over_an_action_list():
+    """An action list taken from a message is good when the code checks each node; the invariant of the walk is found."""
+    f = inv("walk", SIMPLE_INV.format(p="key", extra=""))
+    def code(walk: str) -> str:  # SETCP0; DROP; -1 PUSHINT; SWAP; LDREF
+        return "".join(field(b, 8) for b in bytes.fromhex("ff00307f01d4")) + walk
+    walk = "".join(field(b, 8) for b in bytes.fromhex(WALK))
+    check(boc(code(walk)), f, "--only", "runs_int", "--name", "Walk", code=0, want=("PROVED",), never=("NOT PROVED",))
+    # the check of another tag, or of none
+    tag = field(0x0ec3c86d, 32)
+    assert walk.count(tag) == 1
+    other = walk.replace(tag, field(0xad4de08e, 32))
+    none = "".join(field(b, 8) for b in bytes.fromhex("30ed55"))
+    for name, w in (("WalkTag", other), ("WalkNone", none)):
+        check(boc(code(w)), f, "--only", "runs_int", "--name", name, code=1,
+              want=("NOT PROVED", "the action list is not shown"), never=("kernel",))
+
+
 VAULT = EXAMPLES / "layout" / "vault"
 
 
