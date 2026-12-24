@@ -215,6 +215,7 @@ import TvmLean.Proofs.Exec.Spec.Runvm
 import TvmLean.Proofs.Check.Reruns
 import TvmLean.Proofs.Check.Found
 import TvmLean.Proofs.Check.ReduceMatch
+import TvmLean.Proofs.Check.ReadOnce
 import TvmLean.Proofs.Check.Globals
 import TvmLean.Proofs.Check.MapsTo
 import TvmLean.Proofs.Check.KnownErrors

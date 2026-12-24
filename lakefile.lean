@@ -140,7 +140,7 @@ lean_lib TvmLeanProofs where
     `TvmLean.Proofs.Check.MapTx, `TvmLean.Proofs.Check.MapReport, `TvmLean.Proofs.Check.MapCheck,
     `TvmLean.Proofs.Exec.FramedDictMinMax, `TvmLean.Proofs.Exec.FramedDictNear, `TvmLean.Proofs.Exec.Spec.DictNearEmpty,
     `TvmLean.Proofs.Exec.FramedDictSet, `TvmLean.Proofs.Exec.FramedDictOptRef, `TvmLean.Proofs.Exec.DictErr,
-    `TvmLean.Proofs.Exec.FramedDictMut, `TvmLean.Proofs.Exec.FramedDictSome, `TvmLean.Proofs.Exec.FramedAny, `TvmLean.Proofs.Check.Found, `TvmLean.Proofs.Check.ReduceMatch,
+    `TvmLean.Proofs.Exec.FramedDictMut, `TvmLean.Proofs.Exec.FramedDictSome, `TvmLean.Proofs.Exec.FramedAny, `TvmLean.Proofs.Check.Found, `TvmLean.Proofs.Check.ReduceMatch, `TvmLean.Proofs.Check.ReadOnce,
     `TvmLean.Proofs.Exec.FramedDictPfx, `TvmLean.Proofs.Exec.FramedDictSubdict,
     `TvmLean.Proofs.Exec.FramedExtraBalance, `TvmLean.Proofs.Exec.FramedBls,
     `TvmLean.Proofs.Exec.Dict.Near, `TvmLean.Proofs.Check.Unknown, `TvmLean.Proofs.Check.Tactic,
