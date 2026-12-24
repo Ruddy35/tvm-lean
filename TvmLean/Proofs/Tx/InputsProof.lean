@@ -177,7 +177,6 @@ theorem unpackInputMsg_funds (t₀ : Tx) (sl : SizeLimits) (fwd : MsgPrices) (h0
         | exact ltAfter_ge (by assumption)
         | exact ltAfter_lt (by assumption)
         | exact congrArg (t₀.balance - ·) (importFee_ext hfwd (by assumption) _ _ _).symm
-        | (tx_show; sorry)
 
 /-- **The storage phase**: it takes what is due, at most the balance, and lowers the message's value to the balance
 if asked to. -/
@@ -209,7 +208,6 @@ theorem storagePhaseRun_funds (t₀ : Tx) (pr : Array StoragePrices) (gas : GasP
     | omega
     | (split <;> omega)
     | grind [debtAfter]
-    | (tx_show; sorry)
 
 /-- **The credit phase.** -/
 theorem creditPhaseRun_funds (t₀ : Tx) :

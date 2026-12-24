@@ -17,7 +17,8 @@ in its place. For each theorem, `<params>` the number of the invariant's paramet
   `Reachable.code_fixed`, `Reachable.code_self` or `ReachableWhile.good_codes` concludes, for the
   constant `<namespace>.code` and one predicate of the data (of a contract with rules `Reachable.good_rule` or
   `ReachableWhile.good_rule`, and `obeys`, `obeys_tickTock` what the lemmas `emulate_obeys`, `emulateTickTock_obeys` of
-  the same namespace conclude, for one rule); `runs_*` a `RunsKeep`/`RunsKeepActs` of `<namespace>.code` from the stack of its kind of transaction, or a
+  the same namespace conclude, for one rule, and `no_replay` what `Tx.no_replay` does; `obeys_ext`, `obeys_int`, from the runs of one kind,
+  what `Good.emulate_obeys_for` does for that kind); `runs_*` a `RunsKeep`/`RunsKeepActs` of `<namespace>.code` from the stack of its kind of transaction, or a
   `RunsRule` in the environments of its kind;
 * no declaration left in the module rests on `sorry`, used by these theorems or not (nor one of the modules of
   its directory that it imports: `--split` compiles the runs beside it);
@@ -61,7 +62,7 @@ def restsOnSorry (env : Environment) (own : Array Name) : Option String := Id.ru
 /-- The statement of `reachable`, after the parameters, against the lemma it comes from: the binders of
 the lemma are those of the statement, but `C` (the constant `code`), those the statement does not
 have (`hrun`, ...) and the predicates, which unify. -/
-def matchLemma (lemmaName code : Name) (ty : Expr) : MetaM (Option String) := do
+def matchLemma (thm : String) (lemmaName code : Name) (ty : Expr) : MetaM (Option String) := do
   let some info := (← getEnv).find? lemmaName | return some s!"no {lemmaName}"
   forallTelescope ty fun xs concl => do
     let names ← xs.mapM fun x => return (← x.fvarId!.getDecl).type
@@ -72,15 +73,21 @@ def matchLemma (lemmaName code : Name) (ty : Expr) : MetaM (Option String) := do
       let .forallE n d b _ := lem | break
       if n == `C then
         lem := b.instantiate1 (mkConst code)
-      else if [`P, `K, `Spec, `R].contains n then
+      else if lemmaName == `TvmLean.Tx.Good.emulate_obeys_for && n == `k then
+        -- the kind of the message, by the theorem's name
+        let kind := mkConst (if thm == "obeys_ext" then `TvmLean.Tx.MsgKind.external else `TvmLean.Tx.MsgKind.internal)
+        let k ← withLocalDeclD `k (mkConst `TvmLean.Tx.MsgKind) fun x => do mkLambdaFVars #[x] (← mkEq x kind)
+        lem := b.instantiate1 k
+      else if [`P, `K, `Spec, `R].contains n || [`TvmLean.Tx.no_replay, `TvmLean.Tx.no_replay_while].contains lemmaName && [`s, `w, `q].contains n then
         lem := b.instantiate1 (← mkFreshExprMVar d)
-      else if [`hrun, `hkeep, `hset, `hself, `hK].contains n then
+      else if [`hrun, `hkeep, `hset, `hself, `hK, `hR].contains n then
         skipped := skipped.push n
         if b.hasLooseBVar 0 then return some s!"{lemmaName}: {n}"
         lem := b.lowerLooseBVars 1 1
       else
         let some x := xs[i]? | return some s!"it has {xs.size} binders, {lemmaName} more"
-        unless ← isDefEq names[i]! d do return some s!"its hypothesis {i + 1} is not that of {lemmaName}"
+        -- (`?P si.data`: by the shape of the application)
+        unless ← approxDefEq (isDefEq names[i]! d) do return some s!"its hypothesis {i + 1} is not that of {lemmaName}"
         lem := b.instantiate1 x
         i := i + 1
     unless i == xs.size do return some s!"it has {xs.size} binders, {lemmaName} {i}"
@@ -150,13 +157,15 @@ def checkStatement (thm : String) (ns : Name) (params : Nat) (ty : Expr) : MetaM
         `TvmLean.Tx.ReachableWhile.good_codes, `TvmLean.Tx.Reachable.good_rule, `TvmLean.Tx.ReachableWhile.good_rule]
       else if thm == "obeys" then [`TvmLean.Tx.Reachable.emulate_obeys, `TvmLean.Tx.ReachableWhile.emulate_obeys]
       else if thm == "obeys_tickTock" then
-        [`TvmLean.Tx.Reachable.emulateTickTock_obeys, `TvmLean.Tx.ReachableWhile.emulateTickTock_obeys] else []
+        [`TvmLean.Tx.Reachable.emulateTickTock_obeys, `TvmLean.Tx.ReachableWhile.emulateTickTock_obeys]
+      else if thm == "obeys_ext" || thm == "obeys_int" then [`TvmLean.Tx.Good.emulate_obeys_for]
+      else if thm == "no_replay" then [`TvmLean.Tx.no_replay, `TvmLean.Tx.no_replay_while] else []
     unless lemmas.isEmpty do
       let mut why := ""
       for l in lemmas do
         if (← getEnv).contains l then
           let s ← saveState
-          match ← (try matchLemma l (ns ++ `code) body catch ex => return some (← ex.toMessageData.toString)) with
+          match ← (try matchLemma thm l (ns ++ `code) body catch ex => return some (← ex.toMessageData.toString)) with
           | none => return none
           | some w => why := why ++ s!"; {w}"
           s.restore

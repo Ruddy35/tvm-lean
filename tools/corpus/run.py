@@ -87,12 +87,14 @@ def run_one(a):
     path, name = os.path.join(os.path.abspath(a.out), "code.boc"), "C" + e["hash"][:8]
     open(path, "wb").write(base64.b64decode(boc))
     log = os.path.join(os.path.abspath(a.out), name + ".log")
-    if os.path.exists(log):
-        os.remove(log)
     if a.tool == "map":
         cmd = ["tools/contract-map/contract-map", path, "--name", name, "--only", a.kind, "--progress", "--out", a.out, "--timeout", str(a.timeout)]
     else:
-        cmd = ["tools/contract-check/contract-check", path, "--standard", "--name", name, "--timeout", str(a.timeout)]
+        cmd = ["tools/contract-check/contract-check", path, "--standard", "--name", name, "--timeout", str(a.timeout), "--out",
+               os.path.join(os.path.abspath(a.out), name + ".lean")]
+        log = os.path.join(os.path.abspath(a.out), name + "Probe.log")
+    if os.path.exists(log):
+        os.remove(log)
     cmd += a.args.split()
     t0, said, silence, top, stopped = time.time(), None, 0.0, 0, None
     with open(a.out + "/out.txt", "w") as f:
@@ -147,6 +149,17 @@ def run_one(a):
     else:
         w = re.search(r"^(PROVED|NOT PROVED|STOPPED)[^\n]*", out, re.M)
         r.update(state=stopped or {"PROVED": "complete", "NOT PROVED": "partial"}.get(w and w[1], "failed"), why=out[:3000])
+        js = "%s/%s.standard.json" % (a.out, name)
+        if os.path.exists(js):
+            # what is shown of the code, what not, and whether every path was followed
+            j = json.load(open(js))
+            r.update(followed=j["probe"]["complete"], paths=len(j["paths"]), shown=[], not_shown=[])
+            for part in j["parts"]:
+                pre = "" if part["scope"] == "all" else part["scope"] + "."
+                r["shown"] += [pre + x["name"] for x in part["rules"] if x["status"] == "shown"] + [pre + "code"] * part["codeFixed"] + ["form"] * part["form"]
+                r["not_shown"] += [[pre + x["name"], x["paths"]] for x in part["rules"] if x["status"] == "NOT shown"]
+            if r["state"] == "complete" and not any(p["proved"] and p["scope"] == "all" for p in j["parts"]):
+                r["state"] = "partial"  # (of one kind of message only)
     print("RESULT " + json.dumps(r))
 
 

@@ -1,0 +1,307 @@
+import TvmLean.Proofs.Tx.Rules
+import TvmLean.Proofs.Exec.Spec.CellExt
+import TvmLean.Proofs.Exec.Spec.Crypto
+
+/-!
+# Rules for any contract
+
+Rules (TvmLean/Proofs/Tx/Rules.lean) that speak of no contract in particular, only of where in the data it keeps a public
+key, a counter, an address: numbers a tool finds by running the code (`contract-check --standard`), and which decide
+nothing: a rule with wrong numbers is one that is not proved.
+
+Who may do something is a list of `Who`: the holder of a key of the data, an address of the data, a contract deployed with a
+code the data holds (`Authorised who`: the message comes from one of them).
+
+* `ExternalSigned who`: an external message takes effect only so signed (with nobody: none ever takes effect);
+* `CounterGuard s w q`: an external message takes effect only if it carries the counter the data has, which then grows,
+  and no transaction makes it smaller. **`no_replay`: then an external message that took effect once never does again**, in
+  any state reachable by transactions, as long as the account is not deployed anew (`no_replay_while`: while the code is this one);
+* `FieldKept s who`, `RestKept l who`, `DataKept who`: the field at the place `s` of the data, all bits after the fields `l`
+  and the references, all of the data, change only by an authorised message (with nobody: never);
+* `SendsBy who`: only an authorised message makes the contract send anything; `SendsTo places`: whatever it sends goes to one
+  of these addresses of the data; `SendsBack who`: to others than the authorised, only to the sender of the message it
+  answers; `SendsWithin who`: and with no more than the message brought;
+* `CodeBy who`: a code is installed only by an authorised message.
+
+What they do not say: that the owner of the key or of the address is who the author meant, that an authorised message can
+do no harm, that the contract can always be used, or that it is without other faults. A contract may break one and be sound
+(one that anybody may tell to count).
+-/
+
+namespace TvmLean.Tx
+
+/-! ## Places in the data -/
+
+/-- A field of the data by the bits it takes, from the bit it starts at. -/
+inductive Part where
+  /-- `n` bits: a number, a key, a standard address (267) -/
+  | bits (n : Nat)
+  /-- an amount (`VarUInteger 16`): its length in bytes in 4 bits, then its bytes -/
+  | coins
+  /-- a standard address or none (`addr_none$00`) -/
+  | optAddr
+  deriving DecidableEq, Repr
+
+/-- The bits the part takes at the bit `p` of the cell `c`. -/
+def Part.size (c : Cell) (p : Nat) : Part → Nat
+  | .bits n => n
+  | .coins => 4 + 8 * bitsToNat (c.bits.extract p (p + 4))
+  | .optAddr => if c.bits.extract p (p + 2) = #[false, false] then 2 else 267
+
+/-- The bit after the parts `l` of the cell `c`, the first of them at the bit `p`. -/
+def endOf (c : Cell) : List Part → (p : Nat) → Nat
+  | [], p => p
+  | k :: l, p => endOf c l (p + k.size c p)
+
+/-- A field of the data: the parts before it, from the start of the cell, and itself. -/
+structure Place where
+  after : List Part
+  part : Part
+  deriving DecidableEq, Repr
+
+/-- The bits at the place `s` of the cell `c`. -/
+def Place.get (s : Place) (c : Cell) : BitString :=
+  c.bits.extract (endOf c s.after 0) (endOf c s.after 0 + s.part.size c (endOf c s.after 0))
+
+/-- The amount at the place `s` of the cell `c`, a `.coins` one: the number in its bytes. -/
+def Place.amount (s : Place) (c : Cell) : Nat :=
+  bitsToNat (c.bits.extract (endOf c s.after 0 + 4)
+    (endOf c s.after 0 + 4 + 8 * bitsToNat (c.bits.extract (endOf c s.after 0) (endOf c s.after 0 + 4))))
+
+/-- The two cells have the same at the place `s`: the same amount (it can be written in more ways than one), else the same
+bits. -/
+def Place.Same (s : Place) (a b : Cell) : Prop :=
+  match s.part with
+  | .coins => s.amount a = s.amount b
+  | _ => s.get a = s.get b
+
+/-- The number at the place `s` of the cell `c`. -/
+def Place.num (s : Place) (c : Cell) : Nat := bitsToNat (s.get c)
+
+/-! ## Signatures -/
+
+/-- Where in the body of the message the 512 bits of a signature are, and what of the message is signed. -/
+inductive SigPlace where
+  /-- at the bit `q`, of everything after them -/
+  | after (q : Nat)
+  /-- at the bit `q`, of the `i`-th reference of the body -/
+  | ref (q i : Nat)
+  /-- the last bits, of everything before them -/
+  | last
+  deriving DecidableEq, Repr
+
+/-- The bits of the signature. -/
+def SigPlace.bits (body : Slice) : SigPlace → BitString
+  | .after q | .ref q _ => (body.advanceBits q).readBits 512
+  | .last => (body.advanceBits (body.bitsRemaining - 512)).readBits 512
+
+/-- The cell whose hash is signed. -/
+def SigPlace.cell (body : Slice) : SigPlace → Cell
+  | .after q => (body.advanceBits (q + 512)).toCellRemaining
+  | .ref _ i => body.cell.refs[body.refPos + i]!
+  | .last => Cell.mkOrdinary (body.readBits (body.bitsRemaining - 512))
+      (body.cell.refs.extract body.refPos body.cell.refs.size)
+
+/-! ## Who -/
+
+/-- Someone the data names. -/
+inductive Who where
+  /-- who signs messages with the key at the place `key`: the message has such a signature at `sig` -/
+  | signer (key : Place) (sig : SigPlace)
+  /-- the address at the place `s`: an internal message from it -/
+  | sender (s : Place)
+  /-- a contract deployed with the code in the `i`-th reference of the data (a jetton wallet for its minter and for the other
+  wallets, an NFT item for its collection), whatever its data: an internal message from the address its `StateInit`
+  (`code` and `data`, nothing else) has -/
+  | sibling (i : Nat)
+  deriving DecidableEq, Repr
+
+/-- The `StateInit` of a contract with this code and data: neither `split_depth` nor `special`, no library. -/
+def initCell (code data : Cell) : Cell := Cell.mkOrdinary #[false, false, true, true, false] #[code, data]
+
+/-- The message of `e` comes from this one, by the data `old`. -/
+def Who.Is (e : Env) (old : Cell) : Who → Prop
+  | .signer key sig => (e.kind = .external ∨ e.kind = .internal) ∧
+      chkSignU e.gv (cellHash (sig.cell e.body)) (key.num old) (sig.bits e.body) = true
+  | .sender s => e.kind = .internal ∧ e.sender = s.get old
+  | .sibling i => e.kind = .internal ∧ ∃ (wc : Int) (data : Cell),
+      e.sender = #[true, false, false] ++ (twosBits wc 8 ++ natToBits (cellHash (initCell old.refs[i]! data)) 256)
+
+/-- The message of `e` comes from one of `who`. -/
+def Authorised (who : List Who) (e : Env) (old : Cell) : Prop := ∃ w ∈ who, w.Is e old
+
+/-- **An external message takes effect only from one of `who`** (of whom only the signers send any). -/
+def ExternalSigned (who : List Who) (e : Env) (old _new _actions : Cell) : Prop :=
+  e.kind = .external → Authorised who e old
+
+/-- **The field at the place `s` of the data changes only by an authorised message.** -/
+def FieldKept (s : Place) (who : List Who) (e : Env) (old new _actions : Cell) : Prop :=
+  s.Same new old ∨ Authorised who e old
+
+/-- The bits of the data after the parts `l`, and its references, change only by an authorised message. -/
+def RestKept (l : List Part) (who : List Who) (e : Env) (old new _actions : Cell) : Prop :=
+  (new.bits.extract (endOf new l 0) new.bits.size = old.bits.extract (endOf old l 0) old.bits.size ∧ new.refs = old.refs) ∨ Authorised who e old
+
+/-- **The data changes only by an authorised message.** -/
+def DataKept (who : List Who) (e : Env) (old new _actions : Cell) : Prop :=
+  new = old ∨ Authorised who e old
+
+/-- **Only an authorised message makes the contract send anything** (but the bounce of the message, which is not the
+contract's). -/
+def SendsBy (who : List Who) (e : Env) (old _new actions : Cell) : Prop :=
+  ∀ o, Sent e actions o → Authorised who e old
+
+/-- **Whatever the contract sends goes to one of these addresses of the data.** -/
+def SendsTo (places : List Place) (e : Env) (old _new actions : Cell) : Prop :=
+  ∀ o, Sent e actions o → o.external = false ∧ ∃ s ∈ places, o.dest = s.get old
+
+/-- **Not told by an authorised message, the contract sends only back to the sender.** -/
+def SendsBack (who : List Who) (e : Env) (old _new actions : Cell) : Prop :=
+  ∀ o, Sent e actions o → Authorised who e old ∨ (e.kind = .internal ∧ o.external = false ∧ o.dest = e.sender)
+
+/-- **Not told by an authorised message, the contract sends no more than the message brought**, each message for itself. -/
+def SendsWithin (who : List Who) (e : Env) (old _new actions : Cell) : Prop :=
+  ∀ o, Sent e actions o → Authorised who e old ∨ o.value.grams ≤ e.value
+
+/-- **A code is installed only by an authorised message.** -/
+def CodeBy (who : List Who) (e : Env) (old _new actions : Cell) : Prop :=
+  (∃ c, ActionIn actions (.setCode c)) → Authorised who e old
+
+/-! ## Replay -/
+
+/-- **The counter of the data guards external messages**: the number at the place `s` of the data never becomes
+smaller, and an external message takes effect only if the `w` bits at the bit `q` of its body are that number, which then
+grows. -/
+def CounterGuard (s : Place) (w q : Nat) (e : Env) (old new _actions : Cell) : Prop :=
+  s.num old ≤ s.num new ∧
+    (e.kind = .external → bitsToNat ((e.body.advanceBits q).readBits w) = s.num old ∧ s.num old < s.num new)
+
+/-- The message `inMsg` takes effect on the shard account `sa`: the model runs a transaction (`emulate`'s, at some time,
+logical time, ...) that ends in the account `acc`, and in it a committed run of the account's code on this external
+message. -/
+def Accepts (configRoot sa inMsg : Cell) (now lt : Nat) (seed : BitString) (libs : Option Cell) (prevBlocks : Value)
+    (acc : Cell) : Prop :=
+  ∃ e cfg wc addr t₀ tf sl t', msgEnv configRoot sa inMsg now lt prevBlocks = some e ∧ e.kind = .external ∧
+    configOf configRoot prevBlocks = some cfg ∧ StartsFrom sa cfg wc addr .ord t₀ ∧
+    EmulateRun cfg sa inMsg now lt seed libs tf sl ∧ tf.computeState sl = some (t', acc) ∧
+    ∃ code data c4 c5, TookEffect e code data c4 c5 t₀ tf
+
+/-- No deployment. -/
+@[reducible] def NoDeploy : Cell → Prop := fun _ => False
+
+/-- The body of the environment of a message is that of the message, whatever the account. -/
+theorem msgEnv_body {configRoot sa sa' inMsg : Cell} {now lt now' lt' : Nat} {pb pb' : Value} {e e' : Env}
+    (h : msgEnv configRoot sa inMsg now lt pb = some e) (h' : msgEnv configRoot sa' inMsg now' lt' pb' = some e') :
+    e'.body = e.body := by
+  simp only [msgEnv, Option.bind_eq_bind, Option.bind_eq_some_iff] at h h'
+  obtain ⟨_, _, _, _, _, _, m, hm, h⟩ := h
+  obtain ⟨_, _, _, _, _, _, m', hm', h'⟩ := h'
+  rw [hm] at hm'
+  cases hm'; cases h; cases h'
+  rfl
+
+section
+
+variable {configRoot : Cell} {C : Cell} {P : Option Cell → Prop} {R : Env → Cell → Cell → Cell → Prop} {s : Place} {w q : Nat}
+
+/-- The invariant "the data satisfies `P` and its counter is at least `n`". -/
+@[reducible] def FromCount (P : Option Cell → Prop) (s : Place) (n : Nat) (data : Option Cell) : Prop :=
+  P data ∧ n ≤ s.num (data.getD Cell.empty)
+
+theorem KeepsRule.fromCount {K : Env → Cell → Prop} (hrun : KeepsRule C P K R)
+    (hR : ∀ e old new a, R e old new a → CounterGuard s w q e old new a) (n : Nat) : KeepsRule C (FromCount P s n) K R := by
+  intro e data c4 c5 hwf ⟨hP, hn⟩ hran
+  obtain ⟨h4, hk, hr⟩ := hrun e data c4 c5 hwf hP hran
+  exact ⟨⟨h4, Nat.le_trans hn (hR _ _ _ _ hr).1⟩, hk, hr⟩
+
+/-- The first time: the message carried the counter `n` of the data, which is greater in the account left. -/
+theorem counted_once {K : Env → Cell → Prop} (hrun : KeepsRule C P K R)
+    (hR : ∀ e old new a, R e old new a → CounterGuard s w q e old new a)
+    {sa inMsg : Cell} (hg : Good (CodeData C P) sa)
+    {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {acc : Cell}
+    (h1 : Accepts configRoot sa inMsg now lt seed libs prevBlocks acc)
+    (hdep1 : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK NoDeploy tf)
+    {hash : BitString} (hh : hash.size = 256) (lt' : Nat) :
+    ∃ e n, msgEnv configRoot sa inMsg now lt prevBlocks = some e ∧ bitsToNat ((e.body.advanceBits q).readBits w) = n ∧
+      Good (CodeOrInstalled C (FromCount P s (n + 1)) K) (shardAccountCell acc hash lt') := by
+  obtain ⟨e, cfg, wc, addr, t₀, tf, sl, t', he, hk, hcfg, hst, hf, hcs, code, data, c4, c5, hwf, hsrc, hran, hd, hnc, _⟩ := h1
+  obtain ⟨hcode, hp⟩ := hsrc.inv (Inv := fun code data => code = some C ∧ P data) (hst.good hg)
+    (hdep1 tf sl (hf.final hcfg)) (fun _ _ h => h.elim)
+  cases hcode
+  obtain ⟨h4, hno, hr⟩ := hrun e data c4 c5 hwf hp hran
+  obtain ⟨_, hcount⟩ := hR _ _ _ _ hr
+  obtain ⟨hb, hlt⟩ := hcount hk
+  refine ⟨e, _, he, hb, ?_⟩
+  intro wc addr sp a hu ha
+  obtain ⟨_, hc, hda⟩ := computeState_readBack hcs (hf.final hcfg).fits hh lt' hu ha
+  refine ⟨?_, ?_⟩
+  · rw [hc]
+    rcases hnc with ⟨h, _⟩ | ⟨c, h, hc⟩
+    · exact Or.inl h
+    · exact Or.inr ⟨c, e, h, hno c hc⟩
+  · rw [hda, hd]
+    exact ⟨h4, hlt⟩
+
+/-- Ever after: a message that carries the counter `n` takes no effect on an account whose counter is greater. -/
+theorem not_counted_again {K : Env → Cell → Prop} (hrun : KeepsRule C P K R)
+    (hR : ∀ e old new a, R e old new a → CounterGuard s w q e old new a) {n : Nat} {sa sa' inMsg : Cell} {e : Env}
+    {now lt : Nat} {prevBlocks : Value} (he : msgEnv configRoot sa inMsg now lt prevBlocks = some e)
+    (hb : bitsToNat ((e.body.advanceBits q).readBits w) = n) (hg : Good (CodeData C (FromCount P s (n + 1))) sa')
+    {now' lt' : Nat} {seed' : BitString} {libs' : Option Cell} {prevBlocks' : Value} {acc' : Cell}
+    (hdep : ∀ tf sl, EmulateFinal configRoot sa' inMsg now' lt' seed' libs' tf sl → DeployOK NoDeploy tf) :
+    ¬Accepts configRoot sa' inMsg now' lt' seed' libs' prevBlocks' acc' := by
+  rintro ⟨e', cfg', wc', addr', t₀', tf', sl', _, he', hk', hcfg', hst', hf', _, code', data', c4', c5', hwf', hsrc', hran', _⟩
+  obtain ⟨hcode', hp', hn'⟩ := hsrc'.inv
+    (Inv := fun code data => code = some C ∧ FromCount P s (n + 1) data)
+    (hst'.good hg) (hdep tf' sl' (hf'.final hcfg')) (fun _ _ h => h.elim)
+  cases hcode'
+  obtain ⟨_, _, hr'⟩ := hrun e' data' c4' c5' hwf' hp' hran'
+  obtain ⟨hb', _⟩ := (hR _ _ _ _ hr').2 hk'
+  rw [msgEnv_body he he'] at hb'
+  omega
+
+/-- **An external message that took effect once never does again.** Let every committed run of the code `C` keep the
+invariant `P` and obey a rule from which `CounterGuard s w q` follows, and let `inMsg` take effect on a shard account
+where the invariant holds, leaving the account `acc`. Then in every shard account reachable from it by transactions, with
+any messages at any time, without a deployment, `inMsg` does not take effect, unless it deploys the account anew itself. -/
+theorem no_replay (hrun : KeepsRule C P (fun _ _ => False) R)
+    (hR : ∀ e old new a, R e old new a → CounterGuard s w q e old new a)
+    {sa inMsg : Cell} (hg : Good (CodeData C P) sa)
+    {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {acc : Cell}
+    (h1 : Accepts configRoot sa inMsg now lt seed libs prevBlocks acc)
+    (hdep1 : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK NoDeploy tf)
+    {hash : BitString} (hh : hash.size = 256) {lt' : Nat} {sa' : Cell}
+    (h : Reachable configRoot NoDeploy (· = shardAccountCell acc hash lt') sa')
+    {now' lt2 : Nat} {seed' : BitString} {libs' : Option Cell} {prevBlocks' : Value} {acc' : Cell}
+    (hdep2 : ∀ tf sl, EmulateFinal configRoot sa' inMsg now' lt2 seed' libs' tf sl → DeployOK NoDeploy tf) :
+    ¬Accepts configRoot sa' inMsg now' lt2 seed' libs' prevBlocks' acc' := by
+  obtain ⟨e, n, he, hb, hg1⟩ := counted_once hrun hR hg h1 hdep1 hh lt'
+  refine not_counted_again hrun hR he hb ?_ hdep2
+  refine Reachable.good_rule (Start := (· = shardAccountCell acc hash lt')) (fun sa hs => ?_) (fun _ _ h => h.elim)
+    (hrun.fromCount hR (n + 1)) (fun _ _ h => h.elim) h
+  rw [hs]
+  exact fun wc addr sp a hu ha => ⟨(hg1 wc addr sp a hu ha).1.resolve_right fun ⟨_, _, _, h⟩ => h, (hg1 wc addr sp a hu ha).2⟩
+
+/-- **An external message that took effect once never does again while the code is `C`** (`no_replay` for a code that may
+install others): in every shard account reachable by transactions followed from accounts with the code `C`, and whose code is
+`C` still, `inMsg` does not take effect. Of what an installed code does nothing is known. -/
+theorem no_replay_while {K : Env → Cell → Prop} (hrun : KeepsRule C P K R)
+    (hR : ∀ e old new a, R e old new a → CounterGuard s w q e old new a)
+    {sa inMsg : Cell} (hg : Good (CodeData C P) sa)
+    {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {acc : Cell}
+    (h1 : Accepts configRoot sa inMsg now lt seed libs prevBlocks acc)
+    (hdep1 : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK NoDeploy tf)
+    {hash : BitString} (hh : hash.size = 256) {lt' : Nat} {sa' : Cell}
+    (h : ReachableWhile configRoot NoDeploy (· = shardAccountCell acc hash lt') C sa')
+    (hcode : Good (fun code' _ => code' = some C) sa')
+    {now' lt2 : Nat} {seed' : BitString} {libs' : Option Cell} {prevBlocks' : Value} {acc' : Cell}
+    (hdep2 : ∀ tf sl, EmulateFinal configRoot sa' inMsg now' lt2 seed' libs' tf sl → DeployOK NoDeploy tf) :
+    ¬Accepts configRoot sa' inMsg now' lt2 seed' libs' prevBlocks' acc' := by
+  obtain ⟨e, n, he, hb, hg1⟩ := counted_once hrun hR hg h1 hdep1 hh lt'
+  refine not_counted_again hrun hR he hb ?_ hdep2
+  exact ReachableWhile.good_now (Start := (· = shardAccountCell acc hash lt')) (fun sa hs => by rw [hs]; exact hg1)
+    (fun _ _ h => h.elim) (hrun.fromCount hR (n + 1)) h hcode
+
+end
+
+end TvmLean.Tx

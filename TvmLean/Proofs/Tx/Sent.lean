@@ -63,7 +63,7 @@ theorem parseOutAction_sendMsg_eq {m : Nat} {prev msg : Cell} {a : OutAction}
   simp only [Option.bind_eq_bind, Option.bind_some, e, if_true, read_sendMsg] at h
   repeat' split at h
   all_goals simp [Option.bind_eq_some_iff] at h
-  all_goals first | exact h.2.symm | exact h.symm | (trace_state; sorry)
+  all_goals first | exact h.2.symm | exact h.symm
 
 /-- A list with a `SENDRAWMSG` action added sends the message of that action, or one of the list. -/
 theorem Sent.cases_send {e : Env} {m : Nat} {prev msg : Cell} {o : OutMsg}
@@ -93,6 +93,18 @@ theorem parseOutAction_reserve_send (m x : Nat) (prev : Cell) (mode : Nat) (msg 
 theorem Sent.cases_reserve {e : Env} {m x : Nat} {prev : Cell} {o : OutMsg}
     (h : Sent e (TvmLean.OutAction.reserve m x prev) o) : Sent e prev o :=
   h.cases_other rfl fun _ _ => parseOutAction_reserve_send m x prev _ _
+
+theorem Sent.cases_setCode {e : Env} {code prev : Cell} {o : OutMsg}
+    (h : Sent e (TvmLean.OutAction.setCode prev code) o) : Sent e prev o :=
+  h.cases_other rfl fun mode msg h => by rw [parseOutAction_setCode] at h; cases h
+
+theorem Sent.cases_reserveExtra {e : Env} {m x : Nat} {prev extra : Cell} {o : OutMsg}
+    (h : Sent e (TvmLean.OutAction.reserveExtra m x prev extra) o) : Sent e prev o :=
+  h.cases_other rfl fun mode msg h => by
+    unfold parseOutAction at h
+    simp only [Slice.ofCell] at h
+    simp only [uint32_reserveExtra] at h
+    simp [TvmLean.OutAction.reserveExtra, Cell.mkOrdinary, Slice.haveRefs, Option.bind_eq_some_iff] at h
 
 /-! ## The header of a message whose bits are known -/
 

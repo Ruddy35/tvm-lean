@@ -384,6 +384,51 @@ def rules_of_a_code_that_changes():
           code=0, want=("PROVED", "axioms: propext"), never=("NOT PROVED",))
 
 
+STANDARD = EXAMPLES / "standard"
+
+
+def standard(name: str, code: str) -> dict:
+    """`--standard` of a contract: the status of each rule by its topic, and of each field."""
+    check(code, "--standard", "--name", name, "--out", str(WORK / name / f"{name}.lean"), code=0, want=("PROVED",))
+    r = json.loads((WORK / name / f"{name}.standard.json").read_text())
+    part = r["parts"][0]
+    assert part["scope"] == "all", r["parts"]
+    out = {x["topic"]: x["status"] for x in part["rules"] if x["topic"] != "field"}
+    return out | {f"field{x['field']}": x["status"] for x in part["rules"] if x["topic"] == "field"} | {"r": part}
+
+
+@test(full=True)
+def standard_guarded():
+    s = standard("Guarded", str(STANDARD / "guarded.boc"))
+    want = {"external": "shown", "replay": "shown", "data": "shown", "field2": "shown", "send": "NOT shown", "back": "shown",
+            "within": "shown", "code": "shown"}
+    assert {k: s.get(k) for k in want} == want, s
+    assert s["r"]["form"], "the form of the data"
+
+
+@test(full=True)
+def standard_faulty():
+    # the same contract without its checks: nothing is shown that needs one
+    s = standard("Faulty", str(STANDARD / "faulty.boc"))
+    want = {"external": "NOT shown", "replay": "NOT shown", "data": "NOT shown", "field0": "NOT shown", "field1": "NOT shown",
+            "field2": "shown", "field3": "NOT shown", "send": "NOT shown", "back": "NOT shown", "within": "NOT shown",
+            "code": "NOT shown"}
+    assert {k: s.get(k) for k in want} == want, s
+
+
+@test(full=True)
+def standard_wallet3():
+    s = standard("Wallet3Std", WALLET3)
+    want = {"external": "shown", "replay": "shown", "data": "shown", "field1": "shown", "field2": "shown", "send": "shown"}
+    assert {k: s.get(k) for k in want} == want and s["r"]["codeFixed"], s
+
+
+@test(full=True)
+def standard_wallet3_without_seqno():
+    s = standard("NoSeqno", str(STANDARD / "wallet3-noseqno.boc"))
+    assert s["external"] == s["data"] == s["send"] == "shown" and s["replay"] == "NOT shown", s
+
+
 def main() -> None:
     full = "--full" in sys.argv
     names = [a for a in sys.argv[1:] if not a.startswith("--")]

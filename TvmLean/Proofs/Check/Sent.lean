@@ -66,19 +66,46 @@ macro_rules
     let hval := mkIdent `hvalue
     `(tactic| (
       have hr := SentAs.read $hs (by first | (check_sent_simp [$args,*]; done) | rfl)
-        (by first | (check_sent_simp [$args,*]; done) | rfl) (by first | (check_sent_simp [$args,*]; done) | rfl)
+        (by first | (check_sent_simp [$args,*]; done) | rfl)
+        (by first | (check_sent_simp [$args,*]; done) | (check_sent_simp [$args,*]; with_reducible assumption) | rfl)
       clear $hs
       obtain ⟨$hx, $hb, $hd, $len, $v, $hl, $hv, $hval⟩ := hr
       try check_sent_simp [$args,*] at $hb:ident
       try check_sent_simp [$args,*] at $hd:ident
       try check_sent_simp [$args,*] at $hl:ident
       -- the length of the amount is one of 4 bits, the amount one of that length
-      try rw [bitsToNat_natToBits_of_lt (by first | assumption | omega)] at $hl:ident
+      try rw [bitsToNat_natToBits_of_lt (by first | with_reducible assumption | decide | check_omega_rel | omega)] at $hl:ident
       try subst $hl:ident
       try check_sent_simp [$args,*] at $hv:ident
       try rw [bits_coins] at $hv:ident
       try simp only [ValueAs, Nat.reduceMod, Nat.reduceAnd, Nat.zero_and, ne_eq, not_true_eq_false, not_false_eq_true,
         true_implies, false_implies, reduceCtorEq, true_and, and_true] at $hval:ident))
+
+/-- Bits the code stored as a standard address: their number and their tag. -/
+theorem stdBits_of {b : BitString} (h : isValidStdMsgAddr (Slice.ofCell (Cell.mkOrdinary b #[])) = true) :
+    b.size = 267 ∧ b.extract 0 3 = #[true, false, false] := by
+  rw [TvmLean.Spec.isValidStdMsgAddr_ofCell] at h
+  exact ⟨h.1, h.2⟩
+
+/-- What the path knows of an address given by a variable (the sender, a destination read from the message) that the code
+stored as a standard one: its size and its tag as hypotheses, so that a message with it in its header is read. -/
+def addrFacts (g : MVarId) : MetaM MVarId := g.withContext do
+  let mut g := g
+  let mut seen : Array Expr := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let some (_, a, b) := (← instantiateMVars d.type).eq? | continue
+    unless b.isConstOf ``Bool.true && a.isAppOfArity ``isValidStdMsgAddr 1 do continue
+    let some x := a.find? fun x => x.isAppOfArity ``Cell.mkOrdinary 2 && (x.getArg! 0).isFVar | continue
+    let v := x.getArg! 0
+    if seen.contains v then continue
+    seen := seen.push v
+    let pf ← try mkAppM ``stdBits_of #[d.toExpr] catch _ => continue
+    let some (n, t) := (← instantiateMVars (← inferType pf)).and? | continue
+    let gs ← g.assertHypotheses #[{ userName := `haddrSize, type := n, value := ← mkAppM ``And.left #[pf] },
+      { userName := `haddrTag, type := t, value := ← mkAppM ``And.right #[pf] }]
+    g := gs.2
+  return g
 
 /-- The hypothesis `h : Sent e c5 o` of the goal `g`, `c5` an action list the run knows, by the action that sends `o`. -/
 partial def sentCases (g : MVarId) (h : FVarId) (args : Array Syntax) : TacticM (List MVarId) := g.withContext do
@@ -99,6 +126,12 @@ partial def sentCases (g : MVarId) (h : FVarId) (args : Array Syntax) : TacticM 
     return (← g'.tryClear h, h')
   if c5.isAppOfArity ``TvmLean.OutAction.reserve 3 then
     let (g', h') ← list ``Tx.Sent.cases_reserve
+    return ← sentCases g' h' args
+  if c5.isAppOfArity ``TvmLean.OutAction.reserveExtra 4 then
+    let (g', h') ← list ``Tx.Sent.cases_reserveExtra
+    return ← sentCases g' h' args
+  if c5.isAppOfArity ``TvmLean.OutAction.setCode 2 then
+    let (g', h') ← list ``Tx.Sent.cases_setCode
     return ← sentCases g' h' args
   if c5.isAppOfArity ``TvmLean.OutAction.sendMsg 3 then
     let (g', h') ← list ``Tx.Sent.cases_send

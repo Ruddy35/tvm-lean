@@ -112,6 +112,8 @@ lean_lib TvmLeanProofs where
     `TvmLean.Proofs.Tx.JpNamed, `TvmLean.Proofs.Tx.OutMsg, `TvmLean.Proofs.Tx.OutMsgs,
     `TvmLean.Proofs.Tx.ActionOut, `TvmLean.Proofs.Tx.Sent, `TvmLean.Proofs.Tx.Rules,
     `TvmLean.Proofs.Layout.Change, `TvmLean.Proofs.Check.Sent, `TvmLean.Proofs.Check.Rules,
+    `TvmLean.Proofs.Tx.Standard, `TvmLean.Proofs.Check.Standard, `TvmLean.Proofs.Tx.KindRules,
+    `TvmLean.Proofs.Check.KindRules,
     `TvmLean.Proofs.Exec.FramedStdAddr, `TvmLean.Proofs.Check.StackNorm, `TvmLean.Proofs.Check.MsgAddr,
     `TvmLean.Proofs.Check.BuilderNorm, `TvmLean.Proofs.Check.DataHolds,
     `TvmLean.Proofs.Check.CodePos, `TvmLean.Proofs.Check.CodeEq, `TvmLean.Proofs.Check.Committed,
