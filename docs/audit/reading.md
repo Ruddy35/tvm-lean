@@ -22,20 +22,40 @@
 | 7 | Кортеж длиннее 255 (только в начальном стеке или `c7`): `INDEX` его отвергает, `QTLEN` — нет | tupleops.cpp:101, 273-279 | `QTLEN` на 256 элементах: C++ — 256, модель — 7 | исправлено |
 | 8 | Удаление из словаря строит путь заново: библиотечная ячейка на нём заменяется содержимым библиотеки, и новый корень может быть глубже 1024 — `cell_ov`; модель отдавала такой словарь | dict.cpp:1117-1187, 913-998 (`finish_create_fork`, `CellBuilder::finalize`) | `DICTUDEL` (и `DELGET`, `REMMIN`, `REMMAX`, `SETGETOPTREF` с null, `PFXDICTDEL`) на словаре, у которого под тремя развилками — библиотека глубины 1023: C++ — 8, модель — 0 | исправлено |
 | 9 | `SETLIBCODE`, `CHANGELIB`: библиотеку счёта эмулятор не проверяет (`Maybe ^Cell`); у значения со ссылкой, но без бита `public`, C++ читает этот бит единицей, и действие удаётся; модель давала код 42 | transaction.cpp:2383-2394 | `library-value/no-bit/*` (`Tests/Tx/Gen.lean`), версии до 15 | исправлено |
+| 10 | Счёта нет (`account_none`): эмулятор заводит его сам и читает `ShardAccount` и счёт через `tlb::unpack`, которому данные после записи не мешают; модель отказывала | emulator-extern.cpp:124-179 | `cov/account/none/*`: `ShardAccount` с лишним битом или ссылкой, `account_none` с битами и ссылкой после тега | исправлено |
+| 11 | Такой счёт — не особый (`is_special` ставит только `Account::unpack`), хотя бы конфигурация и называла его адрес (параметр 31, адрес конфигурации): `last_paid` — время, а не 0, лимиты газа и сборы — обычные. Так же в сети: сборщик и проверка блока у отсутствующего счёта зовут `init_new` | emulator-extern.cpp:169-179, transaction.cpp:485, 538-579; collator.cpp:2702-2706, validate-query.cpp:5536-5540 | `cov/account/none-special/*`: перевод, развёртывание, возврат, во всех версиях 0..16 | исправлено |
+| 12 | Конфигурация: у параметра 0 проверяется только число бит (ссылки допустимы); параметр 12 с неверным описанием воркчейна — ошибка разбора всей конфигурации; запись параметра 45 с лишними данными — не запись | emulator-extern.cpp:77; mc-config.cpp:502-520, 2211-2274; 2488-2502 | `cov/config/p0-ref`, `cov/config/p12/*` (19 из 51 случая падали), `cov/config/p45-tail` | исправлено |
+| 13 | Сумма валюты в сообщении, которую `block::tlb` не берёт (0 или ведущий нулевой байт): с версии 9 `original_balance` недействителен, но фаза идёт дальше, транзакцию отвергает лишь `serialize`; модель останавливалась на «не моделируется». Ноль, который есть в обеих суммах, она к тому же складывала и вычитала, а C++ — нет (`CombineError`): зачисление не удаётся, резерв с режимом 4 аварийно завершает C++ | transaction.cpp:1843-1851, 3187-3197; block-parse.cpp:356-366; tlblib.hpp:216-227 | `abort/reserve-*`, `padded-msg-extra-zero-own`; найдено изменёнными и случайными транзакциями (`--mutate`, `--wide`) | исправлено |
+| 14 | Новая ячейка глубже 1024, чьё создание исчерпало газ: с версии 4 `register_cell_create` бросает «газ кончился» раньше, чем `DataCell::create` смотрит на глубину; модель давала `cell_ov` и списывала ещё 50 | CellBuilder.cpp:45-66, 85-98; vm.cpp:687-689 | `oracle/depth/*/gas500`, `gas560`, `gas620`: `ENDC` на ссылке глубины 1024, лимит 500, версия 16: C++ — 554, модель — 604. То же `STBREF*`, `ENDCST`, `HASHSU`, `SENDRAWMSG`, `SETCODE`, `SETLIBCODE`, `CHANGELIB`, `RAWRESERVE*`, `SENDMSG`; найдено составными программами (`--splice`) | исправлено |
+| 15 | Внешнее сообщение, у которого тег источника `$10` или `$11`: `tlb::unpack` читает его как `addr_extern$01` (тег не перепроверяет), и счёт, не принявший сообщение, отвечает своим кодом; модель отвергала сообщение сразу. Если счёт сообщение принял, отказывают обе стороны (`serialize`) | transaction.cpp:931-934, `MsgAddressExt::{get_tag, skip}` (block-auto) | `cov/in-msg/ext-src-tag*`; найдено изменёнными транзакциями сети | исправлено |
+| 16 | Глобальная версия хранится в `int`: от 2^31 она отрицательна, то есть ниже любого порога; модель считала её наибольшей | mc-config.h:594 | `cov/config/p8-version*`; найдено `--mutate` | исправлено |
 
 Почему их не было в сверке. 1 — ни один генератор не клал `c0` цикла в `c2`. 2 и 3 — версии ниже 4 с лимитом,
 который кончается внутри прыгающей инструкции. 4 — запись `dd` внутри `d1` не встречалась ни целиком, ни в
 случайных `c7`. 5 — нужны вместе бесплатный газ, вложенный `RUNVM` и библиотека. 6 — fuzz отбрасывал начальные
 стеки с числами больше 10^18 (исправлено, см. ниже), а обрезанные края степеней двойки не давали пар нужной длины. 8 — глубина
 проверялась у вставок, у удалений её не ждали: без библиотек путь только укорачивается. 9 — словарь библиотек
-всегда строился правильным.
+всегда строился правильным. 10, 11 — все случаи отсутствующего счёта строил один построитель, а особый
+адрес брали только у существующих. 12, 16 — конфигурации были правильными. 14 — случаи глубины шли с запасом газа, а развёртка лимитов — только
+по собственным случаям наборов.
 
-Открыто (входы, которых нет в сети; модель отвечает не так, как C++ — по чтению, запуском не проверено):
+## Где C++ аварийно завершается
 
-- `account_none` с лишними битами: `emulator-extern.cpp:120-160` читает `ShardAccount` и счёт без проверки
-  конца и создаёт новый счёт; модель отказывает («shard account», «account»);
-- значение библиотеки счёта без ссылки (`transaction.cpp:2387`) и испорченный словарь библиотек счёта
-  мастерчейна в `check_state_limits` (3263-3271): C++ аварийно завершается, модель даёт код 42 и отказ фазы.
+Исключение `vm::VmError`, которое в эмуляторе никто не ловит, или обращение по нулевой ссылке. Ответа C++ нет, и модель не
+выдаёт свой за него: она отвечает `unsupported` с причиной и пометкой «(C++ aborts)». Таких входов в сети нет.
+
+| Вход | Где в C++ | В модели |
+|---|---|---|
+| сообщение, `ShardAccount` или счёт в нём — особая ячейка | emulator-extern.cpp:117, 124, 131 (для tick-tock 236, 243) | `emulate`, `emulateTickTock` |
+| тело сообщения в ссылке — особая ячейка | transaction.cpp:1031 | `Tx.unpackInputMsg` |
+| конфигурация: словарь испорчен, значение — не ровно одна ссылка, особая ячейка в параметрах, которые читает `load_cell_slice`; параметры 12 и 31 — не ровно `HashmapE` | mc-config.cpp:246-299, 744-850, 2044-2176; dict.cpp:122-154, 341-348, 447-487 | `Config.decodeAborts`, `Config.fetchAborts` (`Transaction/ConfigAborts.lean`) |
+| список готовых контрактов (параметр 45) испорчен на пути к коду | mc-config.cpp:2488-2492 | `Tx.computePhaseRun` |
+| словарь валют счёта или сообщения испорчен (развилка с лишними данными и т. п.) | dict.cpp:2032-2248 | `DictFail.malformed` |
+| резерв с режимом 4 при недействительном `original_balance` (находка 13), с версии 10 | transaction.cpp:3191, 3197 | `Tx.actionReserve` |
+| режим 64 без входящего сообщения или с невалидной суммой | transaction.cpp:2951, 2974 | `Tx.actionSendMsg` |
+| библиотека счёта без ссылки под хэшем действия | transaction.cpp:2386-2387 | `Tx.changeLibraryAborts` |
+| испорченный словарь библиотек счёта мастерчейна, если библиотеки изменились | transaction.cpp:3263-3271 | `Tx.checkStateLimits` = `none` |
+| плата за хранение отрицательна, сбор за газ больше баланса (только при ценах от 2^63) | transaction.cpp:826, 2072 | `Tx.storageAborts`, `Tx.payGas` |
 
 ## Генераторы
 
@@ -50,6 +70,14 @@
 | `ex` | экзотические ячейки всех видов и масок уровня в инструкциях ячеек, `ENDXC` из их битов, код из них, `c4`/`c5` и действия с ними, глубины 511-513 и 1023-1024 |
 | `rv` | `RUNVM` со всеми битами режима в четыре уровня: подписи, загрузки, библиотеки, `COMMIT`, лимиты, ошибки внутри |
 | `raw`, `c7` | случайные опкоды с операндами; `c7`, изменённый контрактом, для всех инструкций TON |
+
+Сверки, оставшиеся в репозитории (`docs/development/running-tests.md`):
+
+- `tvm-lean-tests --splice N/S` — программы, составленные из случаев всех наборов: подряд на общем стеке или каждая на своём и под обработчиком
+  (`Tests/Harness/Splice.lean`); каждая инструкция исполняется в состоянии, которое оставили другие. Нашла 14;
+- `tvm-lean-tx-test --mutate N` — транзакции наборов или сети (`--base`) с одним–тремя случайными изменениями в ячейках счёта, сообщения, кода
+  со списками действий, параметров и библиотек (`Tests/Tx/Mutate.lean`). C++ идёт в процессе, который может умереть: тогда и модель обязана
+  сказать «(C++ aborts)». Нашла 13, 15, 16 и строгость развилок.
 
 ## `crypto/vm/vm.cpp`, `vm.h`
 
@@ -139,14 +167,16 @@
 | `debugops.cpp` | да | О | совпадает |
 | `cellops.cpp` | да | О, Г `raw`, `ex` | совпадает |
 | `arithops.cpp` | да | О, Г `ar`, `raw` | 6 |
-| `common/refint.cpp`, `bigint.hpp`: операции, сдвиги, `mod_div`, `mod_pow2`, `*_fits_bits`, `to_long` | да, кроме `export_bits`/`import_bits` | О, Г `ar` | 6 |
+| `common/refint.cpp`, `bigint.hpp`: операции, сдвиги, `mod_div`, `mod_pow2`, `*_fits_bits`, `to_long`, `export_bits`, `import_bits` | да | О, Г `ar` | 6 |
 | `dictops.cpp` | да | О, Г `di` | совпадает |
 | `dict.cpp`: метки, `lookup`, `dict_set`, `dict_lookup_set`, `pfx_dict_set`, `pfx_dict_lookup_delete` | да | О, Г `di` | совпадает |
 | `dict.cpp`: удаление, минимум и максимум, ближайший ключ, поддеревья, `lookup_prefix` | да | О, Г `di` | 8 |
 | `cells/CellSlice.cpp`: `load_cell_slice*` | да | О, Г `di`, `ex` | совпадает |
 | `cells/CellSlice.cpp`: остальное, `CellBuilder.cpp`, `DataCell.cpp` | да | О, Г `raw`, `ex` | совпадает |
 | `bls.cpp` | да | О (векторы) | совпадает |
-| `Hasher.cpp`, `Ed25519.cpp`, `secp256k1.cpp` | нет | О (векторы) | — |
+| `Hasher.cpp`, `ellcurve/p256.cpp`, `ellcurve/secp256k1.cpp` | да | О (векторы) | совпадает; `Ed25519.cpp` — векторы О |
+| `dict.cpp`: `dict_combine_with`, `dict_filter`, `check_for_each`, `scan_diff`, `LabelParser::validate_ext`, конструкторы словарей | да | О (транзакции) | развилка обязана иметь ровно метку и две ссылки (в `Transaction/{Config,Extra}.lean` не проверялось) |
+| `boc.cpp`: `CellStorageStat`, `VmStorageStat` | да | О | совпадает |
 
 ## `crypto/block/transaction.cpp`, `emulator/transaction-emulator.cpp`
 
@@ -154,7 +184,7 @@
 
 | Функции | Чтением | Вердикт |
 |---|---|---|
-| `Account::{unpack, unpack_address, unpack_storage_info, unpack_state, compute_my_addr, recompute_tmp_addr, init_new, forget_addr_rewrite_length}` | да | совпадает; открыто — `account_none` с лишними битами (`emulator-extern.cpp`) |
+| `Account::{unpack, unpack_address, unpack_storage_info, unpack_state, compute_my_addr, recompute_tmp_addr, init_new, forget_addr_rewrite_length}` | да | совпадает |
 | `StoragePrices::compute_storage_fees`, `prepare_storage_phase`, `prepare_credit_phase` | да | совпадает |
 | `unpack_input_msg` | да | совпадает |
 | `compute_gas_limits`, `gas_bought_for`, `compute_gas_price`, `prepare_vm_stack`, `prepare_rand_seed`, `prepare_vm_c7`, `prepare_in_msg_params_tuple` | да | совпадает |
@@ -162,9 +192,8 @@
 | `prepare_action_phase`, `try_action_{set_code, change_library, send_msg, reserve_currency}`, `check_replace_src_addr`, `check_rewrite_dest_addr`, `check_state_limits` | да | 9 |
 | `prepare_bounce_phase` | да | совпадает |
 | `compute_state`, `serialize`, `serialize_*_phase`, `commit` | да | совпадает |
-| `AccountStorageStat::{replace_roots, add_cell, remove_cell, finalize_entry}` (`account-storage-stat.cpp`) | да, кроме словаря (`get_dict_root`) | совпадает: у одной транзакции эмулятора статистика счёта начинается пустой |
+| `account-storage-stat.cpp` целиком | да | совпадает: у одной транзакции эмулятора статистика счёта начинается пустой, и словарь (`get_dict_root`) — словарь её различных ячеек |
 | `TransactionEmulator::{emulate_transaction, create_transaction}` | да | совпадает |
-
-## Ещё не читано
-
-`mc-config.cpp` (кроме цен газа, пересылки, хранения и пределов размера), `block-parse.cpp`; их ветви исполняют наборы транзакций (`docs/coverage`).
+| `emulator-extern.cpp`: `decode_config`, `transaction_emulator_emulate_transaction`, `..._emulate_tick_tock_transaction` | да | 10, 11, 12 |
+| `mc-config.cpp`: `Config::{unpack, unpack_workchain_list_ext, get_config_param, get_storage_prices, get_gas_limits_prices, get_size_limits_config, get_suspended_addresses, get_burning_config, get_unpacked_config_tuple, get_precompiled_contracts_config, is_special_smartcontract, get_workchain_info}`, `WorkchainInfo`, `PrecompiledContractsConfig`, `fetch_config_params` | да | 12; остальное (`ConfigInfo`, `ShardConfig`, наборы валидаторов) транзакция не читает |
+| `block-parse.cpp`: всё, что вызывают `transaction.cpp`, `block.cpp` (`CurrencyCollection`) и эмулятор: `MsgAddressInt`, `MsgAddressExt`, `VarUInteger(Pos)`, `Grams`, `HmLabel`, `Hashmap(E)`, `ExtraCurrencyCollection`, `CommonMsgInfo`, `StateInit`, `Message`, `StorageInfo`, `Account*`, `Tr*Phase`, `TransactionDescr`, `Transaction` | да | 13 |

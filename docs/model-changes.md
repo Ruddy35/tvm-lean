@@ -250,6 +250,26 @@ and its budget»); случаи на обеих сторонах каждой г
 10^18, с NaN и любой с начальным `c7`), а набор, давший случаев меньше заказанного, считается ошибкой
 (`Tests/Harness/FuzzHarness.lean`, `Runner.lean`).
 
+### 1.16. Эмулятор, конфигурация и TL-B, прочитанные рядом с C++ (2026-12-23)
+
+Прочитаны `emulator-extern.cpp`, `mc-config.cpp`, `block-parse.cpp` (всё, что нужно транзакции), `account-storage-stat.cpp` и словарные
+операции `block.cpp`; находки 10–16 в `docs/audit/reading.md`, там же таблица входов, на которых C++ аварийно завершается.
+
+| Файл | Что изменено | Основание в C++ |
+|---|---|---|
+| `Transaction/Account.lean` (`Account.load`), `Emulate.lean` | **ошибка:** счёт, которого нет, эмулятор заводит сам. Он не особый, даже если конфигурация называет его адрес: `last_paid` — время, лимиты газа и сборы обычные (модель считала его особым; видно при развёртывании особого контракта мастерчейна, во всех версиях). Данные после `account_none` и после `ShardAccount` допустимы. Случаи — `cov/account/none*` | `transaction_emulator_emulate_transaction` (emulator-extern.cpp:124-179), `Account::{init_new, unpack}` (transaction.cpp:461-579); в сети то же: `make_account_from` (collator.cpp:2702-2706, validate-query.cpp:5536-5540) |
+| `Transaction/Config.lean` (`Config.decode`, `WorkchainInfo.read`, `workchainsValid`) | **ошибка:** параметр 12 с неверным описанием воркчейна — ошибка всей конфигурации; ссылки в параметре 0 допустимы. Случаи — `cov/config/p0*`, `p12/*` | `decode_config` (emulator-extern.cpp:69-91), `Config::unpack_workchain_list_ext`, `WorkchainInfo::unpack` (mc-config.cpp:502-520, 2211-2274) |
+| `Transaction/Run.lean` (`Tx.computePhaseRun`) | **ошибка:** запись параметра 45 с лишними данными — не готовый контракт. Случаи — `cov/config/p45*` | `PrecompiledContractsConfig::get_contract` (mc-config.cpp:2488-2502) |
+| `Transaction/Run.lean`, `Action.lean` (`originalInvalid`) | **не моделировалось:** если сумму валюты сообщения `block::tlb` не берёт, `original_balance` с версии 9 недействителен, а фаза продолжается | `prepare_compute_phase` (transaction.cpp:1843-1851), `CurrencyCollection::operator-=` |
+| `Transaction/Extra.lean` (`varUIntPosSkip?`) | **ошибка:** сумма валюты в ноль байт не складывается и не вычитается, если валюта есть с обеих сторон: зачисление или `original_balance` недействительны. Случаи — `padded-msg-extra-zero-own`, `abort/reserve-*` | `VarUIntegerPos::as_integer_skip` (block-parse.cpp:361-364), `TLB::{add_values, sub_values}` (tlblib.hpp:216-227) |
+| `Exec/Common.lean` (`VM.checkNewCellDepth`), `Exec/Cell/Ext.lean` | **ошибка газа с версии 4:** если создание слишком глубокой ячейки исчерпало газ, C++ кончает без газа и до глубины не доходит; модель давала `cell_ov` и ещё 50 газа. Случаи — `oracle/depth/*/gas*` | `CellBuilder::{finalize, finalize_copy}` (CellBuilder.cpp:45-66, 85-98), `VmState::register_cell_create` (vm.cpp:687) |
+| `Transaction/Message.lean` (`Reader.msgAddressExtLoose`) | **ошибка:** источник внешнего сообщения с тегом `$10` или `$11` при распаковке — внешний адрес; отвергает его только проверка готовой транзакции. Случаи — `cov/in-msg/ext-src-tag*` | `unpack_input_msg` (transaction.cpp:931-934) |
+| `Transaction/Config.lean` (`Config.decode`) | **ошибка:** глобальная версия от 2^31 отрицательна. Случаи — `cov/config/p8-version*` | `Config::version_` (mc-config.h:594) |
+| `Transaction/ConfigAborts.lean` (новый), `Config.lean` (`dictEntriesAux`), `Extra.lean` (`dictNode`), `Run.lean`, `Action.lean`, `Emulate.lean` | вход, на котором C++ аварийно завершается, даёт `unsupported` с пометкой «(C++ aborts)», а не ответ модели: испорченная конфигурация, особая ячейка вместо счёта, библиотека счёта без ссылки, испорченные словари валют и библиотек | таблица в `docs/audit/reading.md` |
+
+Новые сверки: `tvm-lean-tx-test --mutate` — транзакции наборов и сети с изменёнными ячейками (счёт, сообщение, код, параметры, библиотеки);
+`tvm-lean-tests --splice` — программы, составленные из случаев всех наборов.
+
 ## 2. Тотальность (поведение не меняется)
 
 Цель — чтобы все определения модели были тотальными и вычислимыми ядром Lean, без `partial` и без

@@ -34,6 +34,15 @@ Fuzz sweeps:
 lake exe tvm-lean-tests -- --fuzz-only
 ```
 
+Programs joined from the oracle cases of all suites, and whole transactions with changed cells (the account, the message,
+the code and the action lists in it, parameters of the configuration), each run by the model and by C++:
+
+```sh
+TVMLEAN_GLOBAL_VERSION=16 lake exe tvm-lean-tests -- --splice 100000/1          # count/seed
+lake exe tvm-lean-tx-test -- --mutate 20000 --seed 1 --versions 16
+lake exe tvm-lean-tx-test -- --mutate 20000 --seed 1 --base fixtures/replay fixtures/replay/cases.jsonl
+```
+
 Extended diff tests:
 
 ```sh
