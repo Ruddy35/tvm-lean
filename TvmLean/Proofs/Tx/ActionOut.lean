@@ -13,7 +13,7 @@ namespace TvmLean.Tx
 open TvmLean.Proofs.TxTac
 
 open Lean Meta Elab Tactic in
-/-- `tx_keeps h`: every hypothesis `∀ e acts m, APKeeps e acts m t ap → ...` of the context (what an action keeps, `*_keeps`)
+/-- `tx_keeps h`: every hypothesis `∀ e acts m i, APKeeps e acts m (i + 1) t ap → ...` of the context (what an action keeps, `*_keeps`)
 applied to `h _ : APKeeps ...`. -/
 elab "tx_keeps " h:ident : tactic => do
   let mut again := true
@@ -23,12 +23,12 @@ elab "tx_keeps " h:ident : tactic => do
     let d? ← g.withContext do
       for d in ← getLCtx do
         if d.isImplementationDetail || d.userName == h.getId then continue
-        if let .forallE _ (.const ``Env _) (.forallE _ _ (.forallE _ _ (.forallE _ k _ _) _) _) _ := (← instantiateMVars d.type) then
+        if let .forallE _ (.const ``Env _) (.forallE _ _ (.forallE _ _ (.forallE _ _ (.forallE _ k _ _) _) _) _) _ := (← instantiateMVars d.type) then
           if k.isAppOf ``APKeeps then return some d
       return none
     let some d := d? | break
     let hk ← g.withContext do
-      let v ← elabTerm (← `($(← Term.exprToSyntax d.toExpr) _ _ _ ($h _))) none
+      let v ← elabTerm (← `($(← Term.exprToSyntax d.toExpr) _ _ _ _ ($h _))) none
       return (v, ← instantiateMVars (← inferType v))
     let (_, g') ← (← g.assert `hkeep hk.2 hk.1).intro1P
     replaceMainGoal [← g'.clear d.fvarId]
@@ -47,7 +47,7 @@ def ActionOut (e : Env) (t₀ u : Tx) : Prop :=
 
 /-- The invariant of the loop that runs the actions (`APInv3`) with the messages. -/
 def APInv3M (e : Env) (t₀ : Tx) (acts : Array (Option OutAction)) (m k : Nat) (b : APState3) : Prop :=
-  APInv3 t₀ acts m k b ∧ APKeeps e acts m b.2.2 b.2.1
+  APInv3 t₀ acts m k b ∧ APKeeps e acts m (m - k) b.2.2 b.2.1
 
 theorem AO_fail {e : Env} {t₀ u : Tx} (hc : u.newCode = t₀.newCode) (hd : u.newData = t₀.newData)
     (ho : u.outMsgs = t₀.outMsgs) : ActionOut e t₀ u := Or.inl ⟨hc, hd, ho⟩
@@ -106,15 +106,20 @@ theorem actionPhaseRun_out (e : Env) (t₀ : Tx) (sl : SizeLimits) (he : ActEnv 
   refine OKe_forIn_range m _ _ _ _ (APInv3M e t₀ p.1 m) (fun b => ∃ r, b.1 = some r ∧ OKo (ActionOut e t₀) r)
     ?_ ?_ ?_
   · obtain ⟨_, _, hc, ho, hr⟩ := hA
-    refine ⟨?_, he, hout, hv, by rw [hr]; exact hb, by rw [ho]; exact FromActs.empty _ _ _⟩
+    refine ⟨?_, he, hout, hv, by rw [hr]; exact hb, fun j h1 h2 => absurd h2 (by omega), by rw [ho]; exact FromActs.empty _ _ _⟩
     tx_prep [ActionPhase.newCode] [APInv3, ActKeep, Tx.Fixed, Tx.AddrKeep]; (try dsimp only at *); grind [CodeSoFar.start]
   · tx_compact
     intro k b hk hI
     obtain ⟨hI, hM⟩ := hI
     have hM0 := hM
     -- the phase as each action finds it
-    replace hM : ∀ r, APKeeps e p.1 m b.2.2 { b.2.1 with resultArg := r, needBounceOnFail := false } :=
-      fun r => hM.congr rfl rfl
+    replace hM : ∀ r, APKeeps e p.1 m (m - 1 - k + 1) b.2.2 { b.2.1 with resultArg := r, needBounceOnFail := false } :=
+      fun r => by
+        have := hM.congr (ap' := { b.2.1 with resultArg := r, needBounceOnFail := false }) rfl rfl
+        rwa [show m - k = m - 1 - k + 1 by omega] at this
+    have hNone : p.1[m - 1 - k]! = none → APKeeps e p.1 m (m - (k + 1)) b.2.2 b.2.1 := fun h =>
+      (show m - (k + 1) = m - 1 - k by omega) ▸ (hM 0).skip rfl rfl (fun _ _ h' => by rw [h] at h'; cases h')
+    have hidx : m - (k + 1) = m - 1 - k := by omega
     have hout' : b.2.2.outMsgs = t₀.outMsgs := (hM 0).out.trans hout.symm
     tx_vcg
     all_goals try tx_specs [actionSetCode_spec, actionChangeLibrary_spec, actionReserve_spec, actionSendMsg_spec,
@@ -152,10 +157,19 @@ theorem actionPhaseRun_out (e : Env) (t₀ : Tx) (sl : SizeLimits) (he : ActEnv 
         rw [at' j (by omega)]; exact hlast j hj (by omega) c'⟩
     have hF' : ∀ x ∈ b.2.1.outMsgs, SentBy e c5 x := by
       intro x hx
-      obtain ⟨i, hi, mode, msg, ha, o, hx', hs⟩ := hF x hx
-      refine ⟨o, hx', mode, msg, ?_, hs⟩
-      rw [actionIn_iff hT hTm]
-      exact ⟨i, hi, by rw [← nodes_get hNodes (by omega), ← hpa i hi]; exact ha⟩
+      obtain ⟨i, hi, mode, msg, ha, o, hx', hs, hl⟩ := hF x hx
+      refine ⟨o, hx', mode, msg, _, ⟨i, fun j hj => hT j (by omega), ?_, rfl⟩, hs, ?_⟩
+      · rw [← nodes_get hNodes (by omega), ← hpa i hi]; exact ha
+      · rintro mode' y ⟨j, hj, hp⟩ hm
+        have at' : ∀ j, actionNode (actionNode c5 i).refs[0]! j = actionNode c5 (i + 1 + j) := by
+          intro j
+          induction j with
+          | zero => rfl
+          | succ j ih => show (actionNode _ j).refs[0]! = _; rw [ih]; rfl
+        by_cases hlt : i + 1 + j < m
+        · refine hl (i + 1 + j) (by omega) hlt mode' y ?_ hm
+          rw [hpa _ hlt, nodes_get hNodes (by omega), ← at' j]; exact hp
+        · exact absurd (by rw [at', show i + 1 + (m - (i + 1)) = m by omega]; exact hTm) (hj (m - (i + 1)) (by omega))
     clear hb hN hS hF hpa hNodes hT hTm hM
     tx_vcg
     all_goals first

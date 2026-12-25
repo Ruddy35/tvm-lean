@@ -332,9 +332,9 @@ The transaction reads the addresses of a header with `Reader.msgAddressInt`, the
 /-- The bits an address occupies: what `Reader.msgAddressInt` returns is the slice's next bits, the rest is
 the slice moved past them, and the VM (`LDMSGADDR`) reads the same bits or (an anycast or `addr_var` from
 version 10) none. -/
-theorem Reader.msgAddressInt_eq {s s' : Slice} {b : BitString} (h : Reader.msgAddressInt s = some (b, s')) :
+theorem Reader.msgAddressInt_eq' {s s' : Slice} {b : BitString} (h : Reader.msgAddressInt s = some (b, s')) :
     s' = s.advanceBits b.size ∧ b = s.readBits b.size ∧ s.haveBits b.size = true ∧
-      ∀ gv, s.skipMessageAddr gv = .ok s' ∨ s.skipMessageAddr gv = .error .cellUnd := by
+      ∀ gv, s.skipMessageAddr gv = .ok s' ∨ gv ≥ 10 ∧ s.skipMessageAddr gv = .error .cellUnd := by
   simp only [Reader.msgAddressInt, Reader.bind_eq_some, Reader.peek_eq_some, Reader.uint_eq_some] at h
   obtain ⟨_, _, hp, _, _, ⟨h2, ht⟩, h⟩ := h
   cases hp; cases ht
@@ -352,7 +352,7 @@ theorem Reader.msgAddressInt_eq {s s' : Slice} {b : BitString} (h : Reader.msgAd
   cases hu
   -- the optional anycast
   have hany : ∃ k, 1 ≤ k ∧ (pfx.map (fun p : BitString => 5 + p.size)).getD 0 + 1 = k ∧ s3 = s.advanceBits (2 + k) ∧ s.haveBits (2 + k) = true ∧
-      ∀ gv, (s.advanceBits 2).skipMaybeAnycast gv = .ok s3 ∨ (s.advanceBits 2).skipMaybeAnycast gv = .error .cellUnd := by
+      ∀ gv, (s.advanceBits 2).skipMaybeAnycast gv = .ok s3 ∨ gv ≥ 10 ∧ (s.advanceBits 2).skipMaybeAnycast gv = .error .cellUnd := by
     simp only [Reader.maybe, Reader.bind_eq_some, Reader.bool_eq_some] at hm
     obtain ⟨_, _, ⟨h1, hb⟩, hm⟩ := hm
     cases hb
@@ -383,7 +383,7 @@ theorem Reader.msgAddressInt_eq {s s' : Slice} {b : BitString} (h : Reader.msgAd
         rw [take_ok (by rw [haveBits_advance]; exact h1)]
         simp only [bind, Except.bind, hbn]
         by_cases hg : gv ≥ 10
-        · right
+        · refine Or.inr ⟨hg, ?_⟩
           rw [if_neg (by decide), if_pos hg]
           rfl
         · left
@@ -425,8 +425,8 @@ theorem Reader.msgAddressInt_eq {s s' : Slice} {b : BitString} (h : Reader.msgAd
     · left
       simp only [hs, haveBits_advance, h8, if_true, advanceBits_advanceBits]
       rfl
-    · right
-      simp only [hs]
+    · refine Or.inr ⟨hs.1, ?_⟩
+      simp only [hs.2]
   · rename_i ht
     simp only [Reader.bind_eq_some, Reader.uint_eq_some, Reader.bits_eq_some, Reader.pure_eq_some] at h
     obtain ⟨_, _, ⟨h9, hx⟩, _, _, ⟨h10, hy⟩, hb⟩ := h
@@ -443,15 +443,21 @@ theorem Reader.msgAddressInt_eq {s s' : Slice} {b : BitString} (h : Reader.msgAd
     rw [take_ok h2, htag, ht']
     simp only [bind, Except.bind]
     by_cases hg : gv ≥ 10
-    · right; rw [if_pos hg]
+    · refine Or.inr ⟨hg, ?_⟩; rw [if_pos hg]
     · rw [if_neg hg]
       rcases hskip gv with hs | hs
       · left
         simp only [hs, pure, Except.pure]
         rw [take_ok (by rw [haveBits_advance]; exact h9)]
         simp only [hl, haveBits_advance, advanceBits_advanceBits, h10, if_true]
-      · right
-        simp only [hs, pure, Except.pure]
+      · exact absurd hs.1 hg
+
+/-- `Reader.msgAddressInt_eq'` without the version. -/
+theorem Reader.msgAddressInt_eq {s s' : Slice} {b : BitString} (h : Reader.msgAddressInt s = some (b, s')) :
+    s' = s.advanceBits b.size ∧ b = s.readBits b.size ∧ s.haveBits b.size = true ∧
+      ∀ gv, s.skipMessageAddr gv = .ok s' ∨ s.skipMessageAddr gv = .error .cellUnd :=
+  let h := Reader.msgAddressInt_eq' h
+  ⟨h.1, h.2.1, h.2.2.1, fun gv => (h.2.2.2 gv).imp id And.right⟩
 
 /-! ### The internal header -/
 
@@ -470,12 +476,12 @@ theorem four_flags {bs : BitString} (h : 4 ≤ bs.size) :
 
 /-- **What FunC reads of an internal header**: the four flags (`load_uint(4)`), then the sender: `LDMSGADDR`
 after them reads the bits of `info.src`, or fails with cell_und. -/
-theorem IntHeader.read {msg : Cell} {info : IntMsgInfo} (h : IntHeader msg info) :
+theorem IntHeader.read' {msg : Cell} {info : IntMsgInfo} (h : IntHeader msg info) :
     msg.bits.extract 0 4 = #[false, info.ihrDisabled, info.bounce, info.bounced] ∧
       4 + info.src.size ≤ msg.bits.size ∧
       msg.bits.extract 4 (4 + info.src.size) = info.src ∧
       ∀ gv, Slice.skipMessageAddr ⟨msg, 4, 0⟩ gv = .ok ⟨msg, 4 + info.src.size, 0⟩ ∨
-        Slice.skipMessageAddr ⟨msg, 4, 0⟩ gv = .error .cellUnd := by
+        gv ≥ 10 ∧ Slice.skipMessageAddr ⟨msg, 4, 0⟩ gv = .error .cellUnd := by
   obtain ⟨rest, h⟩ := h
   simp only [Reader.intMsgInfo, Reader.bind_eq_some, Reader.bool_eq_some] at h
   obtain ⟨_, _, ⟨h1, hx⟩, h⟩ := h
@@ -490,7 +496,7 @@ theorem IntHeader.read {msg : Cell} {info : IntMsgInfo} (h : IntHeader msg info)
   cases hu; cases hx2; cases hx3; cases hx4
   cases hinfo
   simp only [haveBits_advance, advanceBits_advanceBits] at h2 h3 h4 hs ⊢
-  obtain ⟨e1, e2, e3, e4⟩ := Reader.msgAddressInt_eq hs
+  obtain ⟨e1, e2, e3, e4⟩ := Reader.msgAddressInt_eq' hs
   have e : (Slice.ofCell msg).advanceBits (1 + 1 + 1 + 1) = ⟨msg, 4, 0⟩ := rfl
   rw [e] at e1 e2 e3 e4
   rw [haveBits_iff] at h4 e3
@@ -503,6 +509,16 @@ theorem IntHeader.read {msg : Cell} {info : IntMsgInfo} (h : IntHeader msg info)
     rcases e4 gv with h | h
     · left; rw [h, e1]; rfl
     · exact Or.inr h
+
+/-- `IntHeader.read'` without the version. -/
+theorem IntHeader.read {msg : Cell} {info : IntMsgInfo} (h : IntHeader msg info) :
+    msg.bits.extract 0 4 = #[false, info.ihrDisabled, info.bounce, info.bounced] ∧
+      4 + info.src.size ≤ msg.bits.size ∧
+      msg.bits.extract 4 (4 + info.src.size) = info.src ∧
+      ∀ gv, Slice.skipMessageAddr ⟨msg, 4, 0⟩ gv = .ok ⟨msg, 4 + info.src.size, 0⟩ ∨
+        Slice.skipMessageAddr ⟨msg, 4, 0⟩ gv = .error .cellUnd :=
+  let h := IntHeader.read' h
+  ⟨h.1, h.2.1, h.2.2.1, fun gv => (h.2.2.2 gv).imp id And.right⟩
 /-- The slice `LDMSGADDR` pushes when it reads the sender from the message cell: the bits of `info.src`, no
 reference, the slice `INMSG_SRC` pushes. -/
 theorem IntHeader.prefix_src {msg : Cell} {info : IntMsgInfo} (h : IntHeader msg info) :
