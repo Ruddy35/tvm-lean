@@ -207,7 +207,7 @@ theorem inMsgParam_rule (i : Nat) : Rule (.tonEnvOp (.inMsgParam i)) (wInMsgPara
 
 /-- `RAWRESERVE`: the mode up to 31 (15 before version 4). -/
 def wRawReserve : Wp := fun _ K _ s => popNatK s.stack 31 fun mode l => popFinK l fun x l =>
-  0 ≤ x → K ((s.setStack l).setC5 (OutAction.reserve mode x.toNat s.c5))
+  0 ≤ x → (natLenBits x.toNat + 7) / 8 < 16 → K ((s.setStack l).setC5 (OutAction.reserve mode x.toNat s.c5))
 
 theorem popNatK_le {l : List SVal} {a b : Nat} {f : Nat → List SVal → Prop} (hab : a ≤ b) (h : popNatK l b f) : popNatK l a f := by
   have hn : ∀ i l, natK i b (fun n => f n l) → natK i a (fun n => f n l) := by
@@ -249,7 +249,7 @@ theorem rawReserve_rule : Rule (.tonEnvOp .rawReserve) wRawReserve := by
   refine Out.bind (Out.newCell hh ?_)
   have e : y.regs.c5 = s.c5 := by rw [hh.den.regs, SState.regs, setStack_c5]
   rw [e]
-  exact Here.next (hh.setC5 (OutAction.reserve mode n.toNat s.c5)) (hK _ (hw (by omega)))
+  exact Here.next (hh.setC5 (OutAction.reserve mode n.toNat s.c5)) (hK _ (hw (by omega) (by omega)))
 
 /-- An instruction of two finite integers (of an operand that is not one nothing is said) with an integer result. -/
 def wFin2 (f : Int → Int → Int) : Wp := fun _ K _ s => popK s.stack fun v l => finK v fun b => popK l fun v l => finK v fun a =>

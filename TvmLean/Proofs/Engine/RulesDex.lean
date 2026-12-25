@@ -440,10 +440,33 @@ theorem setGlob_den (l : List SVal) (k : Nat) (v : SVal) (h : k < l.length ∨ n
       Array.toList_setIfInBounds, Array.toList_append, Array.toList_replicate, e]
     rw [List.set_append_right _ _ (by simp; omega), List.length_map, replicate_set]
 
-/-- `SETGLOB k`. -/
+/-- Null put behind the end of the tuple changes nothing. -/
+theorem setGlob_null (l : List SVal) (k : Nat) (h : ¬k < l.length) : (tupleExtendSetIndex (denList l).toArray k .null).1 = (denList l).toArray := by
+  have hsz : (denList l).toArray.size = l.length := by rw [denList_eq]; simp
+  unfold tupleExtendSetIndex
+  rw [hsz, if_neg h, if_pos (by show Value.beq _ _ = true; simp [Value.beq])]
+
+theorem setGlob_some (l : List SVal) (k : Nat) (v : SVal) (h : ¬k < l.length) (hv : (v.den == Value.null) = false) :
+    (tupleExtendSetIndex (denList l).toArray k v.den).1 = (denList (padSet l k v)).toArray := by
+  have hsz : (denList l).toArray.size = l.length := by rw [denList_eq]; simp
+  unfold tupleExtendSetIndex
+  rw [hsz, if_neg h, if_neg (by rw [hv]; exact Bool.false_ne_true), padSet_ge v (by omega)]
+  apply Array.ext'
+  have e : k + 1 - l.length = k - l.length + 1 := by omega
+  simp only [denList_eq, List.map_append, List.map_replicate, List.map_cons, List.map_nil, SVal.den, Array.set!_eq_setIfInBounds,
+    Array.toList_setIfInBounds, Array.toList_append, Array.toList_replicate, e]
+  rw [List.set_append_right _ _ (by simp; omega), List.length_map, replicate_set]
+
+theorem notNull_any {w : Value} (h : w ≠ .null) : (w == Value.null) = false := by
+  cases w <;> first | exact absurd rfl h | (show Value.beq _ _ = false; simp [Value.beq])
+
+/-- `SETGLOB k`: a value that may be null behind the end of the globals changes nothing if it is. -/
 def wSetGlob (k : Nat) : Wp := fun _ K _ s => popK s.stack fun v l => match Nat.blt k s.c7.length || notNull v with
   | true => K ((s.setStack l).setC7 (padSet s.c7 k v))
-  | false => False
+  | false => match v with
+    | .maybe o => (o = none → K (s.setStack l)) ∧ ∀ c, o = some c → K ((s.setStack l).setC7 (padSet s.c7 k (.cell c)))
+    | .any w => (w = .null → K (s.setStack l)) ∧ (w ≠ .null → K ((s.setStack l).setC7 (padSet s.c7 k (.any w))))
+    | _ => K (s.setStack l)
 
 theorem setGlob_rule (k : Nat) : Rule (.tonEnvOp (.setGlob k)) (wSetGlob k) := by
   intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
@@ -455,15 +478,35 @@ theorem setGlob_rule (k : Nat) : Rule (.tonEnvOp (.setGlob k)) (wSetGlob k) := b
     unfold wSetGlob popK at hw
     rw [hl] at hw
     simp only at hw
-    split at hw
-    · rename_i hb
-      rw [Spec.setGlob x (denStack l) v.den k (by rw [h.den.stack, hl]; rfl), hr,
-        setGlob_den _ _ _ (by simpa [Nat.blt_eq] using hb)]
-      have hh := (h.setStack l).setC7 (padSet s.c7 k v)
+    -- the state with the globals `t`
+    have done : ∀ t : List SVal, (tupleExtendSetIndex (denList s.c7).toArray k v.den).1 = (denList t).toArray → K ((s.setStack l).setC7 t) →
+        Out x₀ R (ExceptT.run (execInstr (.tonEnvOp (.setGlob k))) x) (fun _ y => Next Γ x₀ R n y) := by
+      intro t ht hw
+      rw [Spec.setGlob x (denStack l) v.den k (by rw [h.den.stack, hl]; rfl), hr, ht]
+      have hh := (h.setStack l).setC7 t
       split
       · exact Here.next (Here.gas hh _) (hK _ hw)
       · exact Here.next hh (hK _ hw)
-    · exact hw.elim
+    have same : (s.setStack l).setC7 s.c7 = s.setStack l := rfl
+    split at hw
+    · rename_i hb
+      exact done _ (setGlob_den _ _ _ (by simpa [Nat.blt_eq] using hb)) hw
+    · rename_i hb
+      have hk : ¬k < s.c7.length := fun h => by simp [(Nat.blt_eq).mpr h] at hb
+      split at hw
+      · rename_i o
+        cases o with
+        | none => exact done s.c7 (setGlob_null _ _ hk) (same ▸ hw.1 rfl)
+        | some c => exact done _ (setGlob_some _ k (.cell c) hk (notNull_any (w := .cell c) nofun)) (hw.2 c rfl)
+      · rename_i w
+        by_cases hn : w = .null
+        · subst hn; exact done s.c7 (setGlob_null _ _ hk) (same ▸ hw.1 rfl)
+        · exact done _ (setGlob_some _ k (.any w) hk (notNull_any hn)) (hw.2 hn)
+      · rename_i h1 h2
+        have : v = .null := by
+          cases v <;> first | rfl | exact (h1 _ rfl).elim | exact (h2 _ rfl).elim | (simp [notNull] at hb; done)
+        subst this
+        exact done s.c7 (setGlob_null _ _ hk) (same ▸ hw)
 
 /-- `XOR`. -/
 theorem xor_rule : Rule .xor (wBit (fun p q => ¬(p ↔ q)) (fun _ _ _ _ => inferInstance) fun x y => (BitVec.ofInt 257 x ^^^ BitVec.ofInt 257 y).toInt) := by

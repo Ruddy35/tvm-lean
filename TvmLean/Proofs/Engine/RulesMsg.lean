@@ -24,6 +24,7 @@ theorem c7Param {i : Nat} {Γ : Ctx} {n : Nat} {K : SState → Prop} (hK : ∀ s
 theorem myAddr_rule : Rule (.tonEnvOp .myAddr) (wGetParam 8) := by rule_start; exact c7Param hK h hw
 theorem myCode_rule : Rule (.tonEnvOp .myCode) (wGetParam 10) := by rule_start; exact c7Param hK h hw
 theorem incomingValue_rule : Rule (.tonEnvOp .incomingValue) (wGetParam 11) := by rule_start; exact c7Param hK h hw
+theorem prevBlocks_rule : Rule (.tonEnvOp .prevBlocksInfoTuple) (wGetParam 13) := by rule_start; exact c7Param hK h hw
 theorem storageFees_rule : Rule (.tonEnvOp .storageFees) (wGetParam 12) := by rule_start; exact c7Param hK h hw
 theorem blockLt_rule : Rule (.tonEnvOp .blockLt) (wGetParam 4) := by rule_start; exact c7Param hK h hw
 theorem lTime_rule : Rule (.tonEnvOp .lTime) (wGetParam 5) := by rule_start; exact c7Param hK h hw
