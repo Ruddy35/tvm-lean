@@ -700,7 +700,8 @@ def standard_large_guarded():
     s = standard("GuardedLarge", str(STANDARD / "guarded.boc"), large=True)
     want = {"external": "shown", "data": "shown", "field0": "shown", "field1": "shown", "send": "shown", "code": "shown"}
     assert {k: s.get(k) for k in want} == want, s
-    assert s["answers"] == {"money": "open", "owner": "proved", "code": "proved", "replay": "unseen", "gas": "open"}, s["answers"]
+    # (what it sends back to whoever asks is no more than came)
+    assert s["answers"] == {"money": "proved", "owner": "proved", "code": "proved", "replay": "unseen", "gas": "open"}, s["answers"]
     send = next(x for x in s["r"]["rules"] if x["topic"] == "send")
     assert sorted(k for k, _ in send["who"]) == ["op", "sender"] and send["paths"] == ["op10000005"], send
 
