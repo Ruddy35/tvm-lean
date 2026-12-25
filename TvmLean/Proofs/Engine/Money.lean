@@ -79,6 +79,23 @@ theorem head_of (h : msg.bits = X ++ T) (hz : X.size = 6) (h0 : X.extract 0 1 = 
     msg.bits.extract 0 1 = #[false] ∧ msg.bits.extract 4 6 = #[false, false] := by
   rw [h]; exact ⟨by rw [extract_head (by omega)]; exact h0, by rw [extract_head (by omega)]; exact hs⟩
 
+/-- The sender's address is read whole by `LDMSGADDR` (before version 10). -/
+theorem src_skip {m : Cell} {info : IntMsgInfo} (h : IntHeader m info) : Slice.skipMessageAddr ⟨m, 4, 0⟩ 0 = .ok (afterAddr ⟨m, 4, 0⟩ 0) := by
+  rcases h.read'.2.2.2 0 with h | h
+  · rw [h]; unfold afterAddr addrEnd; rw [h]
+  · exact absurd h.1 (by decide)
+
+/-- The sender's address, as the parameters of the message give it, is the bits of the message there. -/
+theorem src_cut {m : Cell} {info : IntMsgInfo} (h : IntHeader m info) :
+    info.src = (Slice.mk m 4 0).cell.bits.extract (Slice.mk m 4 0).bitPos (afterAddr ⟨m, 4, 0⟩ 0).bitPos := by
+  rcases h.read'.2.2.2 0 with h' | h'
+  · have : (afterAddr ⟨m, 4, 0⟩ 0).bitPos = 4 + info.src.size := by unfold afterAddr addrEnd; rw [h']
+    rw [this]; exact h.read'.2.2.1.symm
+  · exact absurd h'.1 (by decide)
+
+theorem whole_cell (b : BitString) (rs : Array Cell) : (Slice.toCellRemaining ⟨Cell.mkOrdinary b rs, 0, 0⟩).bits = b := by
+  simp [Slice.toCellRemaining, Cell.mkOrdinary]
+
 /-! ## From the term of the message -/
 
 open Lean Meta
@@ -91,8 +108,31 @@ def shortLength? (a : Expr) : MetaM (Option Expr) := do
   let .lit (.natVal n) ← kwhnf a | return none
   if n < 16 then return some (← mkDecideProof ty) else return none
 
-/-- A proof of `Carries e mode msg`; `value`: what the message brought, as the run has it. -/
-def carriesBy (e value mode msg : Expr) : MetaM (Option Expr) := do
+/-- An address written in a message, `y` its bits: where it was read (`s`, by the version `gv`), that `LDMSGADDR` reads it there, and that `y` is its bits. -/
+def written? (header? : Option (Expr × Expr × Expr)) (y : Expr) : MetaM (Option (Expr × Expr × Expr × Expr)) := do
+  let (``Cell.bits, #[c]) := y.getAppFnArgs | return none
+  let (``Slice.toCellRemaining, #[t]) := c.getAppFnArgs | return none
+  if let some (s, gv) := cut? (mkApp2 (mkConst ``Slice.readBits) t (toExpr 0)) then
+    let some hsk ← skipped? s gv | return none
+    return some (s, gv, hsk, mkAppN (mkConst ``cut_bits) #[s, gv, hsk])
+  -- the sender's, as the parameters of the message give it
+  let some (m, info, h) := header? | return none
+  let (``Slice.mk, #[c, _, _]) := t.getAppFnArgs | return none
+  let c := match c.getAppFnArgs with
+    | (``Slice.cell, #[t]) => match t.getAppFnArgs with | (``Slice.ofCell, #[c]) => c | _ => c
+    | _ => c
+  let (``Cell.mkOrdinary, #[b, rs]) := c.getAppFnArgs | return none
+  let src := mkApp (mkConst ``IntMsgInfo.src) info
+  unless b == (← envReduce src) do return none
+  let ty ← mkEq y src
+  let hy := mkApp2 (mkConst ``whole_cell) b rs
+  let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) (← inferType hy) ty | return none
+  let zero := toExpr 0
+  return some (mkApp3 (mkConst ``Slice.mk) m (toExpr 4) zero, zero, mkApp3 (mkConst ``src_skip) m info h,
+    ← mkEqTrans (mkExpectedPropHint hy ty) (mkApp3 (mkConst ``src_cut) m info h))
+
+/-- A proof of `Carries e mode msg`; `value`: what the message brought, as the run has it; `header?`: of the message that came (`About`). -/
+def carriesBy (header? : Option (Expr × Expr × Expr)) (e value mode msg : Expr) : MetaM (Option Expr) := do
   let some m := (match ← kwhnf mode with | .lit (.natVal m) => some m | v => v.nat?) | return none
   unless m &&& 0x80 == 0 do return none
   let (``Builder.finalize, #[b]) := msg.getAppFnArgs | return none
@@ -115,11 +155,7 @@ def carriesBy (e value mode msg : Expr) : MetaM (Option Expr) := do
     (mkApp3 (mkConst ``Rem) msg l₁ T₁)
   -- the destination: an address the run read
   let (``HAppend.hAppend, #[_, _, _, _, y, T₂]) := T₁.getAppFnArgs | return none
-  let (``Cell.bits, #[c]) := y.getAppFnArgs | return none
-  let (``Slice.toCellRemaining, #[t]) := c.getAppFnArgs | return none
-  let some (s, gv) := cut? (mkApp2 (mkConst ``Slice.readBits) t (toExpr 0)) | return none
-  let some hsk ← skipped? s gv | return none
-  let hX := mkAppN (mkConst ``cut_bits) #[s, gv, hsk]
+  let some (s, gv, hsk, hX) ← written? header? y | return none
   let hd := mkAppN (mkConst ``skip_ok) #[msg, T₂, y, s, gv, r₁, hsk, hX]
   let l₂ := toExpr [Part.bits 6, Part.msgAddr]
   let r₂ := mkExpectedPropHint (mkAppN (mkConst ``Rem.addr) #[msg, l₁, T₂, y, s, gv, r₁, hsk, hX]) (mkApp3 (mkConst ``Rem) msg l₂ T₂)
