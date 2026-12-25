@@ -124,9 +124,23 @@ def SentAs (e : Env) (mode : Nat) (msg : Cell) (o : OutMsg) : Prop :=
     (o.src = e.myAddr.bits ∨ o.src = e.myAddrExact.bits) ∧ o.createdAt = e.now ∧
     (o.init = m.init ∨ o.init = initInRef m.init) ∧ (o.body = m.body ∨ o.body = bodyInRef m.body)
 
-/-- **`o` is a message the action list `c5` sends** in the environment `e`. -/
+/-- The action list `c5` sends the message `msg` with the mode `mode`, after the actions of the list `prev`. -/
+def SendsAfter (c5 : Cell) (mode : Nat) (msg prev : Cell) : Prop :=
+  ∃ i, (∀ j ≤ i, ¬Terminal (actionNode c5 j)) ∧ parseOutAction (actionNode c5 i) = some (.sendMsg mode msg) ∧ (actionNode c5 i).refs[0]! = prev
+
+/-- What the reserves of the action list `prev` leave: `v` is no more than the balance less the grams of each `RAWRESERVE` in it with the mode 0
+(exactly so many) or 2 (at most so many). -/
+def Within (e : Env) (prev : Cell) (v : Nat) : Prop :=
+  ∀ mode x, ActionIn prev (.reserve mode x) → mode = 0 ∨ mode = 2 → v ≤ e.balance - x.grams
+
+/-- **`o` is a message the action list `c5` sends** in the environment `e`: that of one of its `SENDRAWMSG` actions, with no more than the reserves
+before it leave. -/
 def Sent (e : Env) (c5 : Cell) (o : OutMsg) : Prop :=
-  ∃ mode msg, ActionIn c5 (.sendMsg mode msg) ∧ SentAs e mode msg o
+  ∃ mode msg prev, SendsAfter c5 mode msg prev ∧ SentAs e mode msg o ∧ Within e prev o.value.grams
+
+theorem SendsAfter.actionIn {c5 : Cell} {mode : Nat} {msg prev : Cell} (h : SendsAfter c5 mode msg prev) : ActionIn c5 (.sendMsg mode msg) := by
+  obtain ⟨i, h1, h2, _⟩ := h
+  exact ⟨i, h1, h2⟩
 
 /-! ## The destination -/
 

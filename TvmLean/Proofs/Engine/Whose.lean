@@ -171,6 +171,8 @@ theorem get_bits {p q : Nat} (h : AtBit c l p) (n : Nat) : Slice.readBits ⟨c, 
   rfl
 
 /-- A cell built of a slice alone is what was left of the slice. -/
+theorem whole_ordinary (b : BitString) (rs : Array Cell) : Slice.toCellRemaining ⟨Cell.mkOrdinary b rs, 0, 0⟩ = Cell.mkOrdinary b rs := by
+  simp [Slice.toCellRemaining, Cell.mkOrdinary]
 theorem stored_all (s : Slice) : (storeSlice Builder.empty s).finalize = s.toCellRemaining := by
   unfold storeSlice Builder.finalize Slice.toCellRemaining
   simp [Builder.empty, Cell.mkOrdinary]
@@ -497,7 +499,8 @@ def signerBy (A : About) (hash key sig h : Expr) : MetaM (Array (Expr × Expr)) 
   let (``Slice.readBits, #[s, _]) := sig₀.getAppFnArgs | return #[]
   let (``Slice.mk, #[c, sp, _]) := s.getAppFnArgs | return #[]
   unless c == mkApp (mkConst ``Slice.cell) body do return #[]
-  let some at' := bitsIn sp body | return #[]
+  -- (`none`: the last bits, after so many as are left but 512)
+  let at? := bitsIn sp body
   let kinds := #[``MsgKind.external, ``MsgKind.internal]
   let kind := A.e.getArg! 0
   unless kinds.any kind.isConstOf do return #[]
@@ -514,10 +517,13 @@ def signerBy (A : About) (hash key sig h : Expr) : MetaM (Array (Expr × Expr)) 
   let (C, stored?) ← (do
     if let (``Builder.finalize, #[b]) := C.getAppFnArgs then if let (``storeSlice, #[b, t]) := b.getAppFnArgs then
       if b.isConstOf ``Builder.empty then return (mkApp (mkConst ``Slice.toCellRemaining) t, some (mkApp (mkConst ``stored_all) t))
+    if let (``Slice.toCellRemaining, #[t]) := C.getAppFnArgs then if let (``Slice.mk, #[c, p, q]) := t.getAppFnArgs then
+      if let (``Cell.mkOrdinary, #[b, rs]) := c.getAppFnArgs then if p.nat? == some 0 && q.nat? == some 0 then return (c, some (mkApp2 (mkConst ``whole_ordinary) b rs))
     return (C, none) : MetaM (Expr × Option Expr))
   let place? : Option SigPlace := match C.getAppFnArgs with
     | (``Slice.toCellRemaining, #[t]) => do
       let (``Slice.mk, #[c, p, _]) := t.getAppFnArgs | none
+      let at' ← at?
       guard (c == mkApp (mkConst ``Slice.cell) body && bitsIn p body == some (at' + 512))
       return .after at'
     | (``getElem!, a) => do
@@ -525,6 +531,7 @@ def signerBy (A : About) (hash key sig h : Expr) : MetaM (Array (Expr × Expr)) 
       guard (xs == mkApp (mkConst ``Cell.refs) (mkApp (mkConst ``Slice.cell) body))
       let i ← a[7]?
       let r := mkApp (mkConst ``Slice.refPos) body
+      let at' ← at?
       if i == r then return .ref at' 0
       let (``HAdd.hAdd, #[_, _, _, _, b, k]) := i.getAppFnArgs | none
       guard (b == r)
@@ -573,6 +580,7 @@ def whoseBy (A : About) (h ty : Expr) : (fuel : Nat := 20) → MetaM (Array (Exp
   | (``Eq, #[_, x, y]) =>
     if y.isConstOf ``Bool.true && x.isAppOfArity ``chkSignU 4 then return ← signerBy A (x.getArg! 1) (x.getArg! 2) (x.getArg! 3) h
     if y.isConstOf ``Bool.true && x.isAppOfArity ``BEq.beq 4 then return ← senderBy A (x.getArg! 2) (x.getArg! 3) h
+    unless (A.e.getArg! 0).isConstOf ``MsgKind.internal do return #[]
     let (``Int.ofNat, #[v]) := x.getAppFnArgs | return #[]
     let some n := y.int? | return #[]
     unless v.isAppOfArity ``bitsToNat 1 && n ≥ 0 do return #[]
@@ -603,6 +611,17 @@ def whoseBy (A : About) (h ty : Expr) : (fuel : Nat := 20) → MetaM (Array (Exp
     let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) d ty | return #[]
     return is (mkConst ``Who.bounced) (mkApp pf h)
   | _ => return #[]
+
+/-- Who the message is of by a condition `p ∨ q ∨ ..`: for each side those it may be of, if every side says one. -/
+def eitherOf (A : About) (ty : Expr) : (fuel : Nat := 20) → MetaM (Option (Array (Array Expr)))
+  | 0 => return none
+  | fuel + 1 => do
+    if let (``Or, #[p, q]) := ty.getAppFnArgs then
+      let some a ← eitherOf A p fuel | return none
+      let some b ← eitherOf A q fuel | return none
+      return some (a ++ b)
+    let l ← withLocalDeclD `h ty fun h => do return (← whoseBy A h ty).map (·.1)
+    return if l.isEmpty then none else some #[l]
 
 /-- `w ∈ who`, `who` a list written out. -/
 def memberOf (w who : Expr) : (fuel : Nat := 1000) → Option Expr

@@ -29,9 +29,21 @@ theorem ActionIn.cases {x prev : Cell} {a : OutAction} (h : ActionIn x a) (href 
     have := hi (j + 1) (by omega)
     rwa [actionNode_succ_of_ref0 x prev href] at this
 
+/-- A message of a list is that of its first action, after the rest, or one of the rest. -/
+theorem SendsAfter.cases {x prev : Cell} {mode : Nat} {msg before : Cell} (h : SendsAfter x mode msg before) (href : x.refs[0]! = prev) :
+    (parseOutAction x = some (.sendMsg mode msg) ∧ before = prev) ∨ SendsAfter prev mode msg before := by
+  obtain ⟨i, hi, hp, hb⟩ := h
+  cases i with
+  | zero => exact Or.inl ⟨hp, hb.symm.trans href⟩
+  | succ k =>
+    rw [actionNode_succ_of_ref0 x prev href] at hp hb
+    refine Or.inr ⟨k, fun j hj => ?_, hp, hb⟩
+    have := hi (j + 1) (by omega)
+    rwa [actionNode_succ_of_ref0 x prev href] at this
+
 /-- The empty list sends nothing. -/
 theorem not_sent_empty {e : Env} {o : OutMsg} : ¬Sent e Cell.empty o := by
-  rintro ⟨_, _, ⟨i, hi, _⟩, _⟩
+  rintro ⟨_, _, _, ⟨i, hi, _⟩, _⟩
   exact hi 0 (Nat.zero_le _) ⟨rfl, rfl⟩
 
 theorem read_sendMsg (m : Nat) (prev msg : Cell) :
@@ -65,22 +77,27 @@ theorem parseOutAction_sendMsg_eq {m : Nat} {prev msg : Cell} {a : OutAction}
   all_goals simp [Option.bind_eq_some_iff] at h
   all_goals first | exact h.2.symm | exact h.symm
 
+/-- A list with a `SENDRAWMSG` action added sends the message of that action, with what the reserves of the list leave, or one of the list. -/
+theorem Sent.cases_within {e : Env} {m : Nat} {prev msg : Cell} {o : OutMsg}
+    (h : Sent e (TvmLean.OutAction.sendMsg m prev msg) o) : (SentAs e (m % 256) msg o ∧ Within e prev o.value.grams) ∨ Sent e prev o := by
+  obtain ⟨mode, msg', _, hin, hs, hw⟩ := h
+  rcases hin.cases rfl with ⟨h, rfl⟩ | h
+  · cases parseOutAction_sendMsg_eq h
+    exact Or.inl ⟨hs, hw⟩
+  · exact Or.inr ⟨mode, msg', _, h, hs, hw⟩
+
 /-- A list with a `SENDRAWMSG` action added sends the message of that action, or one of the list. -/
 theorem Sent.cases_send {e : Env} {m : Nat} {prev msg : Cell} {o : OutMsg}
-    (h : Sent e (TvmLean.OutAction.sendMsg m prev msg) o) : SentAs e (m % 256) msg o ∨ Sent e prev o := by
-  obtain ⟨mode, msg', hin, hs⟩ := h
-  rcases hin.cases rfl with h | h
-  · cases parseOutAction_sendMsg_eq h
-    exact Or.inl hs
-  · exact Or.inr ⟨mode, msg', h, hs⟩
+    (h : Sent e (TvmLean.OutAction.sendMsg m prev msg) o) : SentAs e (m % 256) msg o ∨ Sent e prev o :=
+  h.cases_within.imp And.left id
 
 /-- A list with another action added sends what the list sends. -/
 theorem Sent.cases_other {e : Env} {x prev : Cell} {o : OutMsg} (h : Sent e x o) (href : x.refs[0]! = prev)
     (hx : ∀ mode msg, parseOutAction x ≠ some (.sendMsg mode msg)) : Sent e prev o := by
-  obtain ⟨mode, msg', hin, hs⟩ := h
-  rcases hin.cases href with h | h
+  obtain ⟨mode, msg', _, hin, hs⟩ := h
+  rcases hin.cases href with ⟨h, _⟩ | h
   · exact absurd h (hx _ _)
-  · exact ⟨mode, msg', h, hs⟩
+  · exact ⟨mode, msg', _, h, hs⟩
 
 theorem parseOutAction_reserve_send (m x : Nat) (prev : Cell) (mode : Nat) (msg : Cell) :
     parseOutAction (TvmLean.OutAction.reserve m x prev) ≠ some (.sendMsg mode msg) := by

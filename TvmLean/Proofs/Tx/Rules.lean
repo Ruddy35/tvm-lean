@@ -63,8 +63,8 @@ theorem Sends.quiet {e : Env} {c5 : Cell} {tf : Tx} (h : Sends e c5 tf) (hno : �
     apply Array.eq_empty_of_size_eq_zero
     rcases Nat.eq_zero_or_pos t.outMsgs.size with h | h
     · exact h
-    · obtain ⟨_, _, mode, msg, hin, _⟩ := hm t.outMsgs[0] (Array.getElem_mem h)
-      exact absurd hin (hno mode msg)
+    · obtain ⟨_, _, mode, msg, _, hin, _⟩ := hm t.outMsgs[0] (Array.getElem_mem h)
+      exact absurd hin.actionIn (hno mode msg)
   rcases ht with rfl | hb
   · exact Or.inl h0
   · exact Or.inr ⟨t, h0, hb⟩

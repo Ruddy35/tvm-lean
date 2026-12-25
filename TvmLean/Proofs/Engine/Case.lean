@@ -77,7 +77,16 @@ def guard? (Γ : Expr) : Option (Array Expr) := do
   guard (r.isAppOfArity ``Tx.Guarded 10 && r.appArg! == .bvar 0 && r.appFn!.appArg! == .bvar 1 && !r.appFn!.appFn!.hasLooseBVars)
   return #[a.appFn!.appArg!] ++ r.getAppArgs[0:8].toArray
 
-/-- For the rule `Tx.Guarded` a general state keeps what says whom the message is of: slices and cells, short numbers read (the operation, the flags), keys and hashes, the truth of comparisons of slices and of signatures; amounts and counters are any. -/
+/-- An amount of the transaction itself (its balance, the value of the message), or a sum of a few: the same on every path. -/
+def envAmount (e : Expr) (fuel : Nat := 2) : Bool :=
+  match e.getAppFnArgs with
+  | (``Int.ofNat, #[x]) => x.isFVar
+  | (``HAdd.hAdd, #[_, _, _, _, a, b]) | (``HSub.hSub, #[_, _, _, _, a, b]) => match fuel with
+    | 0 => false
+    | fuel + 1 => envAmount a fuel && envAmount b fuel
+  | _ => false
+
+/-- For the rule `Tx.Guarded` a general state keeps what says whom the message is of: slices and cells, short numbers read (the operation, the flags), keys and hashes, the truth of comparisons of slices and of signatures; the balance and the value of the message, which a reserve is made of; amounts and counters are any. -/
 def guardStays (v : Expr) : Bool :=
   let short (e : Expr) : Bool := match e.getAppFnArgs with
     | (``Int.ofNat, #[x]) => match x.getAppFnArgs with
@@ -88,7 +97,7 @@ def guardStays (v : Expr) : Bool :=
       | _ => false
     | _ => false
   match v.getAppFnArgs with
-  | (``SVal.int, #[n]) => short n
+  | (``SVal.int, #[n]) => short n || envAmount n
   | (``SVal.flag, #[p, _]) => (p.find? fun x => x.isAppOf ``BEq.beq || x.isAppOf ``chkSignU || x.isAppOf ``chkSignS || short x).isSome
   | (``SVal.tuple, _) => false
   | _ => true
@@ -170,8 +179,8 @@ def engineCore (S : Solver) : TacticM Bool := withMainContext do
   let acts? ← actsPred? Γ
   let data? := acts?.map fun _ => match guard? Γ with
     | some a =>
-      let q := .lam `c (mkConst ``Cell) (mkAppN (mkConst ``GuardData) #[Γ.getArg! 0, a[1]!, a[2]!, a[3]!, a[7]!, a[8]!, .bvar 0]) .default
-      (q, fun c h => mkAppN (mkConst ``atEndGuard_data) (#[Γ.getArg! 0] ++ a ++ Γ.getAppArgs[2:].toArray ++ #[c, h]))
+      let q := .lam `c (mkConst ``Cell) (mkAppN (mkConst ``GuardData) #[mkConst ``Ordinary, a[1]!, a[2]!, a[3]!, a[7]!, a[8]!, .bvar 0]) .default
+      (q, fun _ h => h)
     | none =>
       let q := .lam `c (mkConst ``Cell) (mkApp (Γ.getArg! 0) (mkApp2 (mkConst ``Option.some [0]) (mkConst ``Cell) (.bvar 0))) .default
       let lem := if Γ.isAppOf ``keepsCtx then ``atEnd_data else ``atEndActs_data
@@ -181,9 +190,11 @@ def engineCore (S : Solver) : TacticM Bool := withMainContext do
     | some (q, _) => withLocalDeclD `c (mkConst ``Cell) fun c => return (← plainly? (q.beta #[c])).isSome
     | none => pure false
   let cx : Cx := { Γ, hΓ, n, key, anyData, read := S.read, prove := S.prove, terms := (guard? Γ).isSome, stays := if (guard? Γ).isSome then guardStays else fun _ => true, steps := engine.steps.get (← getOptions), data?, roots, acts := acts?.getD (mkConst ``SafeActs) }
-  let g0 ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Later) Γ n s0)
-  let ok ← solve S cx g0.mvarId! 100000
-  let pf := g0
+  -- for any number of steps: a theorem of a state met here is one inside a loop too, where it is a variable
+  let g0 ← mkFreshExprSyntheticOpaqueMVar (.forallE `steps (mkConst ``Nat) (mkApp3 (mkConst ``Later) Γ (.bvar 0) s0) .default)
+  let (x, g1) ← g0.mvarId!.intro `steps
+  let ok ← g1.withContext do solve S { cx with n := .fvar x } g1 100000
+  let pf := mkApp g0 n
   let t2 ← IO.monoMsNow
   let rfl' (a : Expr) : MetaM Expr := mkEqRefl a
   let mut args := #[pf]
@@ -271,12 +282,73 @@ def fieldsKept? (prove : Expr → MetaM (Option Expr)) (F told old new : Expr) :
       | _ => none
   return go F 1000
 
+/-- `∀ x : ty, p x`, `p` always true. -/
+def holds (p ty : Expr) : Expr := mkExpectedPropHint (.lam `x ty (mkConst ``True.intro) .default) (.forallE `x ty (mkApp p (.bvar 0)) .default)
+
+/-- Where a run ends, and what it has done by then: the last place of the code the engine went on from, the data, the actions from the last to the first. -/
+def didStr (old c4 c5 : Expr) : MetaM String := do
+  let rec acts (e : Expr) : (fuel : Nat := 300) → List String
+    | 0 => ["..."]
+    | fuel + 1 => match e.getAppFnArgs with
+      | (``OutAction.sendMsg, #[m, p, _]) => (match m.nat? with | some m => s!"a message sent (mode {m})" | none => "a message sent") :: acts p fuel
+      | (``OutAction.setCode, #[p, _]) => "a code set" :: acts p fuel
+      | (``OutAction.reserve, #[_, _, p]) => "a reserve" :: acts p fuel
+      | (``Cell.empty, _) | (``emptyActs, _) => []
+      | _ => ["actions not written out"]
+  let l := acts c5
+  return s!"in the code from {← place.get} on ({if c4 == old then "the data as they were" else "new data"}; {if l.isEmpty then "no action" else ", ".intercalate (l.take 6)})"
+
+/-- Why the engine lets go of a run, while the prover is asked who may do anything (for the log). -/
+initialize freeNow : IO.Ref (Option String) ← IO.mkRef none
+
+/-- The arguments of `later_free` (`atEnd_free`, `atCom_free`) after the context: that the path is told by one of each list. `why`: for the log. -/
+def freeArgs? (prove : Expr → MetaM (Option Expr)) (why : String) (P : Expr) (a : Array Expr) : MetaM (Option (Array Expr)) := do
+  freeNow.set (some why)
+  try
+    let told (l : Expr) : MetaM (Option Expr) := prove (mkApp3 (mkConst ``Tx.Authorised) l a[7]! a[8]!)
+    let some hD ← told a[3]! | return none
+    let some hS ← told a[4]! | return none
+    let some hT ← told a[5]! | return none
+    let some hK ← told a[6]! | return none
+    let place := mkConst ``Tx.Place
+    let member (x : Expr) : MetaM Expr := mkAppM ``Membership.mem #[a[1]!, x]
+    let hM ← withLocalDeclD `x place fun x => do withLocalDeclD `hx (← member x) fun hx => do
+      if a[1]!.isAppOf ``List.nil then return some (← mkLambdaFVars #[x, hx] (← mkFalseElim (mkApp3 (mkConst ``Tx.Authorised) a[2]! a[7]! a[8]!)
+        (← mkAppM ``List.not_mem_nil #[hx])))
+      (← told a[2]!).mapM (mkLambdaFVars #[x, hx] ·)
+    let some hM := hM | return none
+    return some #[holds P (mkApp (mkConst ``Option [0]) (mkConst ``Cell)), holds a[0]! (mkConst ``Cell), hM, hD, hS, hT, hK]
+  finally freeNow.set none
+
+/-- What the rule `Tx.Guarded` asks of the data `c4` (`GuardData`): the proof, or what is not shown. -/
+def guardData? (shown? : Expr → MetaM (Option Expr)) (prove : Expr → MetaM (Option Expr)) (a : Array Expr) (c4 : Expr) : TacticM (Except String Expr) := do
+  let P := mkConst ``Ordinary
+  let old := a[8]!
+  let guarded := mkAppN (mkConst ``GuardData) #[P, a[1]!, a[2]!, a[3]!, a[7]!, old, c4]
+  let some4 := mkApp2 (mkConst ``Option.some [0]) (mkConst ``Cell) c4
+  ExceptT.run (m := TacticM) do
+    if let some d := (← getLCtx).findDecl? fun d => if !d.isImplementationDetail && d.type == guarded then some d.toExpr else none then return d
+    let some hp ← shown? (mkApp P some4) | throwThe String "the data may be no ordinary cell"
+    let same ← mkEq c4 old
+    let auth := mkApp3 (mkConst ``Tx.Authorised) a[3]! a[7]! old
+    let some hf ← fieldsKept? prove a[1]! (mkApp3 (mkConst ``Tx.Authorised) a[2]! a[7]! old) old c4 | throwThe String "a field changed without a master"
+    let some hd ← if c4 == old then pure (some (mkApp3 (mkConst ``Or.inl) same auth (← mkEqRefl c4)))
+        else (← prove auth).mapM fun h => pure (mkApp3 (mkConst ``Or.inr) same auth h) | throwThe String "new data without a master"
+    let hr := mkApp4 (mkConst ``And.intro) (← inferType hf) (mkOr same auth) hf hd
+    return mkApp4 (mkConst ``And.intro) (mkApp P some4) (← inferType hr) hp hr
+
 /-- The end of a path: `Γ.End ec c4 c5`, or `Γ.Com c4 c5`: at once, if the action list and the data are known; else simplified by
 the lemmas of the steps, closed by `commitPath`. `S`: of all the definitions of the rules; `SH`: of `Fits` alone, for the conditions
 of the path. -/
 def closeEnd (prove : Expr → MetaM (Option Expr)) (S SH : Check.StepSimp) (all : Bool) (old : Std.HashSet FVarId) (g : MVarId) (args : Array Syntax) : TacticM (Option MessageData) :=
     g.withContext do
   let ty ← instantiateMVars (← g.getType)
+  if ty.isAppOfArity ``GuardData 7 then
+    let a := ty.getAppArgs
+    let none' := mkConst ``Tx.Who.anybody
+    match ← guardData? shown? prove #[none', a[1]!, a[2]!, a[3]!, none', none', none', a[4]!, a[5]!] a[6]! with
+    | .ok h => g.assign h; return none
+    | .error why => return some m!"  path: {Check.notShown}the data at the head of a loop: {why}"
   let commit := ty.isAppOf ``AtCom
   let Γargs := (ty.getArg! 0).getAppArgs
   let plain := (ty.getArg! 0).isAppOf ``keepsCtx
@@ -293,29 +365,18 @@ def closeEnd (prove : Expr → MetaM (Option Expr)) (S SH : Check.StepSimp) (all
     | none => pure none
   -- the rule of the masters: the data as they were, or told by one of them
   if let some a := guard? (ty.getArg! 0) then
-    let some h5 := acts? | return some m!"  path: {Check.notShown}{if commit then "a COMMIT" else "a normal exit"}: its list of actions is not one the code puts together action by action (it may come from the message), or \
-      nothing shows who told it to send or to install a code"
     let P := Γargs[0]!
-    let what := if commit then "a COMMIT" else "a normal exit"
-    let old := a[8]!
-    let guarded := mkAppN (mkConst ``GuardData) #[P, a[1]!, a[2]!, a[3]!, a[7]!, old, c4]
-    let h4? : Except String Expr ← ExceptT.run (m := MetaM) do
-      if let some d := (← getLCtx).findDecl? fun d => if !d.isImplementationDetail && d.type == guarded then some d.toExpr else none then return d
-      let some hp ← shown? (mkApp P some4) | throwThe String "the invariant"
-      let same ← mkEq c4 old
-      let auth := mkApp3 (mkConst ``Tx.Authorised) a[3]! a[7]! old
-      let some hf ← fieldsKept? prove a[1]! (mkApp3 (mkConst ``Tx.Authorised) a[2]! a[7]! old) old c4 | throwThe String "a field changed without a master"
-      let some hd ← if c4 == old then pure (some (mkApp3 (mkConst ``Or.inl) same auth (← mkEqRefl c4)))
-          else (← prove auth).mapM fun h => pure (mkApp3 (mkConst ``Or.inr) same auth h) | throwThe String "new data without a master"
-      let hr := mkApp4 (mkConst ``And.intro) (← inferType hf) (mkOr same auth) hf hd
-      return mkApp4 (mkConst ``And.intro) (mkApp P some4) (← inferType hr) hp hr
-    let h4 ← match h4? with
+    let what := s!"{if commit then "a COMMIT" else "a normal exit"} {← didStr (a[8]!) c4 c5}"
+    let free (why : String) : TacticM (Option MessageData) := do
+      let some hs ← freeArgs? prove why P a | return some m!"  path: {Check.notShown}{what}: {why}"
+      g.assign (mkAppN (mkConst (if commit then ``atCom_free else ``atEnd_free)) (#[P] ++ a ++ targs[2:].toArray ++ hs))
+      return none
+    let some h5 := acts? | return ← free "its list of actions is not one the code puts together action by action (it may come out of a message), or \
+      nothing shows who told it to send or to install a code"
+    let h4 ← match ← guardData? shown? prove a c4 with
       | .ok h => pure h
-      | .error why => return some m!"  path: {Check.notShown}{what}: {why}"
-    let k := a[0]!
-    let hk := Expr.lam `c (mkConst ``Cell) (mkConst ``True.intro) .default
-    let hk := mkExpectedPropHint hk (.forallE `c (mkConst ``Cell) (mkApp k (.bvar 0)) .default)
-    g.assign (mkAppN (mkConst (if commit then ``atCom_guard else ``atEnd_guard)) (#[P] ++ a ++ targs[2:].toArray ++ #[hk, h5, h4]))
+      | .error why => return ← free why
+    g.assign (mkAppN (mkConst (if commit then ``atCom_guard else ``atEnd_guard)) (#[P] ++ a ++ targs[2:].toArray ++ #[holds P (mkApp (mkConst ``Option [0]) (mkConst ``Cell)), holds a[0]! (mkConst ``Cell), h5, h4]))
     return none
   let both := match plain, commit with
     | true, false => ``atEnd_both | true, true => ``atCom_both | false, false => ``atEndActs_both | false, true => ``atComActs_both
@@ -604,6 +665,15 @@ def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
       blocked := fun why _ g => do
         let s := (← instantiateMVars (← g.getType)).getArg! 2
         let at' ← g.withContext (placeStr s)
+        -- a run told by one who may do anything need not be followed
+        let t ← instantiateMVars (← g.getType)
+        let Γ := t.getArg! 0
+        if let some a := guard? Γ then
+          let hs? ← g.withContext (freeArgs? prove s!"{why}, at {at'}" (Γ.getArg! 0) a)
+          if let some hs := hs? then
+            g.assign (mkAppN (mkConst ``later_free) (#[Γ.getArg! 0] ++ a ++ Γ.getAppArgs[2:].toArray ++ #[t.getArg! 1, s] ++ hs))
+            trc s!"free: {why} at {at'}"
+            return #[]
         let m := m!"  path: {Check.stoppedNoRule}(the engine: {why}), at {at'}"
         trc s!"blocked: {why} at {at'}"
         unless fallback && (s.getArg! 9).nat? == some 0 do return #[m]

@@ -341,7 +341,7 @@ theorem insideGuard_of {s : Place} {w q : Nat} {who : List Who} {e : Env} {old n
   · exact (hno h).elim
   · rcases hdid with h | ⟨o, h⟩ | ⟨c, i, hi, _⟩
     · exact (h hd).elim
-    · obtain ⟨_, _, ⟨i, hi, _⟩, _⟩ := h
+    · obtain ⟨_, _, _, ⟨i, hi, _⟩, _⟩ := h
       exact (hi 0 (Nat.zero_le _) ⟨rfl, rfl⟩).elim
     · exact (hi 0 (Nat.zero_le _) ⟨rfl, rfl⟩).elim
   · exact h

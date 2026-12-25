@@ -1,6 +1,7 @@
 import TvmLean.Proofs.Tx.ActionPhase
 import TvmLean.Proofs.Tx.JpNamed
 import TvmLean.Proofs.Tx.OutMsg
+import TvmLean.Proofs.Tx.ReserveLeaves
 
 /-!
 # The outbound messages of the actions
@@ -351,53 +352,98 @@ theorem actionSendMsg_out (e : Env) (t₀ : Tx) (ap₀ : ActionPhase) (sl : Size
 
 /-! ## What every action keeps -/
 
-/-- The messages sent so far come from the actions `acts` (at most `m`), run in the environment `e`. -/
+/-- `v` is no more than the balance less the grams of each of the actions `n, .., m - 1` that is a `RAWRESERVE` of the mode 0 or 2. -/
+def Leaves (e : Env) (acts : Array (Option OutAction)) (m n v : Nat) : Prop :=
+  ∀ j, n ≤ j → j < m → ∀ mode x, acts[j]! = some (.reserve mode x) → mode = 0 ∨ mode = 2 → v ≤ e.balance - x.grams
+
+theorem Leaves.less {e : Env} {acts : Array (Option OutAction)} {m n v v' : Nat} (h : Leaves e acts m n v) (hv : v' ≤ v) :
+    Leaves e acts m n v' := fun j h1 h2 mode x ha hm => Nat.le_trans hv (h j h1 h2 mode x ha hm)
+
+/-- One more action run, which is no such reserve or has left so much less. -/
+theorem Leaves.step {e : Env} {acts : Array (Option OutAction)} {m i v : Nat} (h : Leaves e acts m (i + 1) v)
+    (hi : ∀ mode x, acts[i]! = some (.reserve mode x) → mode = 0 ∨ mode = 2 → v ≤ e.balance - x.grams) : Leaves e acts m i v := by
+  intro j h1 h2 mode x ha hm
+  rcases Nat.eq_or_lt_of_le h1 with rfl | h1
+  · exact hi mode x ha hm
+  · exact h j h1 h2 mode x ha hm
+
+/-- The messages sent so far come from the actions `acts` (at most `m`), run in the environment `e` from the last one to the first, each with
+no more than the reserves before it leave. -/
 def FromActs (e : Env) (acts : Array (Option OutAction)) (m : Nat) (o : Array Cell) : Prop :=
-  ∀ x ∈ o, ∃ i < m, ∃ mode msg, acts[i]! = some (.sendMsg mode msg) ∧ ∃ o : OutMsg, x = o.cell ∧ SentAs e mode msg o
+  ∀ x ∈ o, ∃ i < m, ∃ mode msg, acts[i]! = some (.sendMsg mode msg) ∧
+    ∃ o : OutMsg, x = o.cell ∧ SentAs e mode msg o ∧ Leaves e acts m (i + 1) o.value.grams
 
 theorem FromActs.empty (e : Env) (acts : Array (Option OutAction)) (m : Nat) : FromActs e acts m #[] :=
   fun x hx => absurd hx (Array.not_mem_empty x)
 
-/-- What the actions keep of the transaction `t` and the phase `ap`, the contract having run in `e`. -/
-structure APKeeps (e : Env) (acts : Array (Option OutAction)) (m : Nat) (t : Tx) (ap : ActionPhase) : Prop where
+/-- What the actions keep of the transaction `t` and the phase `ap`, the contract having run in `e`; run are the actions from `n` on. -/
+structure APKeeps (e : Env) (acts : Array (Option OutAction)) (m n : Nat) (t : Tx) (ap : ActionPhase) : Prop where
   env : ActEnv e t
   out : t.outMsgs = #[]
   value : t.msgBalanceRemaining ≤ e.value
   balance : ap.remainingBalance ≤ e.balance
+  leaves : Leaves e acts m n ap.remainingBalance
   sent : FromActs e acts m ap.outMsgs
 
-theorem APKeeps.step {e : Env} {acts : Array (Option OutAction)} {m : Nat} {t u : Tx} {ap ap' : ActionPhase}
-    (h : APKeeps e acts m t ap) (hk : SendKeep t u) (hb : ap'.remainingBalance ≤ ap.remainingBalance)
-    (hs : FromActs e acts m ap'.outMsgs) : APKeeps e acts m u ap' where
+theorem APKeeps.step {e : Env} {acts : Array (Option OutAction)} {m i : Nat} {t u : Tx} {ap ap' : ActionPhase}
+    (h : APKeeps e acts m (i + 1) t ap) (hk : SendKeep t u) (hb : ap'.remainingBalance ≤ ap.remainingBalance)
+    (hi : ∀ mode x, acts[i]! = some (.reserve mode x) → mode = 0 ∨ mode = 2 → ap'.remainingBalance ≤ e.balance - x.grams)
+    (hs : FromActs e acts m ap'.outMsgs) : APKeeps e acts m i u ap' where
   env := ⟨by rw [hk.2.2.2.1]; exact h.env.addr, by rw [hk.2.2.2.2.1]; exact h.env.myAddr,
     by rw [hk.2.2.2.2.2]; exact h.env.myAddrExact, by rw [hk.2.1]; exact h.env.now⟩
   out := hk.1.trans h.out
   value := Nat.le_trans hk.2.2.1 h.value
   balance := Nat.le_trans hb h.balance
+  leaves := (h.leaves.less hb).step hi
   sent := hs
 
 /-- Fields of the phase the messages and the balance do not depend on. -/
-theorem APKeeps.congr {e : Env} {acts : Array (Option OutAction)} {m : Nat} {t : Tx} {ap ap' : ActionPhase}
-    (h : APKeeps e acts m t ap) (h1 : ap'.remainingBalance = ap.remainingBalance) (h2 : ap'.outMsgs = ap.outMsgs) :
-    APKeeps e acts m t ap' :=
-  h.step (SendKeep.refl t) (Nat.le_of_eq h1) (h2 ▸ h.sent)
+theorem APKeeps.congr {e : Env} {acts : Array (Option OutAction)} {m n : Nat} {t : Tx} {ap ap' : ActionPhase}
+    (h : APKeeps e acts m n t ap) (h1 : ap'.remainingBalance = ap.remainingBalance) (h2 : ap'.outMsgs = ap.outMsgs) :
+    APKeeps e acts m n t ap' where
+  env := h.env
+  out := h.out
+  value := h.value
+  balance := h1 ▸ h.balance
+  leaves := h1 ▸ h.leaves
+  sent := h2 ▸ h.sent
+
+/-- An action that is no such reserve and changes nothing of these. -/
+theorem APKeeps.skip {e : Env} {acts : Array (Option OutAction)} {m i : Nat} {t : Tx} {ap ap' : ActionPhase} (h : APKeeps e acts m (i + 1) t ap)
+    (h1 : ap'.remainingBalance = ap.remainingBalance) (h2 : ap'.outMsgs = ap.outMsgs) (hi : ∀ mode x, acts[i]! ≠ some (.reserve mode x)) :
+    APKeeps e acts m i t ap' :=
+  h.step (SendKeep.refl t) (Nat.le_of_eq h1) (fun _ _ ha => absurd ha (hi _ _)) (h2 ▸ h.sent)
+
+/-- With less of the balance left, the message carries no more than that. -/
+theorem SentAs.of_balance {e : Env} {b mode : Nat} {msg : Cell} {o : OutMsg} (h : SentAs { e with balance := b } mode msg o) (hb : b ≤ e.balance) :
+    SentAs e mode msg o ∧ o.value.grams ≤ b := by
+  obtain ⟨m, hp, hh, h1, h2, h3, h4⟩ := h
+  have : HeaderAs e mode o m.info ∧ o.value.grams ≤ b := by
+    cases hm : m.info <;> rw [hm] at hh
+    · obtain ⟨a1, a2, a3, a4, a5, a6⟩ := hh
+      exact ⟨⟨a1, a2, a3, a4, a5, Nat.le_trans a6 hb⟩, a6⟩
+    · obtain ⟨a1, a2, a3⟩ := hh
+      exact ⟨⟨a1, a2, a3⟩, by rw [a3]; exact Nat.zero_le _⟩
+  exact ⟨⟨m, hp, this.1, h1, h2, h3, h4⟩, this.2⟩
 
 theorem actionSendMsg_keeps (t : Tx) (ap : ActionPhase) (sl : SizeLimits) (mode : Nat) (msg : Cell) (redo : Nat) :
-    OKe (fun r : Int × Tx × ActionPhase => ∀ e acts m, APKeeps e acts m t ap → ∀ i, i < m →
-      acts[i]! = some (.sendMsg mode msg) → APKeeps e acts m r.2.1 r.2.2) (t.actionSendMsg ap sl mode msg redo) := by
+    OKe (fun r : Int × Tx × ActionPhase => ∀ e acts m i, APKeeps e acts m (i + 1) t ap → i < m →
+      acts[i]! = some (.sendMsg mode msg) → APKeeps e acts m i r.2.1 r.2.2) (t.actionSendMsg ap sl mode msg redo) := by
   cases hr : t.actionSendMsg ap sl mode msg redo with
   | error _ => trivial
   | ok r =>
-    intro e acts m h i hi ha
-    obtain ⟨h1, h2, h3⟩ := OKe_of (actionSendMsg_out e t ap sl mode msg redo h.env h.value h.balance) hr
-    refine h.step h1 h2 fun x hx => ?_
-    rcases h3 x hx with hx | ⟨o, ho⟩
+    intro e acts m i h hi ha
+    obtain ⟨h1, h2, h3⟩ := OKe_of (actionSendMsg_out { e with balance := ap.remainingBalance } t ap sl mode msg redo
+      ⟨h.env.addr, h.env.myAddr, h.env.myAddrExact, h.env.now⟩ h.value (Nat.le_refl _)) hr
+    refine h.step h1 h2 (fun _ _ ha' => by rw [ha] at ha'; cases ha') fun x hx => ?_
+    rcases h3 x hx with hx | ⟨o, ho, hs⟩
     · exact h.sent x hx
-    · exact ⟨i, hi, mode, msg, ha, o, ho⟩
+    · obtain ⟨hs, hv⟩ := hs.of_balance h.balance
+      exact ⟨i, hi, mode, msg, ha, o, ho, hs, h.leaves.less hv⟩
 
 theorem actionSetCode_keeps (t : Tx) (ap : ActionPhase) (code : Cell) :
-    OKp (fun r : Int × ActionPhase => ∀ e acts m, APKeeps e acts m t ap → APKeeps e acts m t r.2)
-      (t.actionSetCode ap code) := fun _ _ _ h => h.congr rfl rfl
+    OKp (fun r : Int × ActionPhase => ∀ e acts m i, APKeeps e acts m (i + 1) t ap → acts[i]! = some (.setCode code) → APKeeps e acts m i t r.2)
+      (t.actionSetCode ap code) := fun _ _ _ _ h ha => h.skip rfl rfl (fun _ _ h' => by rw [ha] at h'; cases h')
 
 /-- The phase `ap'` has the messages of `ap` and at most its balance. -/
 @[reducible] def ApLess (ap ap' : ActionPhase) : Prop :=
@@ -439,20 +485,25 @@ theorem actionReserve_out (t₀ : Tx) (ap₀ : ActionPhase) (mode : Nat) (value 
     | ((repeat tx_def Nat); have h := (by with_reducible assumption : ApLess ap₀ _).1; omega))
 
 theorem actionChangeLibrary_keeps (t : Tx) (ap : ActionPhase) (sl : SizeLimits) (mode : Nat) (lib : Sum BitString Cell) :
-    OKp (fun r : Int × Tx × ActionPhase => ∀ e acts m, APKeeps e acts m t ap → APKeeps e acts m r.2.1 r.2.2)
-      (t.actionChangeLibrary ap sl mode lib) := by
-  intro e acts m h
+    OKp (fun r : Int × Tx × ActionPhase => ∀ e acts m i, APKeeps e acts m (i + 1) t ap → acts[i]! = some (.changeLibrary mode lib) →
+      APKeeps e acts m i r.2.1 r.2.2) (t.actionChangeLibrary ap sl mode lib) := by
+  intro e acts m i h ha
   obtain ⟨h1, h2, h3⟩ := actionChangeLibrary_out t ap sl mode lib
-  exact h.step h1 h2 (h3 ▸ h.sent)
+  exact h.step h1 h2 (fun _ _ ha' => by rw [ha] at ha'; cases ha') (h3 ▸ h.sent)
 
 theorem actionReserve_keeps (t : Tx) (ap : ActionPhase) (mode : Nat) (value : Currencies) :
-    OKe (fun r : Int × ActionPhase => ∀ e acts m, APKeeps e acts m t ap → APKeeps e acts m t r.2)
-      (t.actionReserve ap mode value) := by
+    OKe (fun r : Int × ActionPhase => ∀ e acts m i, APKeeps e acts m (i + 1) t ap → acts[i]! = some (.reserve mode value) → r.1 = 0 →
+      APKeeps e acts m i t r.2) (t.actionReserve ap mode value) := by
   cases hr : t.actionReserve ap mode value with
   | error _ => trivial
   | ok r =>
-    intro e acts m h
+    intro e acts m i h ha h0
     obtain ⟨h2, h3⟩ := OKe_of (actionReserve_out t ap mode value) hr
-    exact h.step (SendKeep.refl t) h2 (h3 ▸ h.sent)
+    refine h.step (SendKeep.refl t) h2 (fun mode' x ha' hm => ?_) (h3 ▸ h.sent)
+    rw [ha] at ha'
+    cases ha'
+    have := OKe_of (actionReserve_leaves t ap mode value hm) hr h0
+    have := h.balance
+    omega
 
 end TvmLean.Tx

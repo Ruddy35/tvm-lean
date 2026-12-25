@@ -162,7 +162,8 @@ class Answers:
         for place, rule in part.unsafe(who):
             if place in OPEN:
                 paths += [q["id"] for q in self.r["paths"] if (q.get("op") == rule if place == "op" else "op" not in q) and set(q.get("what", [])) & set(what)]
-                text.append(T("But some of this is open to everybody: the operations below.", "Но кое-что из этого открыто для всех: операции ниже.") if place != "bounced" else
+                text.append(T("But for the operations below the tool saw nobody asked for whom the data name: take them as open to everybody until their code is read.",
+                              "Но для операций ниже инструмент не увидел проверки, что пишет кто-то из названных в данных: считайте их открытыми для всех, пока не прочитан их код.") if place != "bounced" else
                             T("But also a message of its own that came back does it: what is in one was not looked at.",
                               "Но это же делает и вернувшееся сообщение самого контракта: что в нём, не проверено."))
                 continue

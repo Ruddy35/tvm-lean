@@ -1,6 +1,7 @@
 import TvmLean.Proofs.Engine.Case
 import TvmLean.Proofs.Engine.Whose
 import TvmLean.Proofs.Engine.Money
+import TvmLean.Proofs.Engine.Words
 import TvmLean.Proofs.Check.Rules
 import TvmLean.Proofs.Check.Standard
 
@@ -189,6 +190,22 @@ def masterFacts (cache : IO.Ref (Std.HashMap Expr (Option String))) (old : Std.H
 /-- Whether the masters are looked for. -/
 def listMasters : MetaM Bool := return engine.masters.get (← getOptions) || (← IO.getEnv "ENGINE_MASTERS").isSome
 
+/-- What a reserve is asked (`ActsBy.hold`): the size of its amount, and that this is the balance before the message at least; else `next`. -/
+def reserved? (p : Expr) (next : Expr → MetaM (Option Expr)) : MetaM (Option Expr) := do
+  if p.isAppOfArity ``LT.lt 4 then
+    for d in ← getLCtx do
+      if !d.isImplementationDetail && d.type == p then return some d.toExpr
+    return ← omegaLinked? p
+  let (``LE.le, #[_, _, a, b]) := p.getAppFnArgs | next p
+  let (``HAdd.hAdd, #[_, _, _, _, v, x]) := b.getAppFnArgs | next p
+  let q ← mkLe (← whnfR a) (← mkAdd (← whnfR v) x)
+  let h ← omegaLinked? q
+  if h.isNone && (← IO.getEnv "ENGINE_MASTERS") == some "2" then
+    logLine s!"[not reserved] {((← ppExpr q).pretty 1000000).take 1500}"
+    for d in ← getLCtx do
+      if !d.isImplementationDetail && (← isProp d.type) && d.type.sizeWithoutSharing < 200 then logLine s!"    [hyp] {((← ppExpr d.type).pretty 1000000).take 300}"
+  return h.map (mkExpectedPropHint · p)
+
 /-- See the module docstring: the prover, and the conditions that tell two states apart when the masters are looked for. `args`: the hints. -/
 def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarId) (goal : Expr) : MetaM ((Expr → MetaM (Option Expr)) × MetaM (Array Expr)) := do
   let cache ← IO.mkRef {}
@@ -210,6 +227,8 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
       if !d.isImplementationDetail && d.type.isAppOfArity ``IntHeader 2 then some (d.type.getArg! 0, d.type.getArg! 1, d.toExpr) else none
     return { e, old := old'.getD (mkConst ``Cell.empty), header? }
   let carried ← IO.mkRef false
+  -- the message sent that is asked of, in words
+  let sent ← IO.mkRef Json.null
   let told (p : Expr) : MetaM (Option Expr) := do
     let p ← instantiateMVars p
     if let some h ← plainly? p then return some h
@@ -229,6 +248,11 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
         if positive s then if let some r ← authorisedBy A (p.getArg! 0) h (← inferType h) then return some r
       return none
     let mut who := #[]
+    let mut either := #[]
+    for (h, s) in facts do
+      if positive s && either.isEmpty then
+        let ty ← inferType h
+        if ty.isAppOfArity ``Or 2 then if let some l ← eitherOf A ty then either := l
     if let some (w, _) ← clockBy A then who := who.push w
     for (h, s) in facts do
       if positive s then who := who ++ (← whoseBy A h (← inferType h)).map (·.1)
@@ -238,14 +262,21 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
       | none => "?"
     let stays ← staysNow.get
     let carries ← carried.get
+    let words ← sent.get
+    let free ← freeNow.get
     let j := Json.mkObj [("what", what),
       ("kind", if (e.getArg! 0).isConstOf ``MsgKind.internal then "int" else if (e.getArg! 0).isConstOf ``MsgKind.external then "ext" else "tt"),
-      ("who", Json.arr (who.filterMap whoJson)), ("facts", toJson (facts.map (·.2))), ("place", ← place.get)] |>.mergeObj <|
-      Json.mkObj (if what == "data" then [("stays", stays)] else if what == "send" then [("carries", toJson carries)] else [])
+      ("who", Json.arr (who.filterMap whoJson)), ("either", Json.arr (either.map fun l => Json.arr (l.filterMap whoJson))), ("facts", toJson (facts.map (·.2))), ("place", ← place.get)] |>.mergeObj <|
+      Json.mkObj (match free with | some why => [("free", Json.str why)] | none => []) |>.mergeObj <|
+      Json.mkObj (if what == "data" then [("stays", if free.isSome then Json.null else stays)] else if what == "send" then [("carries", toJson carries), ("sent", words)] else [])
     let line := s!"[masters] {j.compress}"
     unless (← said.get).contains line do
       said.modify (·.insert line)
       logLine line
+      -- `ENGINE_MASTERS=2`: with the addresses the sender is compared with that are none of the data's, and signatures not read
+      if (← IO.getEnv "ENGINE_MASTERS") == some "2" then
+        for (h, f) in facts do
+          if positive f && ((f.splitOn "not of the data").length > 1 || f.startsWith "signed" && (← whoseBy A h (← inferType h)).isEmpty) then logLine s!"    [address] {((← ppExpr (← inferType h)).pretty 1000000).take 6000}"
       -- `ENGINE_MASTERS=2`: with the other hypotheses of a path of which nothing is known
       if (← IO.getEnv "ENGINE_MASTERS") == some "2" && who.isEmpty then
         for d in ← getLCtx do
@@ -256,14 +287,19 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
   let value ← whnfR (e.getArg! 5)
   let prove (p : Expr) : MetaM (Option Expr) := do
     let p ← instantiateMVars p
-    let (``And, #[a, b]) := p.getAppFnArgs | told p
+    let (``And, #[a, b]) := p.getAppFnArgs | reserved? p told
     let (``Or, #[t, c]) := b.getAppFnArgs | told p
-    let (``Tx.Carries, #[_, mode, msg]) := c.getAppFnArgs | told p
-    let carries : MetaM (Option Expr) := do return (← carriesBy e value mode msg).map (mkApp3 (mkConst ``Or.inr) t c)
+    let (``Or, #[held, c']) := c.getAppFnArgs | told p
+    let (``Tx.Carries, #[_, mode, msg]) := c'.getAppFnArgs | told p
+    let carries : MetaM (Option Expr) := do
+      let some (_, l, r) := held.eq? | return none
+      if l == r then return some (mkApp3 (mkConst ``Or.inr) t c (mkApp3 (mkConst ``Or.inl) held c' (← mkEqRefl l)))
+      return (← carriesBy (← about).header? e value mode msg).map fun h => mkApp3 (mkConst ``Or.inr) t c (mkApp3 (mkConst ``Or.inr) held c' h)
     let more : MetaM (Option Expr) := do return (← told t).map (mkApp3 (mkConst ``Or.inl) t c)
     let hb? ← if ← listMasters then do
         let h ← carries
         carried.set h.isSome
+        sent.set (← messageJson (← about) body mode msg)
         if h.isNone && (← IO.getEnv "ENGINE_MASTERS") == some "2" then
           logLine s!"[not carried] mode {← ppExpr mode} {((← ppExpr msg).pretty 1000000).take 5000}"
         if h.isSome then pure h else more

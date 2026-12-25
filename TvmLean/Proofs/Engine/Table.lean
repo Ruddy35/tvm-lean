@@ -4,6 +4,9 @@ import TvmLean.Proofs.Engine.Run
 import TvmLean.Proofs.Engine.RulesLast
 import TvmLean.Proofs.Engine.RulesFee
 import TvmLean.Proofs.Engine.RulesReverse
+import TvmLean.Proofs.Engine.RulesSize
+import TvmLean.Proofs.Engine.RulesAny
+import TvmLean.Proofs.Engine.RulesHash
 import TvmLean.Proofs.Engine.RulesDex
 import TvmLean.Proofs.Engine.RulesStd
 
@@ -43,17 +46,29 @@ def rCellExt (o : CellExtInstr) : RuleOf (.cellExt o) :=
   match o with
   | .hashbu => ⟨_, hashbu_rule⟩
   | .btos => ⟨_, btos_rule⟩
+  | .cdataSize q => ⟨_, cdataSize_rule q⟩
+  | .sdataSize q => ⟨_, sdataSize_rule q⟩
   | _ => none' _
 
 def rStur (u r q : Bool) (k : Nat) : RuleOf (.stIntFixed u r q k) :=
   match u, r, q with
   | true, true, false => ⟨_, stur_rule k⟩
+  | u, true, false => ⟨_, stIntFixedLe_rule u k⟩
   | _, _, _ => none' _
 
 def rCellOp (o : CellInstr) : RuleOf (.cellOp o) :=
   match o with
   | .sdepth => ⟨_, sdepth_rule⟩
   | .strefR q => match q with | false => ⟨_, strefR_rule⟩ | true => none' _
+  | .sdSubstr => ⟨_, sdSubstr_rule⟩
+  | .sdCntTrail1 => ⟨_, sdCntTrail1_rule⟩
+  | .sskipfirst => ⟨_, sskipfirst_rule⟩
+  | .scutlast => ⟨_, scutlast_rule⟩
+  | .scutfirst => ⟨_, scutfirst_rule⟩
+  | .split q => match q with | false => ⟨_, split_rule⟩ | true => none' _
+  | .pldRefVar => ⟨_, pldRefVar_rule⟩
+  | .chashIX => ⟨_, chashIX_rule⟩
+  | .brefs => ⟨_, brefs_rule⟩
   | _ => none' _
 
 def rDivMod (d : Nat) (r : Int) (a q : Bool) : RuleOf (.divMod d r a q) :=
@@ -69,6 +84,8 @@ def rMulDivMod (d : Nat) (r : Int) (a q : Bool) : RuleOf (.mulDivMod d r a q) :=
 def rTonEnv (o : TonEnvInstr) : RuleOf (.tonEnvOp o) :=
   match o with
   | .now => ⟨_, now_rule⟩
+  | .gasConsumed => ⟨_, gasConsumed_rule⟩
+  | .prevBlocksInfoTuple => ⟨_, prevBlocks_rule⟩
   | .getParam i => ⟨_, getParam_rule i⟩
   | .accept => ⟨_, accept_rule⟩
   | .balance => ⟨_, balance_rule⟩
@@ -106,6 +123,7 @@ def rCrypto (o : CryptoInstr) : RuleOf (.cryptoOp o) :=
   | .chkSignU => ⟨_, chkSignU_rule⟩
   | .hashCU => ⟨_, hashCU_rule⟩
   | .chkSignS => ⟨_, chkSignS_rule⟩
+  | .hashExt h a r => match h, a with | 0, false => ⟨_, hashExt_rule r⟩ | _, _ => none' _
   | _ => none' _
 
 def rSetcp (k : Int) : RuleOf (.setcp k) :=
@@ -131,6 +149,17 @@ def rTuple (o : TupleInstr) : RuleOf (.tupleOp o) := match o with
   | .mktuple n => ⟨_, mktuple_rule n⟩
   | .untuple n => ⟨_, untuple_rule n⟩
   | .index k => ⟨_, index_rule k⟩
+  | .index2 i j => ⟨_, index2_rule i j⟩
+  | .index3 i j k => ⟨_, index3_rule i j k⟩
+  | .indexQ k => ⟨_, indexQ_rule k⟩
+  | .indexVar => ⟨_, indexVar_rule⟩
+  | .setIndex k => ⟨_, setIndex_any k⟩
+  | .setIndexVar => ⟨_, setIndexVar_rule⟩
+  | .tlen => ⟨_, tlen_rule⟩
+  | .qtlen => ⟨_, qtlen_rule⟩
+  | .last => ⟨_, last_rule⟩
+  | .tpush => ⟨_, tpush_any⟩
+  | .tpop => ⟨_, tpop_any⟩
   | _ => none' _
 
 def rThrowAny (p c t : Bool) : RuleOf (.throwAny p c t) := match p with
@@ -167,12 +196,13 @@ def rContExt (o : ContExtInstr) : RuleOf (.contExt o) :=
   | .repeat a => rRepeat a
   | .jmpDict k => ⟨_, jmpDict_rule k⟩
   | .againEnd a => rAgainEnd a
+  | .pow2 => ⟨_, pow2_rule⟩
   | _ => none' _
 
 def rLoadInt (u p q : Bool) (k : Nat) : RuleOf (.loadInt u p q k) :=
   match q with
   | false => ⟨_, loadInt_rule u p k⟩
-  | true => none' _
+  | true => ⟨_, loadIntQ_rule u p k⟩
 
 def rLddict (p q : Bool) : RuleOf (.lddict p q) :=
   match q with
@@ -351,6 +381,18 @@ noncomputable def rules (i : Instr) : RuleOf i :=
   | .stb r q => match q with | false => ⟨_, stb_rule r⟩ | true => none' _
   | .tonEnvOp o => rTonEnv o
   | .cryptoOp o => rCrypto o
+  | .loadIntVar u p q => match q with | false => ⟨_, loadIntVar_rule u p⟩ | true => none' _
+  | .stIntVar u r q => match q with | false => ⟨_, stIntVar_rule u r⟩ | true => none' _
+  | .lshift => ⟨_, lshift_rule⟩
+  | .rshift => ⟨_, rshift_rule⟩
+  | .sgn => ⟨_, sgn_rule⟩
+  | .bbits => ⟨_, bbits_rule⟩
+  | .ubitsize q => match q with | false => ⟨_, ubitsize_rule⟩ | true => none' _
+  | .stSame => ⟨_, stSame_rule⟩
+  | .stOnes => ⟨_, stOnes_rule⟩
+  | .sdCntLead0 => ⟨_, sdCntLead0_rule⟩
+  | .sdempty => ⟨_, sdempty_rule⟩
+  | .endcst => ⟨_, endcst_rule⟩
   | i => none' i
 
 noncomputable def table : Table := { w := fun i => (rules i).w, ok := fun i => (rules i).ok }

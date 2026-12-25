@@ -289,7 +289,66 @@ def plainly? (p : Expr) : MetaM (Option Expr) := do
     q := q'.headBeta
   return none
 
-/-- A proof of `A e`, `A` the predicate of the action lists (`SafeActs`, `Acts K`, `ActsBy S C M sent`), by the actions `e` is written as, the
+/-- The most that is known of the action list `e` of what `ActsBy S C M R` (`K`: these four) says: whether there is a reserve of the balance before in it, whether it
+has a message, and the proof of `ActsBy S C M R held sent e`; `prove`: of what is asked of a message, a code, a reserve. -/
+def actsBy? (prove : Expr → MetaM (Option Expr)) (K : Array Expr) (e : Expr) : (fuel : Nat := 1000) → MetaM (Option (Bool × Bool × Expr))
+  | 0 => return none
+  | fuel + 1 => do
+    let c (n : Name) (as : Array Expr) : Expr := mkAppN (mkConst n) (K ++ as)
+    let bool (b : Bool) : Expr := mkConst (if b then ``Bool.true else ``Bool.false)
+    let mut best : Option (Bool × Bool × Expr) := none
+    for d in ← getLCtx do
+      if d.isImplementationDetail || !d.type.isAppOfArity ``ActsBy 7 then continue
+      let a := d.type.getAppArgs
+      if a[6]! == e && a[0:4].toArray == K then
+        let (held, sent) := (a[4]!.isConstOf ``Bool.true, a[5]!.isConstOf ``Bool.true)
+        if best.all fun (h, s, _) => (held || !h) && (!sent || s) then best := some (held, sent, d.toExpr)
+    if best.isSome then return best
+    match e.getAppFnArgs with
+    | (``OutAction.sendMsg, #[m, p, msg]) =>
+      let some (held, sent, h) ← actsBy? prove K p fuel | return none
+      let fresh ← mkEq (bool sent) (bool false)
+      let some hm ← if sent then (do return (← prove K[2]!).map fun h => mkApp3 (mkConst ``Or.inr) fresh K[2]! h)
+        else (do return some (mkApp3 (mkConst ``Or.inl) fresh K[2]! (← mkEqRefl (bool false)))) | return none
+      let mode ← mkAppM ``HMod.hMod #[m, toExpr 256]
+      let some hs ← prove (mkApp3 K[0]! (bool held) mode msg).headBeta | return none
+      return some (held, true, c ``ActsBy.send #[bool held, bool sent, p, m, msg, hs, hm, h])
+    | (``OutAction.reserve, #[m, x, p]) =>
+      let some (held, sent, h) ← actsBy? prove K p fuel | return none
+      unless held do
+        if let some (hx, hm, hr) ← holds? prove m x (mkApp K[3]! x).headBeta then
+          return some (true, sent, c ``ActsBy.hold #[bool held, bool sent, p, m, x, hx, hm, hr, h])
+      return some (held, sent, c ``ActsBy.reserve #[bool held, bool sent, p, m, x, h])
+    | (``OutAction.reserveExtra, #[m, x, p, extra]) =>
+      return (← actsBy? prove K p fuel).map fun (held, sent, h) => (held, sent, c ``ActsBy.reserveExtra #[bool held, bool sent, p, m, x, extra, h])
+    | (``OutAction.setCode, #[p, code]) =>
+      let some (held, sent, h) ← actsBy? prove K p fuel | return none
+      let some hc ← prove (mkApp K[1]! code).headBeta | return none
+      return some (held, sent, c ``ActsBy.setCode #[bool held, bool sent, p, code, hc, h])
+    | (``Cell.empty, _) | (``emptyActs, _) => return some (false, false, c ``ActsBy.empty #[])
+    | _ =>
+      -- a list of which nothing is known (out of a message): by those who may send and install whatever they want; not a variable, that of a handler
+      -- before it restores its registers
+      if e.isFVar then return none
+      if (← IO.getEnv "ENGINE_MASTERS") == some "2" then logLine s!"[list] {((← ppExpr e).pretty 1000000).take 1500}"
+      let some hs ← withLocalDeclD `held (mkConst ``Bool) fun held => withLocalDeclD `mode (mkConst ``Nat) fun mode => withLocalDeclD `msg (mkConst ``Cell) fun msg => do
+        (← prove (mkApp3 K[0]! held mode msg).headBeta).mapM (mkLambdaFVars #[held, mode, msg] ·) | return none
+      let some hc ← withLocalDeclD `code (mkConst ``Cell) fun code => do (← prove (mkApp K[1]! code).headBeta).mapM (mkLambdaFVars #[code] ·) | return none
+      let some hm ← prove K[2]! | return none
+      return some (false, true, c ``ActsBy.any #[e, hs, hc, hm])
+where
+  /-- That a reserve of `x` with the mode `m` is one of those asked, `r`. -/
+  holds? (prove : Expr → MetaM (Option Expr)) (m x r : Expr) : MetaM (Option (Expr × Expr × Expr)) := do
+    let some k ← getNatValue? m | return none
+    unless k % 256 == 0 || k % 256 == 2 do return none
+    let nat (a : Nat) := toExpr a
+    let size ← mkAppM ``HDiv.hDiv #[← mkAppM ``HAdd.hAdd #[mkApp (mkConst ``natLenBits) x, nat 7], nat 8]
+    let some hx ← prove (← mkAppM ``LT.lt #[size, nat 16]) | return none
+    let low ← mkAppM ``HMod.hMod #[m, nat 256]
+    let some hr ← prove r | return none
+    return some (hx, ← mkDecideProof (← mkAppM ``Or #[← mkEq low (nat 0), ← mkEq low (nat 2)]), hr)
+
+/-- A proof of `A e`, `A` the predicate of the action lists (`SafeActs`, `Acts K`, `ActsBy S C M R held sent`), by the actions `e` is written as, the
 hypotheses, a walk over the list that is at its end; `prove`: of what is asked of a message or a code. -/
 def acts? (prove : Expr → MetaM (Option Expr)) (A e : Expr) : (fuel : Nat := 1000) → MetaM (Option Expr)
   | 0 => return none
@@ -303,33 +362,15 @@ def acts? (prove : Expr → MetaM (Option Expr)) (A e : Expr) : (fuel : Nat := 1
           if let some h ← walkEnd? x then return some (mkApp d.toExpr h)
     let K := A.getAppArgs
     let safe := A.isConstOf ``SafeActs
-    if A.isAppOfArity ``ActsBy 4 then
-      -- `ActsBy S C M sent`: with `sent` also a list without a message will do
-      let c (n : Name) (as : Array Expr) : Expr := mkAppN (mkConst n) (K[0:3].toArray ++ as)
-      let sent := K[3]!
-      let none' := mkApp A.appFn! (mkConst ``Bool.false)
-      if sent.isConstOf ``Bool.true then
-        if let some h := (← getLCtx).findDecl? fun d => if !d.isImplementationDetail && d.type == mkApp none' e then some d.toExpr else none then
-          return some (c ``ActsBy.weaken #[e, h])
-      match e.getAppFnArgs with
-      | (``OutAction.sendMsg, #[m, p, msg]) =>
-        unless sent.isConstOf ``Bool.true do return none
-        let first ← acts? prove none' p fuel
-        let some h ← if first.isSome then pure first else acts? prove A p fuel | return none
-        let before := if first.isSome then mkConst ``Bool.false else sent
-        let fresh ← mkEq before (mkConst ``Bool.false)
-        let some hm ← if first.isSome then pure (some (mkApp3 (mkConst ``Or.inl) fresh K[2]! (← mkEqRefl before)))
-          else (← prove K[2]!).mapM fun h => pure (mkApp3 (mkConst ``Or.inr) fresh K[2]! h) | return none
-        let mode ← mkAppM ``HMod.hMod #[m, toExpr 256]
-        return (← prove (mkApp2 K[0]! mode msg).headBeta).map fun hs => c ``ActsBy.send #[before, p, m, msg, hs, hm, h]
-      | (``OutAction.reserve, #[m, x, p]) => return (← acts? prove A p fuel).map fun h => c ``ActsBy.reserve #[sent, p, m, x, h]
-      | (``OutAction.setCode, #[p, code]) =>
-        let some h ← acts? prove A p fuel | return none
-        return (← prove (mkApp K[1]! code).headBeta).map fun hc => c ``ActsBy.setCode #[sent, p, code, hc, h]
-      | (``Cell.empty, _) | (``emptyActs, _) =>
-        let h := c ``ActsBy.empty #[]
-        return some (if sent.isConstOf ``Bool.true then c ``ActsBy.weaken #[mkConst ``Cell.empty, h] else h)
-      | _ => return none
+    if A.isAppOfArity ``ActsBy 6 then
+      let some (held, sent, h) ← actsBy? prove (K[0:4].toArray) e | return none
+      -- with less known of it
+      let c (n : Name) (as : Array Expr) : Expr := mkAppN (mkConst n) (K[0:4].toArray ++ as)
+      let (no, yes) := (mkConst ``Bool.false, mkConst ``Bool.true)
+      let asked (b : Expr) := b.isConstOf ``Bool.true
+      if asked K[4]! && !held || !asked K[5]! && sent then return none
+      let h := if held && !asked K[4]! then c ``ActsBy.forget #[if sent then yes else no, e, h] else h
+      return some (if !sent && asked K[5]! then c ``ActsBy.weaken #[if asked K[4]! then yes else no, e, h] else h)
     unless safe || A.isAppOfArity ``Acts 1 do return none
     let c (s a : Name) : Expr := mkAppN (mkConst (if safe then s else a)) K
     match e.getAppFnArgs with
@@ -358,6 +399,8 @@ def keepProof (cx : Cx) (p e : Expr) : EM Expr := do
           if !d.isImplementationDetail && d.type == .forallE `h (mkApp (mkConst ``SafeActs) y) b .default then
             if let some f ← walkStep? y c then return f d.toExpr
   if let some (q, f) := cx.data? then
+    -- (of the rule `Tx.Guarded`: what it asks of the data itself)
+    if q == p && q.isLambda && q.bindingBody!.isAppOf ``GuardData then return ← leaf cx .done ty
     if q == p then return f e (← leaf cx .done (mkApp4 (mkConst ``AtEnd) cx.Γ (toExpr (-1 : Int)) e (mkConst ``Cell.empty)))
   leaf cx .side ty
 
@@ -668,7 +711,7 @@ def close (cx : Cx) (p : Expr) (fork : Bool := false) (fuel : Nat := 100000) : E
       let h ← close cx (.forallE `h (← mkEq o (mkApp (mkConst ``Option.none [0]) α)) g .default) true fuel
       if cx.terms then if let (``dictRef, #[c, p, r]) := o.getAppFnArgs then
         let .forallE _ _ body _ ← inferType (mkApp5 (mkConst ``opt_cases_ref) f g c p r) | throwError "engine: opt_cases_ref"
-        let .forallE _ ty _ _ := body | throwError "engine: opt_cases_ref"
+        let .forallE _ (.forallE _ ty _ _) _ _ := body | throwError "engine: opt_cases_ref"
         let some (_, _, some') := ty.eq? | throwError "engine: opt_cases_ref"
         let h' ← close cx (.forallE `h (← mkEq o some') (.app f some'.appArg!) .default) true fuel
         return mkApp7 (mkConst ``opt_cases_ref) f g c p r h h'
@@ -1164,11 +1207,12 @@ def Solver.told (S : Solver) (cx : Cx) (g : MVarId) : TacticM Unit := g.withCont
     discard <| S.keeps? cx (s.getArg! 5)
   if (s.getArg! 6).isAppOf ``OutAction.sendMsg || (s.getArg! 6).isAppOf ``OutAction.setCode then discard <| acts? cx.prove cx.acts (s.getArg! 6)
 
-/-- The most that is known of an action list of what is asked of it: that it has no message yet (`ActsBy`), else what is asked. -/
+/-- The most that is known of an action list of what is asked of it: that it has no message yet, a reserve (`ActsBy`), else what is asked. -/
 def actsMost? (cx : Cx) (c5 : Expr) : MetaM (Option (Expr × Expr)) := do
-  if cx.acts.isAppOfArity ``ActsBy 4 then
-    let A := mkApp cx.acts.appFn! (mkConst ``Bool.false)
-    if let some h ← acts? cx.prove A c5 then return some (A, h)
+  if cx.acts.isAppOfArity ``ActsBy 6 then
+    let K := cx.acts.getAppArgs[0:4].toArray
+    let bool (b : Bool) : Expr := mkConst (if b then ``Bool.true else ``Bool.false)
+    return (← actsBy? cx.prove K c5).map fun (held, sent, h) => (mkAppN (mkConst ``ActsBy) (K ++ #[bool held, bool sent]), h)
   return (← acts? cx.prove cx.acts c5).map (cx.acts, ·)
 
 /-- The code about to run and all that is left as it is by a generalization. -/
@@ -1329,7 +1373,23 @@ def solveAll (S : Solver) (l : List Leaf) (fuel : Nat) : TacticM Bool := do
     let ok ← match l.kind with
       | .later => do
         if S.eager then S.told l.cx l.goal
-        solve S l.cx l.goal fuel
+        let mctx ← getMCtx
+        let before := (← S.reports.get).size
+        let ok ← solve S l.cx l.goal fuel
+        if ok || S.inGeneral || !S.eager then pure ok else
+        -- what is not shown of this run may not be asked of it
+        let whys := (← S.reports.get)[before:].toArray
+        let why ← match whys[0]? with
+          | some r => pure (((← r.msg.toString).trim.replace "path: " "").take 300)
+          | none => pure "not shown"
+        let after ← getMCtx
+        setMCtx mctx
+        if (← S.blocked why l.cx l.goal).isEmpty then
+          S.reports.modify (·.extract 0 before)
+          pure true
+        else
+          setMCtx after
+          pure false
       | .turn => do
         let mut ok := true
         for g in ← S.turn l.goal do ok := (← solveTurn S (← l.cx.at g) g fuel) && ok

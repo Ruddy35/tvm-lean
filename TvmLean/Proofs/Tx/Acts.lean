@@ -116,6 +116,8 @@ inductive Acts (K : Cell → Prop) : Cell → Prop
   | sendTag {c : Cell} : c.bits.extract 0 32 = natToBits 0x0ec3c86d 32 → Acts K c.refs[0]! → Acts K c
   /-- The end of a list, as in `SafeActs.terminal`. -/
   | terminal {c : Cell} : Tx.Terminal c → Acts K c
+  /-- Any list, if `K` holds of every code. -/
+  | any {c : Cell} : (∀ code, K code) → Acts K c
 
 /-- An action list that is not `SETCODE` at its first node and whose first reference is `prev`: a
 `SETCODE` in it is one of `prev`. -/
@@ -169,6 +171,7 @@ theorem Acts.code_of_installs {K : Cell → Prop} {c5 c : Cell} (h : Acts K c5) 
   | terminal ht =>
     obtain ⟨i, hi, _⟩ := hin
     exact absurd ht (hi 0 (Nat.zero_le _))
+  | any h => exact h _
 
 /-- An action list of `Acts` whose `SETCODE`s are excluded has none. -/
 theorem Acts.noSetCode {c5 : Cell} (h : Acts (fun _ => False) c5) : Tx.NoSetCode c5 := by
@@ -189,6 +192,7 @@ theorem Acts.noSetCode {c5 : Cell} (h : Acts (fun _ => False) c5) : Tx.NoSetCode
   | terminal ht =>
     obtain ⟨i, hi, _⟩ := hin
     exact absurd ht (hi 0 (Nat.zero_le _))
+  | any h => exact h Cell.empty
 
 /-- A list of `SENDRAWMSG` and `RAWRESERVE` actions is one of `Acts K`, whatever `K`. -/
 theorem SafeActs.acts {K : Cell → Prop} {c5 : Cell} (h : SafeActs c5) : Acts K c5 := by
@@ -211,5 +215,6 @@ theorem Acts.mono {K K' : Cell → Prop} (hk : ∀ c, K c → K' c) {c5 : Cell} 
   | changeLib m hash _ ih => exact Acts.changeLib m hash ih
   | sendTag htag _ ih => exact Acts.sendTag htag ih
   | terminal ht => exact Acts.terminal ht
+  | any h => exact Acts.any fun c => hk c (h c)
 
 end TvmLean
