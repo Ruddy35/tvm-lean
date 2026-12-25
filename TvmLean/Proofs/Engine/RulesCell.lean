@@ -146,7 +146,7 @@ theorem ldref_rule : Rule .ldref wLdref := by
   exact Out.pushLast (K := K) hK hh (.slice c b o (r + 1)) rfl (by simpa only [setStack_setStack, setStack_stack] using hw hb)
 
 /-- `CTOS`. -/
-def wCtos : Wp := fun _ K _ s => popCellK s.stack fun c l => ∀ c', Loaded c c' → K (s.setStack (.slice c' 0 0 0 :: l))
+def wCtos : Wp := fun Γ K _ s => popCellK s.stack fun c l => ∀ c', Loaded Γ.libs Γ.gv c c' → K (s.setStack (.slice c' 0 0 0 :: l))
 
 theorem ctos_rule : Rule .ctos wCtos := by
   rule_start

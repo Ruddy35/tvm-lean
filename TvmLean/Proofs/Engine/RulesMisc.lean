@@ -21,7 +21,7 @@ theorem pushRef_rule (c : Cell) : Rule (.pushRef c) (wPushVal (.cell c)) := by
   rule_start
   exact Out.pushLast (K := K) hK h (.cell c) rfl hw
 
-def wPushRefSlice (c : Cell) : Wp := fun _ K _ s => ∀ c', Loaded c c' → K (s.setStack (.slice c' 0 0 0 :: s.stack))
+def wPushRefSlice (c : Cell) : Wp := fun Γ K _ s => ∀ c', Loaded Γ.libs Γ.gv c c' → K (s.setStack (.slice c' 0 0 0 :: s.stack))
 theorem pushRefSlice_rule (c : Cell) : Rule (.pushRefSlice c) (wPushRefSlice c) := by
   rule_start
   refine Out.bind (Out.loadAny h c fun c' y hl hh => ?_)

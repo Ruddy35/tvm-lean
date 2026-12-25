@@ -1,4 +1,5 @@
 import TvmLean.Proofs.Engine.Search
+import TvmLean.Proofs.Engine.Kept
 import TvmLean.Proofs.Engine.Fallback
 import TvmLean.Proofs.Engine.EndLemmas
 
@@ -65,14 +66,45 @@ def stackElems (a : Expr) (fuel : Nat := 1000) : MetaM (Array Expr) := do
     if a' != a then return ← stackElems a' fuel
     throwError "engine: the stack is not written out: {a}"
 
-/-- What the context `Γ` asks of the action list, if that is `SafeActs` or `Acts K` whatever the data are. -/
-def actsPred? (Γ : Expr) : Option Expr := do
-  if Γ.isAppOf ``keepsCtx then return mkConst ``SafeActs
+/-- What the rule `Tx.Guarded` a context `Γ` asks for is about: `k`, `F`, `M`, `D`, `S`, `T`, `K`, `e`, the data `old`. -/
+def guard? (Γ : Expr) : Option (Array Expr) := do
   guard (Γ.isAppOf ``keepsActsCtx)
   let .lam _ _ (.lam _ _ b _) _ := Γ.getArg! 1 | none
+  let (``And, #[a, r]) := b.headBeta.getAppFnArgs | none
+  let a := a.headBeta
+  let r := r.headBeta
+  guard (a.isAppOfArity ``Acts 2 && a.appArg! == .bvar 0 && !a.appFn!.hasLooseBVars)
+  guard (r.isAppOfArity ``Tx.Guarded 10 && r.appArg! == .bvar 0 && r.appFn!.appArg! == .bvar 1 && !r.appFn!.appFn!.hasLooseBVars)
+  return #[a.appFn!.appArg!] ++ r.getAppArgs[0:8].toArray
+
+/-- For the rule `Tx.Guarded` a general state keeps what says whom the message is of: slices and cells, short numbers read (the operation, the flags), keys and hashes, the truth of comparisons of slices and of signatures; amounts and counters are any. -/
+def guardStays (v : Expr) : Bool :=
+  let short (e : Expr) : Bool := match e.getAppFnArgs with
+    | (``Int.ofNat, #[x]) => match x.getAppFnArgs with
+      | (``bitsToNat, #[b]) => match b.getAppFnArgs with
+        | (``Slice.readBits, #[_, n]) => (n.nat?.getD 1000) ≤ 32 || n.nat? == some 256
+        | _ => false
+      | (``cellHash, _) => true
+      | _ => false
+    | _ => false
+  match v.getAppFnArgs with
+  | (``SVal.int, #[n]) => short n
+  | (``SVal.flag, #[p, _]) => (p.find? fun x => x.isAppOf ``BEq.beq || x.isAppOf ``chkSignU || x.isAppOf ``chkSignS || short x).isSome
+  | (``SVal.tuple, _) => false
+  | _ => true
+
+/-- What the context `Γ` asks of the action list, if that is `SafeActs`, `Acts K` or `GuardActs S K e old` whatever the data are. -/
+def actsPred? (Γ : Expr) : MetaM (Option Expr) := do
+  if Γ.isAppOf ``keepsCtx then return some (mkConst ``SafeActs)
+  if let some a := guard? Γ then
+    -- `GuardActs`, unfolded
+    let some A ← delta? (mkAppN (mkConst ``GuardActs) #[a[4]!, a[5]!, a[6]!, a[7]!, a[8]!]) | return none
+    return some A
+  unless Γ.isAppOf ``keepsActsCtx do return none
+  let .lam _ _ (.lam _ _ b _) _ := Γ.getArg! 1 | return none
   let b := b.headBeta
-  guard (b.isAppOfArity ``Acts 2 && b.appArg! == .bvar 0 && !b.appFn!.hasLooseBVars)
-  return b.appFn!
+  unless b.isAppOfArity ``Acts 2 && b.appArg! == .bvar 0 && !b.appFn!.hasLooseBVars do return none
+  return some b.appFn!
 
 /-- The current goal by the engine, what the search leaves by `S`; whether nothing is left. -/
 def engineCore (S : Solver) : TacticM Bool := withMainContext do
@@ -135,16 +167,20 @@ def engineCore (S : Solver) : TacticM Bool := withMainContext do
   omegaMs.set 0
   timers.set {}
   -- the data that a loop keeps: the invariant itself, where nothing is asked of the actions that depends on the data
-  let acts? := actsPred? Γ
-  let data? := acts?.map fun _ =>
-    let q := .lam `c (mkConst ``Cell) (mkApp (Γ.getArg! 0) (mkApp2 (mkConst ``Option.some [0]) (mkConst ``Cell) (.bvar 0))) .default
-    let lem := if Γ.isAppOf ``keepsCtx then ``atEnd_data else ``atEndActs_data
-    (q, fun c h => mkAppN (mkConst lem) (Γ.getAppArgs ++ #[c, h]))
+  let acts? ← actsPred? Γ
+  let data? := acts?.map fun _ => match guard? Γ with
+    | some a =>
+      let q := .lam `c (mkConst ``Cell) (mkAppN (mkConst ``GuardData) #[Γ.getArg! 0, a[1]!, a[2]!, a[3]!, a[7]!, a[8]!, .bvar 0]) .default
+      (q, fun c h => mkAppN (mkConst ``atEndGuard_data) (#[Γ.getArg! 0] ++ a ++ Γ.getAppArgs[2:].toArray ++ #[c, h]))
+    | none =>
+      let q := .lam `c (mkConst ``Cell) (mkApp (Γ.getArg! 0) (mkApp2 (mkConst ``Option.some [0]) (mkConst ``Cell) (.bvar 0))) .default
+      let lem := if Γ.isAppOf ``keepsCtx then ``atEnd_data else ``atEndActs_data
+      (q, fun c h => mkAppN (mkConst lem) (Γ.getAppArgs ++ #[c, h]))
   let roots := (← getLCtx).getFVarIds.foldl (·.insert ·) ({} : Std.HashSet FVarId)
   let anyData ← match data? with
     | some (q, _) => withLocalDeclD `c (mkConst ``Cell) fun c => return (← plainly? (q.beta #[c])).isSome
     | none => pure false
-  let cx : Cx := { Γ, hΓ, n, key, anyData, read := S.read, steps := engine.steps.get (← getOptions), data?, roots, acts := acts?.getD (mkConst ``SafeActs) }
+  let cx : Cx := { Γ, hΓ, n, key, anyData, read := S.read, prove := S.prove, terms := (guard? Γ).isSome, stays := if (guard? Γ).isSome then guardStays else fun _ => true, steps := engine.steps.get (← getOptions), data?, roots, acts := acts?.getD (mkConst ``SafeActs) }
   let g0 ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Later) Γ n s0)
   let ok ← solve S cx g0.mvarId! 100000
   let pf := g0
@@ -210,10 +246,35 @@ def withOwn (S : Check.StepSimp) (names : Array Name) : MetaM Check.StepSimp := 
   for n in names do thms ← thms.addConst n
   return { S with ctx := S.ctx.setSimpTheorems (S.ctx.simpTheorems.push thms) }
 
+/-- What stays of the data in the new data asked about last, for the log (`[masters]`). -/
+initialize staysNow : IO.Ref Json ← IO.mkRef .null
+
+/-- A proof of `∀ s ∈ F, s.Same new old ∨ told`: the data as they were, told by a master, or each of the fields put back. -/
+def fieldsKept? (prove : Expr → MetaM (Option Expr)) (F told old new : Expr) : MetaM (Option Expr) := do
+  if new == old then return some (mkApp3 (mkConst ``fields_same) F told old)
+  let nil := F.isAppOf ``List.nil
+  if !nil then if let some h ← prove told then return some (mkAppN (mkConst ``fields_told) #[F, told, new, old, h])
+  let S ← if nil && !(← logging) then pure {} else staysOf old new
+  if ← logging then
+    let parts (l : Array Tx.Part) : Json := (placeJson ⟨l.toList, .msgAddr⟩).getObjValD "after"
+    staysNow.set (Json.mkObj [("addrs", Json.arr (S.addrs.map (parts ·.1))), ("nums", Json.arr (S.nums.map fun x => Json.arr #[parts x.1, toJson x.2.1])), ("rest", (S.rest?.map (parts ·.1)).getD .null)])
+  let rec go (l : Expr) : (fuel : Nat) → Option Expr
+    | 0 => none
+    | fuel + 1 => do
+      match l.getAppFnArgs with
+      | (``List.nil, _) => return mkApp3 (mkConst ``fields_nil) told new old
+      | (``List.cons, #[_, p, l]) =>
+        let after ← partsOf (p.getArg! 0)
+        let [part] ← partsOf (mkApp3 (mkConst ``List.cons [0]) (mkConst ``Tx.Part) (p.getArg! 1) (mkApp (mkConst ``List.nil [0]) (mkConst ``Tx.Part))) | none
+        let h ← S.same? after part
+        return mkAppN (mkConst ``fields_cons) #[p, l, told, new, old, h, ← go l fuel]
+      | _ => none
+  return go F 1000
+
 /-- The end of a path: `Γ.End ec c4 c5`, or `Γ.Com c4 c5`: at once, if the action list and the data are known; else simplified by
 the lemmas of the steps, closed by `commitPath`. `S`: of all the definitions of the rules; `SH`: of `Fits` alone, for the conditions
 of the path. -/
-def closeEnd (S SH : Check.StepSimp) (all : Bool) (old : Std.HashSet FVarId) (g : MVarId) (args : Array Syntax) : TacticM (Option MessageData) :=
+def closeEnd (prove : Expr → MetaM (Option Expr)) (S SH : Check.StepSimp) (all : Bool) (old : Std.HashSet FVarId) (g : MVarId) (args : Array Syntax) : TacticM (Option MessageData) :=
     g.withContext do
   let ty ← instantiateMVars (← g.getType)
   let commit := ty.isAppOf ``AtCom
@@ -227,9 +288,35 @@ def closeEnd (S SH : Check.StepSimp) (all : Bool) (old : Std.HashSet FVarId) (g 
   -- the arguments of the context, then `ec` (not at a `COMMIT`), `c4`, `c5`
   let targs := Γargs ++ ty.getAppArgs[1:].toArray
   -- the action list by its actions, without a look at the messages
-  let acts? ← match actsPred? (ty.getArg! 0) with
-    | some A => acts? A c5
+  let acts? ← match ← actsPred? (ty.getArg! 0) with
+    | some A => acts? prove A c5
     | none => pure none
+  -- the rule of the masters: the data as they were, or told by one of them
+  if let some a := guard? (ty.getArg! 0) then
+    let some h5 := acts? | return some m!"  path: {Check.notShown}{if commit then "a COMMIT" else "a normal exit"}: its list of actions is not one the code puts together action by action (it may come from the message), or \
+      nothing shows who told it to send or to install a code"
+    let P := Γargs[0]!
+    let what := if commit then "a COMMIT" else "a normal exit"
+    let old := a[8]!
+    let guarded := mkAppN (mkConst ``GuardData) #[P, a[1]!, a[2]!, a[3]!, a[7]!, old, c4]
+    let h4? : Except String Expr ← ExceptT.run (m := MetaM) do
+      if let some d := (← getLCtx).findDecl? fun d => if !d.isImplementationDetail && d.type == guarded then some d.toExpr else none then return d
+      let some hp ← shown? (mkApp P some4) | throwThe String "the invariant"
+      let same ← mkEq c4 old
+      let auth := mkApp3 (mkConst ``Tx.Authorised) a[3]! a[7]! old
+      let some hf ← fieldsKept? prove a[1]! (mkApp3 (mkConst ``Tx.Authorised) a[2]! a[7]! old) old c4 | throwThe String "a field changed without a master"
+      let some hd ← if c4 == old then pure (some (mkApp3 (mkConst ``Or.inl) same auth (← mkEqRefl c4)))
+          else (← prove auth).mapM fun h => pure (mkApp3 (mkConst ``Or.inr) same auth h) | throwThe String "new data without a master"
+      let hr := mkApp4 (mkConst ``And.intro) (← inferType hf) (mkOr same auth) hf hd
+      return mkApp4 (mkConst ``And.intro) (mkApp P some4) (← inferType hr) hp hr
+    let h4 ← match h4? with
+      | .ok h => pure h
+      | .error why => return some m!"  path: {Check.notShown}{what}: {why}"
+    let k := a[0]!
+    let hk := Expr.lam `c (mkConst ``Cell) (mkConst ``True.intro) .default
+    let hk := mkExpectedPropHint hk (.forallE `c (mkConst ``Cell) (mkApp k (.bvar 0)) .default)
+    g.assign (mkAppN (mkConst (if commit then ``atCom_guard else ``atEnd_guard)) (#[P] ++ a ++ targs[2:].toArray ++ #[hk, h5, h4]))
+    return none
   let both := match plain, commit with
     | true, false => ``atEnd_both | true, true => ``atCom_both | false, false => ``atEndActs_both | false, true => ``atComActs_both
   if let some h := acts? then
@@ -249,6 +336,23 @@ def closeEnd (S SH : Check.StepSimp) (all : Bool) (old : Std.HashSet FVarId) (g 
         | true, false => ``atEnd_keeps | true, true => ``atCom_keeps | false, false => ``atEnd_keepsActs | false, true => ``atCom_keepsActs)) targs) g1)
   closeGoal S SH all old commit args g1.mvarId! 8
 where
+  /-- A proof of `p` seen at once; of an equation also by evaluation of its sides, itself or a hypothesis. -/
+  shown? (p : Expr) : MetaM (Option Expr) := do
+    if let some h ← plainly? p then return some h
+    let mut q := p.headBeta
+    for _ in [0:4] do
+      if q.isAppOfArity ``Eq 3 then break
+      let some q' ← delta? q | break
+      q := q'.headBeta
+    let some (_, a, b) := q.eq? | return none
+    let same (x y : Expr) : MetaM Bool := do return match Kernel.isDefEq (← getEnv) (← getLCtx) x y with | .ok r => r | _ => false
+    if ← same a b then return some (mkExpectedPropHint (← mkEqRefl a) p)
+    for d in ← getLCtx do
+      if d.isImplementationDetail then continue
+      let some (_, a', _) := d.type.eq? | continue
+      if a'.getAppFn == a.getAppFn then
+        if ← same d.type q then return some (mkExpectedPropHint d.toExpr p)
+    return none
   /-- Whether `t` reads the bit of an optional reference `v` that a layout describes: what was written depends on it. -/
   readsField (t : Expr) (v : FVarId) : Bool :=
     (t.find? fun x => x.isAppOfArity ``Layout.Field.enc 1 && x.appArg! == mkApp (mkConst ``Layout.Field.dict) (.fvar v)).isSome
@@ -451,7 +555,10 @@ where
 reports of what is left. `fallback`: a state without a rule goes on by `check_paths`, and the search ends at the first thing
 left. `all`: the ends take all the conditions of the path, not only those that share a variable with them. -/
 def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Parser.Tactic.simpErase, `Lean.Parser.Tactic.simpLemma] ",")
-    (loops : Array (TSyntax `TvmLean.Check.checkLoopInv)) (fallback : Bool) (all : Bool := false) : TacticM (Array MessageData) := do
+    (loops : Array (TSyntax `TvmLean.Check.checkLoopInv)) (fallback : Bool) (all : Bool := false)
+    (prover : Check.StepSimp → Std.HashSet FVarId → Expr → MetaM ((Expr → MetaM (Option Expr)) × MetaM (Array Expr)) :=
+      fun _ _ _ => return (fun _ => return none, return #[])) :
+    TacticM (Array MessageData) := do
   let hgv := mkIdent `hgv
   evalTactic (← `(tactic| all_goals check_init [$args,*]))
   setGoals (← (← getGoals).mapM fun g => writeCells g)
@@ -463,15 +570,20 @@ def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
     if fallback && !(← reports.get).isEmpty then break
     setGoals [g₁]
     let old := (← g₁.withContext getLCtx).getFVarIds.foldl (·.insert ·) ({} : Std.HashSet FVarId)
+    let (prove, facts) ← g₁.withContext do prover SH old (← instantiateMVars (← g₁.getType))
     discard <| engineCore {
+      prove
+      facts
+      eager := (guard? ((← g₁.getType).getArg! 0)).isSome || (← IO.getEnv "ENGINE_MASTERS").isSome
       finish := fun soon _ g => do
         let t0 ← IO.monoMsNow
-        let r ← if soon then boundedTac 2000 (closeEnd S SH all old g args.elemsAndSeps) m!"  path: given up" else
-          closeEnd S SH all old g args.elemsAndSeps
-        trc s!"end: {(← IO.monoMsNow) - t0} ms, {if r.isSome then "not closed" else "closed"}"
+        let r ← if soon then boundedTac 2000 (closeEnd prove S SH all old g args.elemsAndSeps) m!"  path: given up" else
+          closeEnd prove S SH all old g args.elemsAndSeps
+        trc s!"end: {(← IO.monoMsNow) - t0} ms, {← match r with | some m => do pure s!"not closed: {(← m.toString).take 160}" | none => pure "closed"}"
         return r
       turn := fun g => do
         let some d := (← g.withContext getLCtx).findFromUserName? `hdata | return [g]
+        if d.type.isAppOf ``GuardData then return [g]
         let goals ← getGoals
         -- (the hypothesis itself stays: of the data as they are it is all that is asked)
         let (_, g) ← (← g.withContext do g.assert `hdata0 d.type d.toExpr).intro1P

@@ -263,6 +263,19 @@ change that one is proved too.
 path, is in the words of `tools/contract-map` and is no part of the proof. A line `rules standard` in an `Inv.lean` does the same
 with that file's invariant.
 
+**A large code** (its BOC over 800 bytes, or the paths not all followed in half of the time; `STANDARD_LARGE=0` or `1` in the environment decides otherwise) has too many
+paths to be asked one by one, and goes another way (tools/contract-check/standard_large.py). One statement says all, `Tx.Guarded F M D S T K`
+(TvmLean/Proofs/Tx/ActsBy.lean): the data change only by a message of one of `D`, a message leaves only by one of `S`, a code comes only by one of
+`K`, the fields `F`, where the addresses and keys of these lists are, change only by one of `M`; and but for the messages of `T` the contract sends one
+message at most, with no more money than came. The lists are found by a first run, which
+proves nothing: at each place where the contract changes its data, sends or installs a code the engine notes what the path knows of whom
+the message is (TvmLean/Proofs/Engine/Master.lean); the second run proves the statement, over every kind of transaction, for any data. What anybody
+may do is in the lists too, by the operation, the first 32 bits of the body (`Tx.Who.op`): so the page has a complete list "what anybody can do", with the
+places in the code. Where nothing is known of the message the list says `anybody`, and the answer that rests on it is not `proved`. What this way does not look
+at: the counter of external messages, who gets what is sent, the form of the data; an address in a cell the data refer to is named as the one there, said if the
+references to it are ordinary cells, no libraries. Times (one core, 3 to 10 GB): 459 instructions 3 min
+in all, 3619 instructions (a router of a DEX) 6 min for each of the two runs.
+
 What is not stated: that the contract accepts any message at all; that the holder of a key means well. Two things are said without a
 theorem: that no instruction but `ACCEPT` and `SETGASLIMIT` makes the account pay for an external message (read off the model:
 `GasLimits.changeLimit` has no other caller), and with which exit codes a run may fail after it has paid (a list of what the probe met:

@@ -140,6 +140,9 @@ inductive Who where
   | signer (key : Place) (sig : SigPlace)
   /-- the address at the place `s`: an internal message from it -/
   | sender (s : Place)
+  /-- the address at the place `s` of the cell the references `path` lead to, one after another from the data: an internal message from it (said
+  if these references are ordinary cells: in the place of one a library can stand, and what is in that is not said) -/
+  | senderIn (path : List Nat) (s : Place)
   /-- a contract deployed with the code in the `i`-th reference of the data (a jetton wallet for its minter and for the other
   wallets, an NFT item for its collection) and with data made of these parts and these references (`some j`: the `j`-th of the
   data here, `none`: any): an internal message from an address whose 256 bits, after the workchain, are the hash of such a
@@ -150,6 +153,20 @@ inductive Who where
   `i`-th reference of the data is a dictionary, and the sender's address as the TVM reads it (`REWRITESTDADDR`) is a key of it:
   the account (`n = 256`), with the workchain before it (`n = 264`) -/
   | listed (s : Place) (i n : Nat)
+  /-- **anybody**, with the operation `n`: an internal message whose body starts with the number `n` in 32 bits (of a shorter body: the number
+  its bits are, so that an empty one has the operation 0). In a list of those who may do something it says that everybody may, by this
+  operation -/
+  | op (n : Nat)
+  /-- a message of the contract's own that came back (what is in it was put there by the contract; that it is one of its own is not said) -/
+  | bounced
+  /-- nobody: a tick-tock transaction -/
+  | clock
+  /-- **anybody**, by any external message -/
+  | anyExternal
+  /-- **anybody**, by any internal message -/
+  | anyInternal
+  /-- **anybody**, by any transaction: of what such a list may do nothing is said -/
+  | anybody
   deriving DecidableEq, Repr
 
 /-- The `StateInit` of a contract with this code and data: neither `split_depth` nor `special`, no library. -/
@@ -175,16 +192,29 @@ def InitRefs (old : Cell) : List (Option Nat) → List Cell → Prop
   | none :: t, _ :: l => InitRefs old t l
   | some j :: t, c :: l => c = old.refs[j]! ∧ InitRefs old t l
 
+/-- The cell the references `path` lead to from `c`, if they are ordinary cells. -/
+def reached (c : Cell) : (path : List Nat) → Option Cell
+  | [] => some c
+  | i :: path => if c.refs[i]!.special then none else reached c.refs[i]! path
+
 /-- The message of `e` comes from this one, by the data `old`. -/
 def Who.Is (e : Env) (old : Cell) : Who → Prop
   | .signer key sig => (e.kind = .external ∨ e.kind = .internal) ∧
       chkSignU e.gv (cellHash (sig.cell e.body)) (key.num old) (sig.bits e.body) = true
   | .sender s => e.kind = .internal ∧ e.sender = s.get old
+  | .senderIn path s => e.kind = .internal ∧ ∀ c, reached old path = some c → e.sender = s.get c
   | .sibling i parts refs => e.kind = .internal ∧ ∃ data : Cell, InitBits e old parts data.bits ∧ InitRefs old refs data.refs.toList ∧
       e.sender.extract 11 267 = natToBits (cellHash (initCell old.refs[i]! data)) 256
   | .listed s i n => e.kind = .internal ∧ s.get old = #[true] ∧ ∃ wc account,
       (Slice.ofCell (Cell.mkOrdinary e.sender #[])).stdAddr e.gv = some (wc, account) ∧
         Dict.value (some old.refs[i]!) (if n = 264 then twosBits wc 8 ++ natToBits account 256 else natToBits account 256) ≠ none
+
+  | .op n => e.kind = .internal ∧ bitsToNat (e.body.readBits 32) = n
+  | .bounced => e.kind = .internal ∧ e.info.bounced = true
+  | .clock => e.kind ≠ .internal ∧ e.kind ≠ .external
+  | .anyExternal => e.kind = .external
+  | .anyInternal => e.kind = .internal
+  | .anybody => True
 
 /-- The message of `e` comes from one of `who`. -/
 def Authorised (who : List Who) (e : Env) (old : Cell) : Prop := ∃ w ∈ who, w.Is e old

@@ -1,5 +1,8 @@
 import TvmLean.Proofs.Engine.Run
 import TvmLean.Proofs.Check.Upgrade
+import TvmLean.Proofs.Tx.ActsBy
+import TvmLean.Proofs.Layout.MsgAddr
+import TvmLean.Proofs.Check.MsgAddr
 
 /-!
 # The engine: what the runs of `contract-check` are about
@@ -71,6 +74,45 @@ theorem atEndActs_both {P : Option Cell → Prop} {A : Cell → Cell → Prop} {
 theorem atComActs_both {P : Option Cell → Prop} {A : Cell → Cell → Prop} {gv lo : Nat} {libs : Array Cell} {mll : Option Nat}
     {c4 c5 : Cell} (h : A c4 c5) (hp : P (some c4)) : AtCom (keepsActsCtx P A gv lo libs mll) c4 c5 := ⟨hp, h⟩
 
+/-! ## What may be done without a master (`Tx.Guarded`)
+
+The rule asks of the data and of the actions one by one: each is kept along a run (`GuardData`, `ActsBy`), so that a state may forget
+the rest. -/
+
+/-- What `Tx.Guarded` asks of the data `c4`, with the invariant. -/
+def GuardData (P : Option Cell → Prop) (F : List Tx.Place) (M D : List Tx.Who) (e : Tx.Env) (old c4 : Cell) : Prop :=
+  P (some c4) ∧ (∀ s ∈ F, s.Same c4 old ∨ Tx.Authorised M e old) ∧ (c4 = old ∨ Tx.Authorised D e old)
+
+/-- What it asks of the actions. -/
+abbrev GuardActs (S T K : List Tx.Who) (e : Tx.Env) (old : Cell) : Cell → Prop :=
+  ActsBy (fun mode msg => Tx.Authorised S e old ∧ (Tx.Authorised T e old ∨ Tx.Carries e mode msg)) (fun _ => Tx.Authorised K e old) (Tx.Authorised T e old) true
+
+/-- What a run with the rule has to end with, for codes of which nothing is asked (`k`). -/
+abbrev GuardEnd (k : Cell → Prop) (F : List Tx.Place) (M D S T K : List Tx.Who) (e : Tx.Env) (old : Cell) : Cell → Cell → Prop :=
+  fun c4 c5 => Acts k c5 ∧ Tx.Guarded F M D S T K e old c4 c5
+
+theorem acts_of_guard {k C : Cell → Prop} {S : Nat → Cell → Prop} {M : Prop} {sent : Bool} (hk : ∀ c, k c) {c5 : Cell} (h : ActsBy S C M sent c5) :
+    Acts k c5 := by
+  induction h with
+  | empty => exact .empty
+  | send m msg _ _ _ ih => exact .send m msg ih
+  | reserve m x _ ih => exact .reserve m x ih
+  | reserveExtra m x e _ ih => exact .reserveExtra m x e ih
+  | setCode c _ _ _ => exact .setCode c (hk c)
+  | weaken _ ih => exact ih
+
+theorem atEndGuard_data {P : Option Cell → Prop} {k : Cell → Prop} {F : List Tx.Place} {M D S T K : List Tx.Who} {e : Tx.Env} {old : Cell} {gv lo : Nat} {libs : Array Cell}
+    {mll : Option Nat} {c4 : Cell} (h : AtEnd (keepsActsCtx P (GuardEnd k F M D S T K e old) gv lo libs mll) (-1) c4 Cell.empty) :
+    GuardData P F M D e old c4 := ⟨h.holds.1, h.holds.2.2.1, h.holds.2.2.2.1⟩
+
+theorem atEnd_guard {P : Option Cell → Prop} {k : Cell → Prop} {F : List Tx.Place} {M D S T K : List Tx.Who} {e : Tx.Env} {old : Cell} {gv lo : Nat} {libs : Array Cell}
+    {mll : Option Nat} {ec : Int} {c4 c5 : Cell} (hk : ∀ c, k c) (h5 : GuardActs S T K e old c5) (h4 : GuardData P F M D e old c4) :
+    AtEnd (keepsActsCtx P (GuardEnd k F M D S T K e old) gv lo libs mll) ec c4 c5 := ⟨h4.1, acts_of_guard hk h5, h4.2.1, h4.2.2, h5⟩
+
+theorem atCom_guard {P : Option Cell → Prop} {k : Cell → Prop} {F : List Tx.Place} {M D S T K : List Tx.Who} {e : Tx.Env} {old : Cell} {gv lo : Nat} {libs : Array Cell}
+    {mll : Option Nat} {c4 c5 : Cell} (hk : ∀ c, k c) (h5 : GuardActs S T K e old c5) (h4 : GuardData P F M D e old c4) :
+    AtCom (keepsActsCtx P (GuardEnd k F M D S T K e old) gv lo libs mll) c4 c5 := ⟨h4.1, acts_of_guard hk h5, h4.2.1, h4.2.2, h5⟩
+
 /-- An end of `Keeps P` whose action list is known. -/
 theorem atEnd_acts {P : Option Cell → Prop} {gv lo : Nat} {libs : Array Cell} {mll : Option Nat} {ec : Int} {c4 c5 : Cell}
     (h : SafeActs c5) (hp : True → P (some c4) ∧ SafeActs Cell.empty) : AtEnd (keepsCtx P gv lo libs mll) ec c4 c5 :=
@@ -102,6 +144,40 @@ theorem again_some {o : Option Cell} {a : Cell} {P : Cell → Prop} (h : o = som
   subst h; intro b hb; cases hb; exact p
 theorem again_ok {o : Except Excno Slice} {a : Slice} {P : Slice → Prop} (h : o = .ok a) (p : P a) : ∀ b, o = .ok b → P b := by
   subst h; intro b hb; cases hb; exact p
+/-! The fields `F` of the data, one by one. -/
+
+theorem fields_same {F : List Tx.Place} {Q : Prop} {old : Cell} : ∀ s ∈ F, s.Same old old ∨ Q := fun s _ => Or.inl (by
+  unfold Tx.Place.Same; split <;> rfl)
+theorem fields_told {F : List Tx.Place} {Q : Prop} {new old : Cell} (h : Q) : ∀ s ∈ F, s.Same new old ∨ Q := fun _ _ => Or.inr h
+theorem fields_nil {Q : Prop} {new old : Cell} : ∀ s ∈ ([] : List Tx.Place), s.Same new old ∨ Q := fun _ h => nomatch h
+theorem fields_cons {p : Tx.Place} {F : List Tx.Place} {Q : Prop} {new old : Cell} (h : p.Same new old) (t : ∀ s ∈ F, s.Same new old ∨ Q) :
+    ∀ s ∈ p :: F, s.Same new old ∨ Q := List.forall_mem_cons.2 ⟨Or.inl h, t⟩
+
+/-- Where the address at the bit `p` of the cell `c` ends: a term, not a variable, so that two paths that read the same address have the same
+rest; and one with `p` in it once, so that the place after many addresses is no larger than their number. -/
+def addrEnd (c : Cell) (p gv : Nat) : Nat := match Slice.skipMessageAddr ⟨c, p, 0⟩ gv with
+  | .ok r => r.bitPos
+  | .error _ => p
+
+/-- What is left of a slice after the address it starts with. -/
+@[reducible] def afterAddr (s : Slice) (gv : Nat) : Slice := ⟨s.cell, addrEnd s.cell s.bitPos gv, s.refPos⟩
+
+theorem skip_afterAddr {s r : Slice} {gv : Nat} (h : s.skipMessageAddr gv = .ok r) : r = afterAddr s gv := by
+  obtain ⟨q, rfl, h1, h2⟩ := Slice.skipMessageAddr_shape h
+  obtain ⟨c, p, k⟩ := s
+  obtain ⟨n, hn, hs, hl⟩ := Layout.Local.msgAddr gv c p k _ (Nat.le_trans h1 h2) h
+  have e := hl c p 0 hs rfl
+  simp only at e
+  simp only [afterAddr, addrEnd, e]
+  exact hn
+
+theorem addr_rest (c : Cell) (p k gv : Nat) (P : Slice → Prop)
+    (h : Slice.skipMessageAddr ⟨c, p, k⟩ gv = .ok ⟨c, addrEnd c p gv, k⟩ → P ⟨c, addrEnd c p gv, k⟩) : ∀ r, Slice.skipMessageAddr ⟨c, p, k⟩ gv = .ok r → P r := by
+  intro r hr
+  have e := skip_afterAddr hr
+  subst e
+  exact h hr
+
 theorem again_num {v : Value} {a : Int} {P : Int → Prop} (h : v = .int (.num a)) (p : P a) : ∀ b, v = .int (.num b) → P b := by
   subst h; intro b hb; cases hb; exact p
 theorem again_tuple {v : Value} {a : Array Value} {P : Array Value → Prop} (h : v = .tuple a) (p : P a) : ∀ b, v = .tuple b → P b := by

@@ -32,7 +32,7 @@ theorem Here.same (h : Here Γ x₀ R s x) {y : VmState} (e1 : y.stack = x.stack
     (e10 : y.librariesRefused = x.librariesRefused) (e11 : y.librariesMissed = x.librariesMissed) : Here Γ x₀ R s y := by
   obtain ⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩, h10, h11, h12, h13, h14⟩ := h
   exact ⟨⟨e1.trans h1, e2.trans h2, e3.trans h3, e4.trans h4, e5.trans h5, e6.trans h6, e7.trans h7, by rw [e8]; exact h8,
-    by rw [e9]; exact h9⟩, ⟨e9.trans h10.1, (congrArg Regs.c2 e2).trans h10.2.1, e5.trans h10.2.2.1, e6.trans h10.2.2.2.1, e7.trans h10.2.2.2.2.1, e4.trans h10.2.2.2.2.2⟩, e9.trans h11, h12, e10.trans h13, fun hm => e11.trans (h14 hm)⟩
+    by rw [e9]; exact h9⟩, ⟨e9.trans h10.1, (congrArg Regs.c2 e2).trans h10.2.1, e5.trans h10.2.2.1, e6.trans h10.2.2.2.1, e7.trans h10.2.2.2.2.1, e4.trans h10.2.2.2.2.2.1, (congrArg Regs.c1 e2).trans h10.2.2.2.2.2.2⟩, e9.trans h11, h12, e10.trans h13, fun hm => e11.trans (h14 hm)⟩
 
 theorem Here.gas (h : Here Γ x₀ R s x) (g : GasLimits) : Here Γ x₀ R s { x with gas := g } :=
   h.same rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl rfl
@@ -50,11 +50,11 @@ theorem Here.chkSgn (h : Here Γ x₀ R s x) : Here Γ x₀ R s x.registerChkSgn
 
 /-- The registers and the current continuation changed. -/
 theorem Here.setRegs (h : Here Γ x₀ R s x) {s' : SState} {y : VmState} (e1 : s'.stack = s.stack) (e2 : y.regs = s'.regs)
-    (e3 : y.cc = s'.cc.den) (e8 : s'.ch = s.ch) (hy : y = { x with regs := y.regs, cc := y.cc }) (hc2 : y.regs.c2 = x.regs.c2) :
-    Here Γ x₀ R s' y := by
+    (e3 : y.cc = s'.cc.den) (e8 : s'.ch = s.ch) (hy : y = { x with regs := y.regs, cc := y.cc }) (hc2 : y.regs.c2 = x.regs.c2)
+    (hc1 : y.regs.c1 = x.regs.c1 := by rfl) : Here Γ x₀ R s' y := by
   obtain ⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩, h10, h11, h12, h13, h14⟩ := h
   rw [hy]
-  exact ⟨⟨h1.trans (by rw [e1]), e2, e3, h4, h5, h6, h7, by rw [e8]; exact h8, h9⟩, ⟨h10.1, hc2.trans h10.2.1, h10.2.2⟩, h11, h12, h13, h14⟩
+  exact ⟨⟨h1.trans (by rw [e1]), e2, e3, h4, h5, h6, h7, by rw [e8]; exact h8, h9⟩, ⟨h10.1, hc2.trans h10.2.1, h10.2.2.1, h10.2.2.2.1, h10.2.2.2.2.1, h10.2.2.2.2.2.1, hc1.trans h10.2.2.2.2.2.2⟩, h11, h12, h13, h14⟩
 
 /-! ## The stack by depth -/
 
@@ -208,18 +208,84 @@ theorem Out.loadCellSlice (h : Here Γ x₀ R s x) {c : Cell} (hc : c.special = 
   rw [e]
   exact Out.iteRes (fun _ => (h.load c).err' (by decide)) (fun _ => k (h.load c))
 
-/-- What `CTOS` loads for the cell `c`: the cell itself if it is ordinary; else (a library cell) any. -/
-structure Loaded (c c' : Cell) : Prop where
-  eq : c.special = false → c' = c
+/-- What the libraries followed from a cell lead to does not depend on what is noted on the way, nor on the libraries refused, if it is a cell. -/
+theorem resolveAux_ok {libs : Array Cell} {gv : Nat} {R : Array BitString} {r : Cell} (fuel : Nat) (c : Cell) (l l' : Array LibraryLoadStep)
+    (h : (libraryResolveLoadsAux libs gv R fuel c l).2 = .ok r) : (libraryResolveLoadsAux libs gv #[] fuel c l').2 = .ok r := by
+  have fst : ∀ (ls : List Cell) (H : BitString) (x x' : Array LibraryLoadStep) (o : Option Cell),
+      (ls.foldl (fun p lib => match p.2 with
+        | some _ => (p.1, p.2)
+        | none => ((if gv < 4 then p.1 ++ (dictLookupVisitedCells (some lib) H).map .cell else p.1), lookupLibraryIn? H lib)) (x, o)).2 =
+      (ls.foldl (fun p lib => match p.2 with
+        | some _ => (p.1, p.2)
+        | none => ((if gv < 4 then p.1 ++ (dictLookupVisitedCells (some lib) H).map .cell else p.1), lookupLibraryIn? H lib)) (x', o)).2 := by
+    intro ls H
+    induction ls with
+    | nil => intros; rfl
+    | cons a ls ih =>
+      intro x x' o
+      simp only [List.foldl_cons]
+      cases o with
+      | some o => exact ih _ _ _
+      | none => exact ih _ _ _
+  induction fuel generalizing c l l' with
+  | zero => simp only [libraryResolveLoadsAux] at h; cases h
+  | succ fuel ih =>
+    unfold libraryResolveLoadsAux at h ⊢
+    split at h
+    · rename_i hc; rw [if_pos hc]; exact h
+    rename_i hc; rw [if_neg hc]
+    split at h
+    · cases h
+    rename_i hb; rw [if_neg hb]
+    simp only [← Array.foldl_toList] at h ⊢
+    split at h
+    · cases h
+    rw [if_neg (by simp)]
+    have e := fst libs.toList (c.bits.extract 8 (8 + 256)) (l.push (.library (c.bits.extract 8 (8 + 256)))) (l'.push (.library (c.bits.extract 8 (8 + 256)))) none
+    split at h
+    · cases h
+    rename_i root h1
+    have h1' := e.symm.trans h1
+    split
+    · rename_i h2; cases h1'.symm.trans h2
+    rename_i root' h2
+    cases h1'.symm.trans h2
+    split at h
+    · rename_i hg; rw [if_pos hg]; exact h
+    · rename_i hg; rw [if_neg hg]; exact ih _ _ _ h
 
-theorem Loaded.elim {c : Cell} {P : Cell → Prop} (hc : c.special = false) (h : P c) : ∀ c', Loaded c c' → P c' :=
+/-- The cell `c` loads as, with these libraries: itself if it is ordinary. -/
+def resolvedCell (libs : Array Cell) (gv : Nat) (c : Cell) : Cell :=
+  match (libraryResolveLoads libs gv c).2 with
+  | .ok r => r
+  | .error _ => c
+
+/-- What `CTOS` loads for the cell `c`: the cell itself if it is ordinary; else (a library cell) what its library holds. -/
+structure Loaded (libs : Array Cell) (gv : Nat) (c c' : Cell) : Prop where
+  eq : c.special = false → c' = c
+  is : c' = resolvedCell libs gv c
+
+theorem Loaded.elim {libs : Array Cell} {gv : Nat} {c : Cell} {P : Cell → Prop} (hc : c.special = false) (h : P c) : ∀ c', Loaded libs gv c c' → P c' :=
   fun _ hl => hl.eq hc ▸ h
 
+/-- The cell loaded as a term, not a variable. -/
+theorem Loaded.term {libs : Array Cell} {gv : Nat} {c : Cell} {P : Cell → Prop} (h : P (resolvedCell libs gv c)) : ∀ c', Loaded libs gv c c' → P c' :=
+  fun _ hl => hl.is ▸ h
+
+theorem loaded_self {libs : Array Cell} {gv : Nat} {c : Cell} (hc : c.special = false) : Loaded libs gv c c := by
+  refine ⟨fun _ => rfl, ?_⟩
+  unfold resolvedCell libraryResolveLoads libraryChainBound libraryResolveLoadsAux
+  simp [hc]
+
 theorem loadCellSlice_ofCell {c : Cell} {st y : VmState} {sl : Slice} (h : ExceptT.run (VM.loadCellSlice c) st = (.ok sl, y)) :
-    ∃ c', sl = Slice.ofCell c' := by
+    ∃ c', sl = Slice.ofCell c' ∧ c' = resolvedCell st.libraries st.globalVersion c := by
   simp only [VM.loadCellSlice, VM.registerCellLoad, VM.run_bind, VM.run_get, VM.bindRes_ok, VM.run_set] at h
-  generalize st.registerCellLoads (.cell c :: (st.libraryLoads c).toList) = R at h
+  obtain ⟨hF, _⟩ := LoadFrame.registerCellLoads st (.cell c :: (st.libraryLoads c).toList)
+  generalize st.registerCellLoads (.cell c :: (st.libraryLoads c).toList) = R at h hF
   obtain ⟨st', ex⟩ := R
+  unfold LoadFrame at hF
+  have h1 : st'.libraries = st.libraries := by have := congrArg VmState.libraries hF; exact this
+  have h2 : st'.globalVersion = st.globalVersion := by have := congrArg VmState.globalVersion hF; exact this
   cases ex with
   | true =>
     simp only [if_true, VM.run_throw, VM.bindRes_error] at h
@@ -227,19 +293,24 @@ theorem loadCellSlice_ofCell {c : Cell} {st y : VmState} {sl : Slice} (h : Excep
   | false =>
     simp only [Bool.false_eq_true, if_false, VM.run_pure, VM.bindRes_ok, VM.run_bind, VM.run_get] at h
     split at h
-    · rename_i r _
+    · rename_i r hr
       simp only [VM.run_pure] at h
       injection h with h _
       injection h with h
-      exact ⟨r, h.symm⟩
+      refine ⟨r, h.symm, ?_⟩
+      rw [h1, h2] at hr
+      unfold resolvedCell
+      have := resolveAux_ok libraryChainBound c #[] #[] hr
+      unfold libraryResolveLoads
+      rw [this]
     · cases h
 
 /-- Any cell loaded (`VM.loadCellSlice`). -/
 theorem Out.loadAny (h : Here Γ x₀ R s x) (c : Cell) {Q : Slice → VmState → Prop}
-    (k : ∀ c' y, Loaded c c' → Here Γ x₀ R s y → Q (Slice.ofCell c') y) :
+    (k : ∀ c' y, Loaded Γ.libs Γ.gv c c' → Here Γ x₀ R s y → Q (Slice.ofCell c') y) :
     Out x₀ R (ExceptT.run (VM.loadCellSlice c) x) Q := by
   by_cases hc : c.special = false
-  · exact Out.loadCellSlice h hc fun hh => k c _ ⟨fun _ => rfl⟩ hh
+  · exact Out.loadCellSlice h hc fun hh => k c _ (loaded_self hc) hh
   · obtain ⟨hF, hE, hN⟩ := loadCellSlice_frame c x
     generalize hr : ExceptT.run (VM.loadCellSlice c) x = r at hF hE hN
     obtain ⟨r, y⟩ := r
@@ -253,8 +324,8 @@ theorem Out.loadAny (h : Here Γ x₀ R s x) (c : Cell) {Q : Slice → VmState �
     cases r with
     | error e => exact hh.err' (hE e rfl)
     | ok sl =>
-      obtain ⟨c', rfl⟩ := loadCellSlice_ofCell hr
-      exact k c' y ⟨fun h => absurd h hc⟩ hh
+      obtain ⟨c', rfl, hc'⟩ := loadCellSlice_ofCell hr
+      exact k c' y ⟨fun h => absurd h hc, by rw [hc', h.den.libs, h.den.gv]⟩ hh
 
 /-- A jump (`VM.jump`). -/
 def jumpK (k : SCont) (K : SState → Prop) (s : SState) : Prop :=
@@ -291,6 +362,29 @@ theorem Out.jump {n : Nat} {K : SState → Prop} (hK : ∀ s, K s → Later Γ n
     simp only [SCont.den, VM.run_jump_whileCond, VM.run_jump_whileBody, VM.run_jump_untilBody, VM.run_jump_repeatBody,
       VM.run_jump_againBody, VM.run_jump_envelope]
     exact hh.next (hK _ hw)
+
+/-- A jump to a continuation written out raises no exception: what it leads to does not look at what it started from. -/
+theorem Out.jump_ok {n : Nat} {K : SState → Prop} {k : SCont} {s' : SState} {y x₁ : VmState} (hw : jumpK k K s')
+    (h : Out x₁ R (ExceptT.run (VM.jump k.den) y) (fun _ y => Next Γ x₁ R n y)) (hc : x₁.cstate = x₀.cstate := by rfl)
+    (hm : x₁.maxLibraryLoads = x₀.maxLibraryLoads := by rfl) :
+    Out x₀ R (ExceptT.run (VM.jump k.den) y) (fun _ y => Next Γ x₀ R n y) := by
+  have ok : ∃ z, ExceptT.run (VM.jump k.den) y = (.ok (), z) := by
+    cases k with
+    | any k => exact hw.elim
+    | code r c ρ => rw [SCont.den, VM.run_jump_ordinary]; exact ⟨_, rfl⟩
+    | quit n => rw [SCont.den, VM.run_jump_quit]; exact ⟨_, rfl⟩
+    | excQuit => rw [SCont.den, VM.run_jump_excQuit]; exact ⟨_, rfl⟩
+    | clo t c ρ l =>
+      rw [SCont.den, VM.run_jump_ordinary_cdata, if_neg (by simp)]
+      exact ⟨_, rfl⟩
+    | _ =>
+      simp only [SCont.den, VM.run_jump_whileCond, VM.run_jump_whileBody, VM.run_jump_untilBody, VM.run_jump_repeatBody,
+        VM.run_jump_againBody, VM.run_jump_envelope]
+      exact ⟨_, rfl⟩
+  obtain ⟨z, hz⟩ := ok
+  rw [hz] at h ⊢
+  obtain ⟨s, hs, hl⟩ := h
+  exact ⟨s, ⟨hs.den, hs.com.trans hc, hm.symm.trans hs.mll₀, hs.refused, hs.missed⟩, hl⟩
 
 /-- Whether a continuation has a saved `c0`, if this is known (of code: only it is called). -/
 def SCont.hasC0? (k : SCont) : Option Bool :=
@@ -387,11 +481,11 @@ theorem later_raised {n : Nat} (hH : s.Handled Γ n) {e : Int} {v : SVal} (he : 
   simp only at hH hch
   subst hch
   have code : ∀ (t : Slice) (c : Code t) (r : SRegs) (l : List SVal) (h : SCont), h.den = c2.den →
-      (∀ (e : Int) (v : Value) (k0 k1 k3 : Continuation) (c4 c5 : Cell) (c7 : List Value), Later Γ n (handlerState t c r l h e v k0 k1 k3 c4 c5 c7)) →
+      (∀ (e : Int) (v : Value) (k0 k3 : Continuation) (c4 c5 : Cell) (c7 : List Value), Later Γ n (handlerState t c r l h c1 e v k0 k3 c4 c5 c7)) →
       Later Γ n ⟨[.int e, v] ++ l, c0, c1, c2, c3, c4, c5, c7, .code t c r, 0⟩ := by
     intro t c r l h hd hk
-    refine Later.of_den (s' := handlerState t c r l h e v.den c0.den c1.den c3.den c4 c5 (denList c7)) ?_ ?_ rfl (Nat.le_refl 0)
-      (hk e v.den c0.den c1.den c3.den c4 c5 (denList c7))
+    refine Later.of_den (s' := handlerState t c r l h c1 e v.den c0.den c3.den c4 c5 (denList c7)) ?_ ?_ rfl (Nat.le_refl 0)
+      (hk e v.den c0.den c3.den c4 c5 (denList c7))
     · rfl
     · unfold handlerState SState.regs
       simp only [denList_any, hd, SCont.den]

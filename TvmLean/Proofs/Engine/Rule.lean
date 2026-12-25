@@ -1,4 +1,5 @@
 import TvmLean.Proofs.Engine.Case
+import TvmLean.Proofs.Engine.Master
 import TvmLean.Proofs.Check.Rules
 
 /-!
@@ -109,7 +110,7 @@ def engineRuleAlone (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lea
   evalTactic (← `(tactic| all_goals try simp only [Nat.reducePow] at *))
   evalTactic (← `(tactic| all_goals simp only [TvmLean.Check.start, computePhaseInit, VmState.initial, Env.stack,
     computePhaseStack, TvmLean.Check.tickTockStack, Regs.initial, Option.getD_some, reduceIte, $args,*]))
-  engineGoals args loops fallback (all := true)
+  engineGoals args loops fallback (all := true) (prover := proveMaster args.elemsAndSeps)
 
 syntax (name := engineRule) "engine_rule" " [" Lean.Parser.Tactic.simpArg,* "]" (checkLoopInv)* : tactic
 

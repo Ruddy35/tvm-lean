@@ -58,7 +58,7 @@ def SState.InCode (s : SState) : Prop := ∃ (r : Slice) (c : Code r), s.cc = .c
 
 /-- The handler of the exceptions of the instruction that runs in `s` is fine. -/
 structure SState.Handled (s : SState) (Γ : Ctx) (n : Nat) : Prop where
-  ok : Handler Γ n s.c2
+  ok : Handler Γ n s.c2 s.c1
   ch : s.ch = 0
 
 theorem SState.Handled.setStack {s : SState} {Γ : Ctx} {n : Nat} (h : s.Handled Γ n) (l : List SVal) : (s.setStack l).Handled Γ n := by

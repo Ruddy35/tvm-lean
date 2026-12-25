@@ -3,6 +3,7 @@ import TvmLean.Proofs.Engine.RulesClosure
 import TvmLean.Proofs.Engine.Run
 import TvmLean.Proofs.Engine.RulesLast
 import TvmLean.Proofs.Engine.RulesFee
+import TvmLean.Proofs.Engine.RulesReverse
 import TvmLean.Proofs.Engine.RulesDex
 import TvmLean.Proofs.Engine.RulesStd
 
@@ -200,6 +201,7 @@ noncomputable def rules (i : Instr) : RuleOf i :=
   | .xchg1 k => ⟨_, xchg1_rule k⟩
   | .xchg2 x y => ⟨_, xchg2_rule x y⟩
   | .xchg3 x y z => ⟨_, xchg3_rule x y z⟩
+  | .reverse x y => ⟨_, reverse_rule x y⟩
   | .xcpu x y => ⟨_, xcpu_rule x y⟩
   | .xc2pu x y z => ⟨_, xc2pu_rule x y z⟩
   | .xcpuxc x y z => ⟨_, xcpuxc_rule x y z⟩

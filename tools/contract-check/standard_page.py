@@ -34,6 +34,11 @@ def kind_words(kind: str, part) -> str:
     return T(f"a number, {part} bits", f"число, {part} бит")
 
 
+def op_words(n: int) -> str:
+    known = w.OPS.get(n)
+    return f"0x{n:08x}" + (f" ({known[0]}, {known[1]})" if known else "")
+
+
 def sibling_words(r: dict, x: list) -> str:
     """A contract deployed with a code of the data, by what its data is made of."""
     code, parts, refs = x
@@ -62,6 +67,23 @@ def who_words(r: dict, who: list) -> str:
             out.append(T(f"a message signed with the key in {field_of(r, x[0])}", f"сообщение с подписью ключа из {field_of(r, x[0])}"))
         elif k == "listed":
             out.append(T(f"a message from an address of the list in {field_of(r, x[0])}", f"сообщение от адреса из списка в {field_of(r, x[0])}"))
+        elif k == "senderIn":
+            at = ".".join(map(str, x[0]))
+            bits = ", ".join(str(b) if isinstance(b, int) else {"coins": T("an amount", "сумма"), "msgAddr": T("an address", "адрес"), "optAddr": T("an address", "адрес")}[b]
+                             for b in x[1][0]) or "0"
+            out.append(T(f"a message from the address in reference {at} of the data (after: {bits})", f"сообщение от адреса в ссылке {at} данных (после: {bits})"))
+        elif k == "op":
+            out.append(T(f"any message with the operation `{op_words(x)}`", f"любое сообщение с операцией `{op_words(x)}`"))
+        elif k == "bounced":
+            out.append(T("a message of its own that came back", "вернувшееся сообщение самого контракта"))
+        elif k == "clock":
+            out.append(T("the clock (a tick-tock transaction)", "часы (транзакция tick-tock)"))
+        elif k == "anyExternal":
+            out.append(T("any external message", "любое внешнее сообщение"))
+        elif k == "anyInternal":
+            out.append(T("any internal message", "любое внутреннее сообщение"))
+        elif k == "anybody":
+            out.append(T("anybody", "кто угодно"))
         elif k == "sender":
             out.append(T(f"a message from the address in {field_of(r, x)}", f"сообщение от адреса из {field_of(r, x)}"))
         else:
@@ -73,6 +95,8 @@ def sentence(r: dict, x: dict, scope: str = "all") -> str:
     """What the rule `x` says, whether it is shown or not; `scope`: of the messages of one kind only."""
     who, topic = x["who"], x["topic"]
     m = who_words(r, who)
+    if topic == "external" and x.get("idle"):
+        return T("An external message changes nothing, sends nothing and installs no code.", "Внешнее сообщение ничего не меняет, ничего не отправляет и кода не ставит.")
     if topic == "external":
         m = m.replace("a message signed", "signed") if w.LANG == "en" else m
         return (T(f"An external message takes effect only if it is {m}.", f"Внешнее сообщение срабатывает, только если это {m}.")
@@ -159,7 +183,7 @@ def rows(r: dict, part: dict) -> list[tuple[str, str, str, list]]:
         out.append(("shown", T("The data always keeps the form the code reads (the fields below): no message leaves data the code cannot read.",
                                "Данные всегда сохраняют вид, который читает код (поля ниже): ни одно сообщение не оставит данных, которых код не прочтёт."),
                     "reachable", []))
-    elif part["proved"] and part["scope"] == "all" and r["fields"] and not r["invariant"]:
+    elif part["proved"] and part["scope"] == "all" and r["fields"] and not r["invariant"] and not r["probe"].get("large"):
         out.append(("NOT shown", T("That the data always keeps the form the code reads.", "Что данные всегда сохраняют вид, который читает код."), "Inv", []))
     return out
 
@@ -222,6 +246,8 @@ def map_of(r: dict) -> dict:
     w.NAMES = w.Names()
     maps: dict = {}
     for p in r["paths"]:
+        if "path" not in p:
+            continue
         k = "ext" if p["kind"] == "external" else "int"
         t = json.loads(json.dumps(p["path"]))
         if "trail" not in t:
@@ -255,6 +281,8 @@ def answers(r: dict) -> list[dict]:
 def first_screen(r: dict, maps: dict) -> list[str]:
     """The four answers, for a person who does not program (standard_answers.py)."""
     def path_words(i: str) -> list[str]:
+        if i in r.get("pathWords", {}):
+            return ["- " + T(*r["pathWords"][i])]
         k = i.rstrip("0123456789")
         one = {k: dict(maps[k], paths=[p for p in maps[k]["paths"] if p["constructor"] == i])} if k in maps else {}
         return [l for l in rep.summary(one)[2:] if l]
@@ -270,11 +298,12 @@ def first_screen(r: dict, maps: dict) -> list[str]:
     for a in all_:
         out += [f"### {standard_answers.title(a['topic'])}", "", f"**{standard_answers.label(a['verdict'])}.** " + " ".join(a["text"]) + (
             f" <sub>({', '.join(a['rules'])})</sub>" if a["rules"] else ""), ""]
-        for i in a["paths"][:3]:
+        most = 12 if r.get("pathWords") else 3
+        for i in a["paths"][:most]:
             lines = path_words(i)
             out += lines or [f"- {i}"]
-        if len(a["paths"]) > 3:
-            out.append("- " + T("and more: ", "и ещё: ") + ", ".join(a["paths"][3:12]) + (" …" if len(a["paths"]) > 12 else ""))
+        if len(a["paths"]) > most:
+            out.append("- " + T("and more: ", "и ещё: ") + ", ".join(a["paths"][most:most + 9]) + (" …" if len(a["paths"]) > most + 9 else ""))
         if a["paths"]:
             out.append("")
     out += ["### " + T("What these answers do not cover", "Чего эти ответы не говорят"), ""] + [f"- {x}" for x in standard_answers.limits()] + [""]
@@ -285,6 +314,7 @@ def page(r: dict, lang: str) -> str:
     w.LANG = lang
     r = json.loads(json.dumps(r))
     name = r["name"]
+    r["code"] = r["code"] if len(r["code"]) <= 80 else r["code"][:40] + "…"
     out = [f"# {name}: " + T("what is proved of it", "что о нём доказано"), ""]
     out.append(T(f"From the bytecode alone (`{r['code']}`, code hash `{r['hash'][:16]}…`): no source, no description by the author.",
                  f"Только по байткоду (`{r['code']}`, хэш кода `{r['hash'][:16]}…`): без исходника и описаний автора."))
@@ -353,12 +383,23 @@ def page(r: dict, lang: str) -> str:
                       "not a theorem; running out of gas besides).",
                       f"Заплатив, запуск ещё может упасть с кодами {', '.join(r['failsPaid'])} до того, как что-либо сохранится (что инструмент встретил по пути, "
                       "не теорема; кроме того, может кончиться газ)."), ""]
+    if r.get("pathWords"):
+        out += ["## " + T("What anybody can do", "Что может кто угодно"), "",
+                T("An operation is the number the body of an internal message starts with (its first 32 bits). In brackets the place in the code: the cell by its references, "
+                  "then the bit. " + ("Whatever is not here is done only by those named above: that is proved." if good else "Nothing is proved: this is what the tool saw."),
+                  "Операция — число, с которого начинается тело внутреннего сообщения (первые 32 бита). В скобках место в коде: ячейка по ссылкам, затем бит. "
+                  + ("Всего, чего здесь нет, добиваются только те, кто назван выше: это доказано." if good else "Ничего не доказано: это то, что увидел инструмент.")), ""]
+        out += [f"- {T(*x)}" for x in r["pathWords"].values()] + [""]
+    if r["probe"].get("stopped"):
+        out += ["## " + T("Where it stopped", "Где остановился"), ""] + [
+            f"- {T({'ext': 'an external message', 'int': 'an internal message', 'tt': 'a tick-tock transaction'}[k], {'ext': 'внешнее сообщение', 'int': 'внутреннее сообщение', 'tt': 'транзакция tick-tock'}[k])}: `{x[:300]}`"
+            for k, l in r["probe"]["stopped"].items() for x in dict.fromkeys(l)] + [""]
     try:
-        does = rep.summary(map_of(r))
+        does = [] if r["probe"].get("large") else rep.summary(map_of(r))
     except Exception as ex:  # (the words are a help: the statements stand without them)
         does = [T("The tool could not put the paths in words", "Инструмент не смог описать пути словами") + f": {type(ex).__name__} {ex}", ""]
     loops = [p["id"] for p in r["paths"] if any(a.get("kind") == "list" and w.tag(a.get("from")) == "v"
-                                                for a in p["path"].get("outcome", {}).get("actions", []))]
+                                                for a in p.get("path", {}).get("outcome", {}).get("actions", []))]
     if loops:
         does.append(T(f"On {', '.join(loops)} the contract also sends messages it puts together in a loop: tools/contract-map tells which.",
                       f"На {', '.join(loops)} контракт ещё отправляет сообщения, которые собирает в цикле: какие, скажет tools/contract-map."))
