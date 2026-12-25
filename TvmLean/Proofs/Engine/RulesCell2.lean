@@ -241,4 +241,29 @@ theorem lddict_rule (preload : Bool) : Rule (.lddict preload false) (wLddict pre
       refine Out.bind (Out.push (v := .slice c b (o + 1) (r + dictRefs c (b + o) r)) hh fun hh => ?_)
       exact Out.pure (hh.next (hK _ (by last)))
 
+/-- The cell of an optional reference is a term. -/
+theorem some_ref {P : Cell → Prop} (c : Cell) (p r : Nat) (h : dictRef c p r = some c.refs[r]! → P c.refs[r]!) : ∀ d, dictRef c p r = some d → P d := by
+  intro d e
+  have hd : d = c.refs[r]! := by
+    unfold dictRef at e
+    split at e
+    · exact (Option.some.inj e).symm
+    · cases e
+  subst hd
+  exact h e
+
+/-- `opt_cases` for an optional reference: the cell is a term. -/
+theorem opt_cases_ref {f : Cell → Prop} {g : Prop} (c : Cell) (p r : Nat) (h : dictRef c p r = none → g) (h' : dictRef c p r = some c.refs[r]! → f c.refs[r]!) :
+    Option.rec (motive := fun _ => Prop) g f (dictRef c p r) := by
+  cases e : dictRef c p r with
+  | none => exact h e
+  | some d =>
+    have hd : d = c.refs[r]! := by
+      unfold dictRef at e
+      split at e
+      · exact (Option.some.inj e).symm
+      · cases e
+    subst hd
+    exact h' e
+
 end TvmLean.Engine

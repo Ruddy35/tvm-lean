@@ -28,7 +28,7 @@ abbrev OnceP (P : StepResult → Prop) (fuel : Nat) (R : Array BitString) (mll :
 /-- What an instruction leaves as it is, for the handler of its exceptions. -/
 def SameEnv (x y : VmState) : Prop :=
   y.cstate = x.cstate ∧ y.regs.c2 = x.regs.c2 ∧ y.globalVersion = x.globalVersion ∧ y.libraries = x.libraries ∧
-    y.maxLibraryLoads = x.maxLibraryLoads ∧ y.cp = x.cp
+    y.maxLibraryLoads = x.maxLibraryLoads ∧ y.cp = x.cp ∧ y.regs.c1 = x.regs.c1
 
 /-- An exception raised from a state with the environment of `x` is fine. -/
 def RaiseOk (P : StepResult → Prop) (fuel : Nat) (x : VmState) : Prop :=
@@ -129,7 +129,7 @@ theorem runWith_oldVersionH {st : VmState} {code : Slice} {k : Nat} (hcc : st.cc
   · exact (private_const% TvmLean.Proofs.Exec.FineStep TvmLean.Framed.once_outOfGas) hP.dead hcom rfl fun _ => rfl
   · split
     · exact (private_const% TvmLean.Proofs.Exec.FineStep TvmLean.Framed.once_outOfGas) hP.dead hcom rfl fun _ => rfl
-    · exact hH _ _ R ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl (fun _ => rfl) (by decide)
+    · exact hH _ _ R ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl (fun _ => rfl) (by decide)
 
 /-- An exception with a handler of plain code: out of gas, or the handler entered with the number on the stack. -/
 theorem once_raise_code {s : VmState} {e : Int} {t : Slice} {q : Continuation} {cr : OrdCregs} {L : Stack}
@@ -166,26 +166,26 @@ theorem Later.of_den {Γ : Ctx} {n : Nat} {s s' : SState} (hs : denStack s.stack
 /-! ## The handler of a symbolic state -/
 
 /-- The states in which the handler `h` starts: its code with the values it carries under the number `e` of the exception and its
-argument `v`; the registers are any, `c2` the handler itself. -/
-def handlerState (t : Slice) (c : Code t) (r : SRegs) (l : List SVal) (h : SCont) (e : Int) (v : Value) (k0 k1 k3 : Continuation) (c4 c5 : Cell)
+argument `v`; `c1` is what it was where the exception was raised, the other registers are any, `c2` the handler itself. -/
+def handlerState (t : Slice) (c : Code t) (r : SRegs) (l : List SVal) (h c1 : SCont) (e : Int) (v : Value) (k0 k3 : Continuation) (c4 c5 : Cell)
     (c7 : List Value) : SState :=
-  ⟨.int e :: .any v :: l, .any k0, .any k1, h, .any k3, c4, c5, c7.map .any, .code t c r, 0⟩
+  ⟨.int e :: .any v :: l, .any k0, c1, h, .any k3, c4, c5, c7.map .any, .code t c r, 0⟩
 
 /-- `K` holds of every state in which the handler `h` starts; the first handler of a run ends it. -/
-def HandlerK (K : SState → Prop) (h : SCont) : Prop :=
+def HandlerK (K : SState → Prop) (h c1 : SCont) : Prop :=
   match h with
   | .excQuit => True
-  | .code t c r => ∀ (e : Int) (v : Value) (k0 k1 k3 : Continuation) (c4 c5 : Cell) (c7 : List Value), K (handlerState t c r [] h e v k0 k1 k3 c4 c5 c7)
-  | .clo t c r l => ∀ (e : Int) (v : Value) (k0 k1 k3 : Continuation) (c4 c5 : Cell) (c7 : List Value), K (handlerState t c r l h e v k0 k1 k3 c4 c5 c7)
+  | .code t c r => ∀ (e : Int) (v : Value) (k0 k3 : Continuation) (c4 c5 : Cell) (c7 : List Value), K (handlerState t c r [] h c1 e v k0 k3 c4 c5 c7)
+  | .clo t c r l => ∀ (e : Int) (v : Value) (k0 k3 : Continuation) (c4 c5 : Cell) (c7 : List Value), K (handlerState t c r l h c1 e v k0 k3 c4 c5 c7)
   | _ => False
 
-/-- The runs from the handler `h` are good. -/
-abbrev Handler (Γ : Ctx) (n : Nat) (h : SCont) : Prop := HandlerK (Later Γ n) h
+/-- The runs from the handler `h` are good, with `c1` in the register. -/
+abbrev Handler (Γ : Ctx) (n : Nat) (h c1 : SCont) : Prop := HandlerK (Later Γ n) h c1
 
-theorem HandlerK.mono {K K' : SState → Prop} {h : SCont} (hk : ∀ s, K s → K' s) (hh : HandlerK K h) : HandlerK K' h := by
+theorem HandlerK.mono {K K' : SState → Prop} {h c1 : SCont} (hk : ∀ s, K s → K' s) (hh : HandlerK K h c1) : HandlerK K' h c1 := by
   cases h with
   | excQuit => trivial
-  | code | clo => exact fun e v k0 k1 k3 c4 c5 c7 => hk _ (hh e v k0 k1 k3 c4 c5 c7)
+  | code | clo => exact fun e v k0 k3 c4 c5 c7 => hk _ (hh e v k0 k3 c4 c5 c7)
   | _ => exact hh.elim
 
 theorem denList_any (l : List Value) : denList (l.map .any) = l := by
@@ -194,13 +194,13 @@ theorem denList_any (l : List Value) : denList (l.map .any) = l := by
   exact List.map_congr_left fun v _ => by simp only [Function.comp, SVal.den, id]
 
 /-- The state a handler of code starts in, as `handlerState` describes it. -/
-theorem den_handler {Γ : Ctx} {x : VmState} {t : Slice} {c : Code t} {r : SRegs} {l : List SVal} {h : SCont} {e : Int} {v : Value}
-    {k0 k1 k3 : Continuation} {c4 c5 : Cell} {c7 : List Value}
+theorem den_handler {Γ : Ctx} {x : VmState} {t : Slice} {c : Code t} {r : SRegs} {l : List SVal} {h c1 : SCont} {e : Int} {v : Value}
+    {k0 k3 : Continuation} {c4 c5 : Cell} {c7 : List Value}
     (hs : x.stack = (denList l).reverse.toArray ++ #[v, .int (.num e)]) (hcc : x.cc = .ordinary t (.quit 0) r.den OrdCdata.empty)
-    (hr : x.regs = { c0 := k0, c1 := k1, c2 := h.den, c3 := k3, c4, c5, c7 := c7.toArray })
+    (hr : x.regs = { c0 := k0, c1 := c1.den, c2 := h.den, c3 := k3, c4, c5, c7 := c7.toArray })
     (hcp : x.cp = 0) (hgv : x.globalVersion = Γ.gv) (hl : x.libraries = Γ.libs) (hm : x.maxLibraryLoads = Γ.mll) (hch : x.chainJumps = 0)
     (hcom : ∀ r : StepResult, r.state.cstate = x.cstate → Γ.P r) :
-    Den Γ (handlerState t c r l h e v k0 k1 k3 c4 c5 c7) x := by
+    Den Γ (handlerState t c r l h c1 e v k0 k3 c4 c5 c7) x := by
   refine ⟨?_, ?_, hcc, hcp, hgv, hl, hm, by rw [hch]; exact Nat.le_refl 0, hcom⟩
   · rw [hs]
     show _ = (denStack l |>.push v |>.push (.int (.num e)))
@@ -211,22 +211,22 @@ theorem den_handler {Γ : Ctx} {x : VmState} {t : Slice} {c : Code t} {r : SRegs
     simp only [SCont.den, denList_any]
 
 /-- **Every exception of the body is fine.** -/
-theorem raiseOk {Γ : Ctx} {n : Nat} {h : SCont} (hH : Handler Γ n h) {x : VmState} (h2 : x.regs.c2 = h.den) (hcp : x.cp = 0) (hgv : x.globalVersion = Γ.gv)
+theorem raiseOk {Γ : Ctx} {n : Nat} {h c1 : SCont} (hH : Handler Γ n h c1) {x : VmState} (h2 : x.regs.c2 = h.den) (h1 : x.regs.c1 = c1.den) (hcp : x.cp = 0) (hgv : x.globalVersion = Γ.gv)
     (hl : x.libraries = Γ.libs) (hm : x.maxLibraryLoads = Γ.mll) (hcom : ∀ r : StepResult, r.state.cstate = x.cstate → Γ.P r) :
     RaiseOk Γ.P n x := by
-  intro y e R ⟨e1, e2, e3, e4, e5, e6⟩ hR hM he
+  intro y e R ⟨e1, e2, e3, e4, e5, e6, e7⟩ hR hM he
   have hP : ∀ r : StepResult, r.state.cstate = x.cstate → Calm r → Γ.P r := fun r hr _ => hcom r hr
   have code : ∀ (t : Slice) (c : Code t) (r : SRegs) (l : List SVal), h.den = .ordinary t (.quit 0) r.den { stack := (denList l).reverse.toArray, nargs := -1 } →
-      (∀ (e : Int) (v : Value) (k0 k1 k3 : Continuation) (c4 c5 : Cell) (c7 : List Value), Later Γ n (handlerState t c r l h e v k0 k1 k3 c4 c5 c7)) →
+      (∀ (e : Int) (v : Value) (k0 k3 : Continuation) (c4 c5 : Cell) (c7 : List Value), Later Γ n (handlerState t c r l h c1 e v k0 k3 c4 c5 c7)) →
       OnceP Γ.P n R x.maxLibraryLoads (y.raiseException e) := by
     intro t c r l hd hk
     refine once_raise_code hP e1 hR hM (e2.trans (h2.trans hd)) (fun g lc ll ck k m hmn => ?_)
-    refine (hk e (.int (.num 0)) y.regs.c0 y.regs.c1 y.regs.c3 y.regs.c4 y.regs.c5 y.regs.c7.toList).good m hmn _ ?_ rfl rfl
+    refine (hk e (.int (.num 0)) y.regs.c0 y.regs.c3 y.regs.c4 y.regs.c5 y.regs.c7.toList).good m hmn _ ?_ rfl rfl
     refine den_handler ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
     · rfl
     · rfl
     · show y.regs = _
-      rw [← h2, ← e2]
+      rw [← h2, ← e2, ← h1, ← e7]
     · exact e6.trans hcp
     · exact e3.trans hgv
     · exact e4.trans hl

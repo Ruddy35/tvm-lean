@@ -36,9 +36,20 @@ def kwhnf (e : Expr) : MetaM Expr := do
   | .ok e => return e
   | .error e => throwError "engine: the kernel's evaluator: {e.toMessageData {}}"
 
+/-- What `normTerm` gave: the values of a state are met again in every state after it. -/
+initialize normCache : IO.Ref (Std.HashMap Expr Expr) ← IO.mkRef {}
+
 /-- The closed terms of `Nat` and `Int` computed, the projections of written-out structures taken. -/
 def normTerm (e : Expr) : MetaM Expr := do
-  Meta.transform e (pre := fun e => do
+  if e.isFVar || e.isRawNatLit then return e
+  if let some r := (← normCache.get)[e]? then return r
+  let r ← norm e
+  unless e.hasMVar do
+    let n := (← normCache.get).size
+    normCache.modify fun m => ((if n > 200000 then {} else m).insert e r).insert r r
+  return r
+where
+  norm (e : Expr) : MetaM Expr := Meta.transform e (pre := fun e => do
     let e := e.headBeta
     if e.isAppOfArity ``OfNat.ofNat 3 || e.isRawNatLit then return .done e
     if !e.isApp then return .continue e
@@ -60,7 +71,6 @@ def normTerm (e : Expr) : MetaM Expr := do
         | (``Int.negSucc, #[k]) => if let .lit (.natVal k) ← kwhnf k then return .done (toExpr (Int.negSucc k))
         | _ => pure ()
     return .continue e)
-where
   natHeads : Array Name := #[``HAdd.hAdd, ``HSub.hSub, ``HMul.hMul, ``HPow.hPow, ``Nat.add, ``Nat.sub, ``Nat.mul, ``Nat.pow, ``Int.add,
     ``Int.sub, ``Int.mul, ``Int.pow, ``Int.toNat, ``Int.ofNat, ``Neg.neg, ``Int.neg, ``Nat.succ, ``Int.negSucc, ``Nat.cast, ``IntCast.intCast]
   unfoldState (s : Expr) : MetaM Expr := do
@@ -165,6 +175,12 @@ structure Cx where
   roots : Std.HashSet FVarId := {}
   /-- The value of a read, by what is known of the data (their layout), and the proof of the equation. -/
   read : Expr → MetaM (Option (Expr × Expr)) := fun _ => return none
+  /-- A proof of a condition a rule asks of a message, a code, new data (`Tx.Authorised`), by what the path knows. -/
+  prove : Expr → MetaM (Option Expr) := fun _ => return none
+  /-- What a read gives is a term of what was read where it can be (`addrEnd`), not a variable. -/
+  terms : Bool := false
+  /-- Of the values made of the variables around, which stay in a general state (`GenOpts.stays`). -/
+  stays : Expr → Bool := fun _ => true
   /-- Nothing is asked of the data: a general state may forget all of its values. -/
   anyData : Bool := false
 
@@ -190,6 +206,8 @@ structure Leaf where
 abbrev EM := StateRefT (Array Leaf) MetaM
 
 initialize segments : IO.Ref Nat ← IO.mkRef 0
+/-- Where in the code the part of a run evaluated last is. -/
+initialize place : IO.Ref String ← IO.mkRef ""
 initialize whnfMs : IO.Ref Nat ← IO.mkRef 0
 initialize omegaMs : IO.Ref Nat ← IO.mkRef 0
 initialize blockedId : InternalExceptionId ← registerInternalExceptionId `engineBlocked
@@ -271,9 +289,9 @@ def plainly? (p : Expr) : MetaM (Option Expr) := do
     q := q'.headBeta
   return none
 
-/-- A proof of `A e`, `A` the predicate of the action lists (`SafeActs`, `Acts K`), by the actions `e` is written as, the hypotheses,
-a walk over the list that is at its end. -/
-def acts? (A e : Expr) : (fuel : Nat := 1000) → MetaM (Option Expr)
+/-- A proof of `A e`, `A` the predicate of the action lists (`SafeActs`, `Acts K`, `ActsBy S C M sent`), by the actions `e` is written as, the
+hypotheses, a walk over the list that is at its end; `prove`: of what is asked of a message or a code. -/
+def acts? (prove : Expr → MetaM (Option Expr)) (A e : Expr) : (fuel : Nat := 1000) → MetaM (Option Expr)
   | 0 => return none
   | fuel + 1 => do
     let ty := mkApp A e
@@ -285,14 +303,41 @@ def acts? (A e : Expr) : (fuel : Nat := 1000) → MetaM (Option Expr)
           if let some h ← walkEnd? x then return some (mkApp d.toExpr h)
     let K := A.getAppArgs
     let safe := A.isConstOf ``SafeActs
+    if A.isAppOfArity ``ActsBy 4 then
+      -- `ActsBy S C M sent`: with `sent` also a list without a message will do
+      let c (n : Name) (as : Array Expr) : Expr := mkAppN (mkConst n) (K[0:3].toArray ++ as)
+      let sent := K[3]!
+      let none' := mkApp A.appFn! (mkConst ``Bool.false)
+      if sent.isConstOf ``Bool.true then
+        if let some h := (← getLCtx).findDecl? fun d => if !d.isImplementationDetail && d.type == mkApp none' e then some d.toExpr else none then
+          return some (c ``ActsBy.weaken #[e, h])
+      match e.getAppFnArgs with
+      | (``OutAction.sendMsg, #[m, p, msg]) =>
+        unless sent.isConstOf ``Bool.true do return none
+        let first ← acts? prove none' p fuel
+        let some h ← if first.isSome then pure first else acts? prove A p fuel | return none
+        let before := if first.isSome then mkConst ``Bool.false else sent
+        let fresh ← mkEq before (mkConst ``Bool.false)
+        let some hm ← if first.isSome then pure (some (mkApp3 (mkConst ``Or.inl) fresh K[2]! (← mkEqRefl before)))
+          else (← prove K[2]!).mapM fun h => pure (mkApp3 (mkConst ``Or.inr) fresh K[2]! h) | return none
+        let mode ← mkAppM ``HMod.hMod #[m, toExpr 256]
+        return (← prove (mkApp2 K[0]! mode msg).headBeta).map fun hs => c ``ActsBy.send #[before, p, m, msg, hs, hm, h]
+      | (``OutAction.reserve, #[m, x, p]) => return (← acts? prove A p fuel).map fun h => c ``ActsBy.reserve #[sent, p, m, x, h]
+      | (``OutAction.setCode, #[p, code]) =>
+        let some h ← acts? prove A p fuel | return none
+        return (← prove (mkApp K[1]! code).headBeta).map fun hc => c ``ActsBy.setCode #[sent, p, code, hc, h]
+      | (``Cell.empty, _) | (``emptyActs, _) =>
+        let h := c ``ActsBy.empty #[]
+        return some (if sent.isConstOf ``Bool.true then c ``ActsBy.weaken #[mkConst ``Cell.empty, h] else h)
+      | _ => return none
     unless safe || A.isAppOfArity ``Acts 1 do return none
     let c (s a : Name) : Expr := mkAppN (mkConst (if safe then s else a)) K
     match e.getAppFnArgs with
-    | (``OutAction.sendMsg, #[m, p, msg]) => return (← acts? A p fuel).map fun h => mkAppN (c ``SafeActs.send ``Acts.send) #[p, m, msg, h]
-    | (``OutAction.reserve, #[m, x, p]) => return (← acts? A p fuel).map fun h => mkAppN (c ``SafeActs.reserve ``Acts.reserve) #[p, m, x, h]
+    | (``OutAction.sendMsg, #[m, p, msg]) => return (← acts? prove A p fuel).map fun h => mkAppN (c ``SafeActs.send ``Acts.send) #[p, m, msg, h]
+    | (``OutAction.reserve, #[m, x, p]) => return (← acts? prove A p fuel).map fun h => mkAppN (c ``SafeActs.reserve ``Acts.reserve) #[p, m, x, h]
     | (``OutAction.setCode, #[p, code]) =>
       if safe then return none
-      return (← plainly? (mkApp K[0]! code)).map fun h => mkAppN (c .anonymous ``Acts.setCode) #[p, code, h]
+      return (← prove (mkApp K[0]! code)).map fun h => mkAppN (c .anonymous ``Acts.setCode) #[p, code, h]
     | (``Cell.empty, _) => return some (c ``SafeActs.empty ``Acts.empty)
     | (``emptyActs, _) => return some (c ``emptyActs_safe ``emptyActs_acts)
     | _ => return none
@@ -303,7 +348,7 @@ def keepProof (cx : Cx) (p e : Expr) : EM Expr := do
   for d in ← getLCtx do
     if !d.isImplementationDetail && d.type == ty then return d.toExpr
   if p == cx.acts then
-    if let some h ← acts? p e then return h
+    if let some h ← acts? cx.prove p e then return h
   -- a walk over an action list
   if let .forallE _ a b _ := ty then
     if let ((``SafeActs, #[x]), (``SafeActs, #[c])) := (a.getAppFnArgs, b.getAppFnArgs) then
@@ -455,7 +500,7 @@ def refuted? (x : Expr) (fork : Bool := false) : MetaM (Option Expr) := do
       if d.isImplementationDetail || d.toExpr == x then continue
       if ty.isAppOfArity ``Not 1 && d.type == ty.appArg! then return some (mkApp x d.toExpr)
       if d.type.isAppOfArity ``Not 1 && d.type.appArg! == ty then return some (mkApp d.toExpr x)
-    if fork then
+    if fork && ty.sizeWithoutSharing < 1000 then
       let t0 ← IO.monoMsNow
       let r ← Check.omegaLinked? (mkConst ``False) #[x]
       omegaMs.modify (· + ((← IO.monoMsNow) - t0))
@@ -540,6 +585,10 @@ def otherValue? (x : Expr) : MetaM (Option Expr) := do
     return some (← mkNoConfusion no (← mkAppM ``int_inj #[e]))
   return none
 
+/-- `withLocalDecl` without the question whether the type is a class, which unfolds it. -/
+def withDecl {α : Type} (nm : Name) (ty : Expr) (k : Expr → EM α) : EM α :=
+  controlAt MetaM fun run => withLocalDeclNoLocalInstanceUpdate nm .default ty fun x => run (k x)
+
 /-- A proof of the proposition `p` the executor computes; the states it goes on from and the ends are leaves. `fuel`
 bounds the depth. -/
 def close (cx : Cx) (p : Expr) (fork : Bool := false) (fuel : Nat := 100000) : EM Expr := do
@@ -550,19 +599,44 @@ def close (cx : Cx) (p : Expr) (fork : Bool := false) (fuel : Nat := 100000) : E
   match w with
   | .forallE nm ty b _ =>
     -- a cell loaded: itself, if it is ordinary
-    if ty.isConstOf ``Cell && b.isForall && b.bindingDomain!.isAppOfArity ``Loaded 2 then
-      let c ← normTerm (b.bindingDomain!.getArg! 0)
+    if ty.isConstOf ``Cell && b.isForall && b.bindingDomain!.isAppOfArity ``Loaded 4 then
+      let c ← normTerm (b.bindingDomain!.getArg! 2)
+      let libs ← kwhnf (b.bindingDomain!.getArg! 0)
+      let gv ← kwhnf (b.bindingDomain!.getArg! 1)
       if let some hc ← ordinary? c then
         let body := b.bindingBody!  -- over the cell and the hypothesis, which it does not mention
         let motive := .lam nm ty (body.lowerLooseBVars 1 1) .default
         let pf ← close cx (motive.beta #[c]) false fuel
-        return mkAppN (mkConst ``Loaded.elim) #[c, motive, hc, pf]
+        return mkAppN (mkConst ``Loaded.elim) #[libs, gv, c, motive, hc, pf]
+      if cx.terms then
+        let motive := .lam nm ty (b.bindingBody!.lowerLooseBVars 1 1) .default
+        let pf ← close cx (motive.beta #[mkApp3 (mkConst ``resolvedCell) libs gv c]) false fuel
+        return mkAppN (mkConst ``Loaded.term) #[libs, gv, c, motive, pf]
     -- a value taken apart before
     if let some (h, a, lem) ← again? cx b then
       let motive := .lam nm ty (b.bindingBody!.lowerLooseBVars 1 1) .default
       let pf ← close cx (motive.beta #[a]) false fuel
       return mkAppN (mkConst lem) #[b.bindingDomain!.appFn!.appArg!, a, motive, h, pf]
-    withLocalDeclD (if nm.hasMacroScopes || nm.isAnonymous then `h else nm) (← normTerm ty) fun x => do
+    if cx.terms && ty.isConstOf ``Cell then if let some (_, v, r) := (if b.isForall then b.bindingDomain!.eq? else none) then
+      if let (``dictRef, #[c, p, k]) := v.getAppFnArgs then
+        if !v.hasLooseBVars && r.isAppOfArity ``Option.some 2 && r.appArg! == .bvar 0 && !b.bindingBody!.hasLooseBVar 0 then
+          let motive := .lam nm ty (b.bindingBody!.lowerLooseBVars 1 1) .default
+          let .forallE _ d _ _ ← inferType (mkApp4 (mkConst ``some_ref) motive c p k) | throwError "engine: some_ref"
+          let .forallE _ eqn _ _ := d | throwError "engine: some_ref"
+          let some (_, _, t) := eqn.eq? | throwError "engine: some_ref"
+          let pf ← close cx (.forallE `h eqn (motive.beta #[t.appArg!]) .default) false fuel
+          return mkApp5 (mkConst ``some_ref) motive c p k pf
+    if cx.terms then if let some (_, v, r) := (if b.isForall then b.bindingDomain!.eq? else none) then
+      if v.isAppOfArity ``Slice.skipMessageAddr 2 && !v.hasLooseBVars && r.isAppOfArity ``Except.ok 3 && r.appArg! == .bvar 0 && !b.bindingBody!.hasLooseBVar 0 then
+        if let (``Slice.mk, #[c, p, k]) := (v.getArg! 0).getAppFnArgs then
+          let motive := .lam nm ty (b.bindingBody!.lowerLooseBVars 1 1) .default
+          let p ← normTerm p
+          let gv := v.getArg! 1
+          let r := mkApp3 (mkConst ``Slice.mk) c (mkApp3 (mkConst ``addrEnd) c p gv) k
+          let pf ← close cx (b.instantiate1 r) false fuel
+          return mkAppN (mkConst ``addr_rest) #[c, p, k, gv, motive, pf]
+    -- (not `withLocalDecl`: it looks whether the type is a class, by unfolding it)
+    withDecl (if nm.hasMacroScopes || nm.isAnonymous then `h else nm) (← normTerm ty) fun x => do
       if ← isProp ty then
         if let some no ← (do if let some no ← otherValue? x then return some no else refuted? x fork) then
           let q := b.instantiate1 x
@@ -592,6 +666,12 @@ def close (cx : Cx) (p : Expr) (fork : Bool := false) (fuel : Nat := 100000) : E
       return pf
     | (``Option.rec, #[α, _, g, f, o]) =>
       let h ← close cx (.forallE `h (← mkEq o (mkApp (mkConst ``Option.none [0]) α)) g .default) true fuel
+      if cx.terms then if let (``dictRef, #[c, p, r]) := o.getAppFnArgs then
+        let .forallE _ _ body _ ← inferType (mkApp5 (mkConst ``opt_cases_ref) f g c p r) | throwError "engine: opt_cases_ref"
+        let .forallE _ ty _ _ := body | throwError "engine: opt_cases_ref"
+        let some (_, _, some') := ty.eq? | throwError "engine: opt_cases_ref"
+        let h' ← close cx (.forallE `h (← mkEq o some') (.app f some'.appArg!) .default) true fuel
+        return mkApp7 (mkConst ``opt_cases_ref) f g c p r h h'
       let h' ← close cx (.forallE `c α (.forallE `h (← mkEq o (mkApp2 (mkConst ``Option.some [0]) α (.bvar 0))) (.app f (.bvar 1)) .default) .default) true fuel
       return mkAppN (mkConst ``opt_cases) #[α, f, g, o, h, h']
     | (``Int.NonNeg, #[k]) =>
@@ -603,7 +683,7 @@ def close (cx : Cx) (p : Expr) (fork : Bool := false) (fuel : Nat := 100000) : E
     | (``False, _) => throwBlocked "a rule that does not take these arguments"
     | _ => leaf cx .side w
 
-/-- What a state decoded is about to run: the instruction, on what kinds of values. -/
+/-- What a state decoded is about to run: the instruction, on what kinds of values, with what continuations in `c0`, `c1`, `c2`. -/
 def atInstr (s : Expr) : MetaM String := do
   let cc := s.getArg! 8
   let what ← if !cc.isAppOfArity ``SCont.code 3 then pure s!"{cc.getAppFn}" else do
@@ -612,15 +692,16 @@ def atInstr (s : Expr) : MetaM String := do
     match c.getAppFnArgs with
     | (``Code.op, a) | (``Code.sub, a) | (``Code.tab, a) | (``Code.miss, a) => do
       let i := if c.isAppOf ``Code.op || c.isAppOf ``Code.miss then a[2]! else a[3]!
-      return ((← ppExpr i).pretty.take 100)
+      pure ((← ppExpr i).pretty.take 100)
     | (n, _) => pure s!"{n}"
+  let head (e : Expr) : String := (e.getAppFn.constName?.map (·.componentsRev.head!.toString)).getD "?"
   let mut kinds := #[]
   let mut l := s.getArg! 0
   for _ in [0:5] do
     if let (``List.cons, #[_, v, t]) := l.getAppFnArgs then
-      kinds := kinds.push (v.getAppFn.constName!.componentsRev.head!.toString)
+      kinds := kinds.push (head v)
       l := t
-  return s!"{what} on {kinds}"
+  return s!"{what} on {kinds}, continuations {head (s.getArg! 1)} {head (s.getArg! 2)} {head (s.getArg! 3)}"
 
 /-- `x` with the leaves of `s`, unless it is blocked: then why. -/
 def attempt {α : Type} (x : EM α) : EM (Except String α) := do
@@ -639,7 +720,8 @@ def attempt {α : Type} (x : EM α) : EM (Except String α) := do
 /-- A proof of `Later Γ n s` (`good`: of `Good Γ n s`), `s` written out, by one evaluation: up to the next fork, or as many
 steps as the engine can take. The leaves are what is left. -/
 def segment (cx : Cx) (s : Expr) (good : Bool := false) : EM Expr := do
-  trc s!"seg {← segments.get} heads {cx.heads.length} at {← placeStr s} ({(← IO.monoMsNow) % 1000000})"
+  place.set (← placeStr s)
+  trc s!"seg {← segments.get} heads {cx.heads.length} at {← place.get} ({(← IO.monoMsNow) % 1000000})"
   let (s', re) ← decoded cx s
   segments.modify (· + 1)
   let go (N : Nat) : EM Expr := do
@@ -860,11 +942,12 @@ structure General where
   inst : Expr
   pfs : Array Expr
 
-/-- `s` generalized; `data?`, `acts?`: the proofs of what is asked of `c4` and of `c5` (`none`: they stay). -/
-def general (cx : Cx) (s : Expr) (wide : Bool) (data? acts? : Option Expr) : MetaM General := do
-  let o : GenOpts := { roots := cx.roots.contains, wide, keep := !cx.anyData }
+/-- `s` generalized; `data?`, `acts?`: the proofs of what is asked of `c4` and of `c5`, here with the predicate (`none`: they stay). -/
+def general (cx : Cx) (s : Expr) (wide : Bool) (data? : Option Expr) (acts? : Option (Expr × Expr)) : MetaM General := do
+  let built ← IO.mkRef #[]
+  let o : GenOpts := { roots := cx.roots.contains, wide, keep := !cx.anyData, stays := cx.stays, built := if cx.terms then some built else none }
   let a := s.getAppArgs
-  let data? := if o.keep && !(a[5]!.hasAnyFVar (!o.roots ·)) then none else data?
+  let data? := if o.keep && (!cx.terms || a[5]!.isAppOf ``Cell.mk) && !(anyFVar a[5]! (!o.roots ·)) then none else data?
   let list := mkApp (mkConst ``List [0]) (mkConst ``Value)
   let cell := mkConst ``Cell
   let go : GenM _ := do
@@ -877,8 +960,8 @@ def general (cx : Cx) (s : Expr) (wide : Bool) (data? acts? : Option Expr) : Met
       keeps := keeps.push ((← get).size, q, h)
       c4 ← genNew `c4 cell c4
     else if c4.isFVar && !o.roots c4.fvarId! then c4 ← genNew `c4 cell c4
-    if let some h := acts? then
-      keeps := keeps.push ((← get).size, cx.acts, h)
+    if let some (A, h) := acts? then
+      keeps := keeps.push ((← get).size, A, h)
       c5 ← genNew `c5 cell c5
     else if c5.isFVar && !o.roots c5.fvarId! then c5 ← genNew `c5 cell c5
     -- data or actions that stay as they are: so do the values made of the same variables
@@ -891,7 +974,8 @@ def general (cx : Cx) (s : Expr) (wide : Bool) (data? acts? : Option Expr) : Met
     let mut ks : Array GenPart := #[]
     for i in [1, 2, 3, 4, 8] do ks := ks.push (← genCont o 10000 a[i]!)
     let r ← genValues o true 100000 a[7]!
-    let ch := match a[9]!.nat? <|> a[9]!.rawNatLit? with
+    -- (a continuation with values of its own is entered at the start of a chain)
+    let ch := if a[8]!.isAppOf ``SCont.clo then a[9]! else match a[9]!.nat? <|> a[9]!.rawNatLit? with
       | some k => if k ≤ 2 then mkNatLit 2 else a[9]!
       | none => a[9]!
     let refl (l : Expr) := mkApp2 (mkConst ``Eq.refl [1]) list (mkApp (mkConst ``denList) l)
@@ -901,6 +985,7 @@ def general (cx : Cx) (s : Expr) (wide : Bool) (data? acts? : Option Expr) : Met
     return (state (·.pat) c4 c5, keeps, state (·.inst) a[5]! a[6]!,
       #[l.pf.getD (refl a[0]!), cont 0 1, cont 1 2, cont 2 3, cont 3 4, r.pf.getD (refl a[7]!), cont 4 8])
   let ((pat, keeps, inst, pfs), vars) ← go.run #[]
+  let keeps := keeps ++ (← built.get)
   return { pat, vars, keeps, inst, pfs }
 
 /-- What an argument of the theorem of a general state is: the `k`-th value, what is asked of it, the steps left, a variable of the
@@ -956,7 +1041,7 @@ def smallCtx (cx : Cx) (e : Expr) : MetaM (LocalContext × LocalInstances) := do
     for d in lctx do if ← isProp d.type then props := props.insert d.fvarId
   let gone := lctx.foldl (init := #[]) fun acc d =>
     if d.isImplementationDetail || cx.roots.contains d.fvarId || need.contains d.fvarId ||
-        (!cx.anyData && props.contains d.fvarId && !d.type.hasAnyFVar fun x => !(cx.roots.contains x || need.contains x)) then acc else acc.push d.fvarId
+        (!cx.anyData && props.contains d.fvarId && !anyFVar d.type fun x => !(cx.roots.contains x || need.contains x)) then acc else acc.push d.fvarId
   let goneSet : Std.HashSet FVarId := gone.foldl (·.insert ·) {}
   return (gone.foldl (·.erase ·) lctx, (← getLocalInstances).filter fun i => !goneSet.contains i.fvar.fvarId!)
 
@@ -985,8 +1070,14 @@ structure Solver where
   finish : Bool → LeafKind → MVarId → TacticM (Option MessageData)
   /-- The hypotheses of a turn of a loop taken apart: the goals it becomes. -/
   turn : MVarId → TacticM (List MVarId)
+  /-- What else tells two states apart (`engine.masters`: what the path knows of the sender). -/
+  facts : MetaM (Array Expr) := return #[]
+  /-- `Cx.prove`. -/
+  prove : Expr → MetaM (Option Expr) := fun _ => return none
   /-- `Cx.read`. -/
   read : Expr → MetaM (Option (Expr × Expr)) := fun _ => return none
+  /-- What is asked of new data and of the actions is asked at once, where they are made (`Cx.prove` names the place). -/
+  eager : Bool := false
   /-- A blocked state: the reports of what is not proved of it. -/
   blocked : String → Cx → MVarId → TacticM (Array MessageData)
   reports : IO.Ref (Array Left)
@@ -1015,7 +1106,7 @@ def Solver.remember (S : Solver) (key : Expr) (e : Entry) : TacticM Unit :=
   S.memo.modify fun m => m.insert key ((m[key]?.getD #[]).push e)
 
 /-- What entries are looked for by: the code about to run. -/
-def memoKey (s : Expr) : Expr :=
+def memoKey (s : Expr) (facts : Array Expr := #[]) : Expr := (mkAppN · facts) <|
   let cc := s.getArg! 8
   if cc.isAppOfArity ``SCont.code 3 then cc.getArg! 0 else cc
 
@@ -1057,13 +1148,28 @@ def Solver.keeps? (S : Solver) (cx : Cx) (c4 : Expr) : TacticM (Option Expr) := 
   if let some r := (← S.kept.get)[c4]? then
     match r with
     | none => return none
-    | some h => if !h.hasAnyFVar (!lctx.contains ·) then return some h
+    | some h => if !anyFVar h (!lctx.contains ·) then return some h
   let (h, leaves) ← (keepProof cx q c4).run #[]
   let mut ok := true
   for l in leaves do if ok then ok := (← S.finish true l.kind l.goal).isNone
   let r ← if ok then some <$> instantiateMVars h else pure none
   S.kept.modify (·.insert c4 r)
   return r
+
+/-- What is asked of the data and of the actions of the state `g` is about, if they are new. -/
+def Solver.told (S : Solver) (cx : Cx) (g : MVarId) : TacticM Unit := g.withContext do
+  let (``Later, #[_, _, s]) := (← instantiateMVars (← g.getType)).getAppFnArgs | return
+  unless (s.getArg! 5).isFVar || (s.getArg! 5).isAppOf ``Cell.mk do
+    if (← IO.getEnv "ENGINE_MASTERS") == some "2" then logLine s!"[new data] {((← ppExpr (s.getArg! 5)).pretty 1000000).take 6000}"
+    discard <| S.keeps? cx (s.getArg! 5)
+  if (s.getArg! 6).isAppOf ``OutAction.sendMsg || (s.getArg! 6).isAppOf ``OutAction.setCode then discard <| acts? cx.prove cx.acts (s.getArg! 6)
+
+/-- The most that is known of an action list of what is asked of it: that it has no message yet (`ActsBy`), else what is asked. -/
+def actsMost? (cx : Cx) (c5 : Expr) : MetaM (Option (Expr × Expr)) := do
+  if cx.acts.isAppOfArity ``ActsBy 4 then
+    let A := mkApp cx.acts.appFn! (mkConst ``Bool.false)
+    if let some h ← acts? cx.prove A c5 then return some (A, h)
+  return (← acts? cx.prove cx.acts c5).map (cx.acts, ·)
 
 /-- The code about to run and all that is left as it is by a generalization. -/
 def shapeKey (s : Expr) : Array Expr × Nat := Id.run do
@@ -1090,8 +1196,9 @@ def solve (S : Solver) (cx : Cx) (goal : MVarId) (fuel : Nat) : TacticM Bool := 
   let fuel + 1 := fuel | throwError "engine: a path too long"
   let t ← instantiateMVars (← goal.getType)
   let s := t.getArg! 2
+  let facts ← S.facts
   let known : Met ← timed "memo" do
-    for e in ((← S.memo.get)[memoKey s]?.getD #[]).reverse do
+    for e in ((← S.memo.get)[memoKey s facts]?.getD #[]).reverse do
       match ← e.use t with
       | .no => pure ()
       | r => return r
@@ -1107,6 +1214,7 @@ def solve (S : Solver) (cx : Cx) (goal : MVarId) (fuel : Nat) : TacticM Bool := 
       let p := (← general cx s false none none).pat.getAppArgs
       pure (mkAppN s.getAppFn ((p.set! 5 (mkConst ``Cell.empty)).set! 6 (mkConst ``Cell.empty)))
     let head := isHead s && cx.anyData
+    let shape := mkAppN shape facts
     if level > 1 || head || (← S.seen.get).contains shape then
       -- integers written out are variables at the head of a loop and where there are many shapes
       let many := head || (← S.shapes.get)[shapeKey s]?.getD 0 ≥ 4
@@ -1122,8 +1230,10 @@ is left; `none`: the theorem fails. -/
 def solveGeneral (S : Solver) (cx : Cx) (goal : MVarId) (s : Expr) (wide : Bool) (fuel : Nat) : TacticM (Option Bool) :=
     goal.withContext do
   let g ← timed "general" do
-    general cx s wide (← S.keeps? cx (s.getArg! 5)) (← if cx.data?.isSome then acts? cx.acts (s.getArg! 6) else pure none)
-  let entries := (← S.gens.get)[g.pat]?.getD #[]
+    general cx s wide (← S.keeps? cx (s.getArg! 5)) (← if cx.data?.isSome then actsMost? cx (s.getArg! 6) else pure none)
+  -- (what is known of its variables tells two states apart too: the theorem of one asks for it)
+  let key := mkAppN g.pat ((← S.facts) ++ g.keeps.map fun (k, q, _) => mkApp q (genVar k))
+  let entries := (← S.gens.get)[key]?.getD #[]
   for e in entries do
     match e with
     | .failed => return none
@@ -1139,12 +1249,12 @@ def solveGeneral (S : Solver) (cx : Cx) (goal : MVarId) (s : Expr) (wide : Bool)
   let reports ← IO.mkRef (#[] : Array Left)
   let entry ← withLCtx lctx insts do
     withLocalDeclsDND (g.vars.map fun (nm, ty, _) => (nm, ty)) fun ys => do
-      withLocalDeclsDND (g.keeps.map fun (k, q, _) => (if q == cx.acts then `hacts else `hdata, q.beta #[ys[k]!])) fun hs => do
+      withLocalDeclsDND (g.keeps.map fun (k, q, _) => (if q == cx.acts || q.isAppOf ``ActsBy then `hacts else `hdata, q.beta #[ys[k]!])) fun hs => do
         let p := g.pat.replaceFVars ((Array.range ys.size).map genVar) ys
         let goal' ← mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Later) cx.Γ cx.n p)
         let S' := { S with reports, inGeneral := true, stop := match S.stop with | .always => .always | _ => .failed }
         -- the data of which only the invariant is known, taken apart by it (at the head of a loop its turn does that)
-        let gs ← if cx.anyData || !g.keeps.any (·.2.1 != cx.acts) || isHead s then pure [goal'.mvarId!] else S.turn goal'.mvarId!
+        let gs ← if cx.anyData || !g.keeps.any (fun (_, q, _) => cx.data?.any (·.1 == q)) || isHead s then pure [goal'.mvarId!] else S.turn goal'.mvarId!
         let mut ok := true
         for g' in gs do
           let cx' ← if gs == [goal'.mvarId!] then pure cx else cx.at g'
@@ -1163,7 +1273,7 @@ def solveGeneral (S : Solver) (cx : Cx) (goal : MVarId) (s : Expr) (wide : Bool)
             return if ← isProp type then .hyp x type else .var x
           return GenEntry.thm pf.getAppFn args
         return if (← reports.get).all (·.noRule) then .noRule else .failed
-  S.gens.modify (·.insert g.pat (if entry matches .thm .. then entries.push entry else #[entry]))
+  S.gens.modify (·.insert key (if entry matches .thm .. then entries.push entry else #[entry]))
   match entry with
   | .thm thm args =>
     let some pf ← timed "use" do g.use cx s thm args | throwError "engine: the theorem of a general state"
@@ -1194,10 +1304,10 @@ def solveState (S : Solver) (cx : Cx) (goal : MVarId) (own : Array Expr) (wide :
     let c ← timed "closure" (Closure.mkValueTypeClosure t pf true)
     let thm := mkConst (← timed "lemma" (mkAuxLemma c.levelParams.toList c.type c.value)) c.levelArgs.toList
     goal.assign (mkAppN thm c.exprArgs)
-    if own.isEmpty then S.remember (memoKey s) { body := t, type := c.type, args := c.exprArgs, thm := some thm }
+    if own.isEmpty then S.remember (memoKey s (← S.facts)) { body := t, type := c.type, args := c.exprArgs, thm := some thm }
   else
     goal.assign pf
-    if own.isEmpty then S.remember (memoKey s) { body := t, type := t, args := #[], thm := none }
+    if own.isEmpty then S.remember (memoKey s (← S.facts)) { body := t, type := t, args := #[], thm := none }
   return ok
 termination_by (fuel, 0)
 
@@ -1217,7 +1327,9 @@ def solveAll (S : Solver) (l : List Leaf) (fuel : Nat) : TacticM Bool := do
   | l :: ls =>
     if ← S.over then return false
     let ok ← match l.kind with
-      | .later => solve S l.cx l.goal fuel
+      | .later => do
+        if S.eager then S.told l.cx l.goal
+        solve S l.cx l.goal fuel
       | .turn => do
         let mut ok := true
         for g in ← S.turn l.goal do ok := (← solveTurn S (← l.cx.at g) g fuel) && ok

@@ -31,12 +31,15 @@ theorem ifelse_rule : Rule .ifelse wIfElse := by
 def SState.setC1 : SState → SCont → SState
   | ⟨l, c0, _, c2, c3, c4, c5, c7, cc, ch⟩, k => ⟨l, c0, k, c2, c3, c4, c5, c7, cc, ch⟩
 
+/-- After `c1` is set no exception is raised: the handler of the instruction would find another `c1`. -/
 theorem Here.setC1 {Γ : Ctx} {x₀ : VmState} {R : Array BitString} {s : SState} {x : VmState} (h : Here Γ x₀ R s x) (k : SCont) :
-    Here Γ x₀ R (s.setC1 k) { x with regs := { x.regs with c1 := k.den } } := by
+    Here Γ { x₀ with regs := { x₀.regs with c1 := k.den } } R (s.setC1 k) { x with regs := { x.regs with c1 := k.den } } := by
   have h2 := h.den.regs
-  have h3 := h.den.cc
+  obtain ⟨hd, he, hc, hm, hr, hs⟩ := h
+  obtain ⟨e1, e2, e3, e4, e5, e6, e7⟩ := he
+  refine ⟨⟨hd.stack, ?_, hd.cc, hd.cp, hd.gv, hd.libs, hd.mll, hd.chain, hd.com⟩, ⟨e1, e2, e3, e4, e5, e6, rfl⟩, hc, hm, hr, hs⟩
   cases s
-  exact h.setRegs rfl (by simp only [h2]; rfl) h3 rfl rfl rfl
+  simp only [h2]; rfl
 
 /-- `RETALT`. -/
 def wRetAlt : Wp := fun _ K _ s => jumpK s.c1 K (s.setC1 (.quit 1))
@@ -46,7 +49,8 @@ theorem run_retAlt (st : VmState) :
 theorem retAlt_rule : Rule .retAlt wRetAlt := by
   rule_start
   rw [run_retAlt, show x.regs.c1 = s.c1.den by rw [h.den.regs]; rfl]
-  exact Out.jump (k := s.c1) hK (h.setC1 (.quit 1)) hw
+  have := Out.jump (k := s.c1) hK (h.setC1 (.quit 1)) hw
+  exact Out.jump_ok hw this
 
 /-! ## Loops -/
 
@@ -192,7 +196,8 @@ theorem sameAltSave_rule : Rule .sameAltSave wSameAltSave := by
     have h0 : x.regs.c0 = s.c0.den := by rw [h.den.regs]; rfl
     have h1 : x.regs.c1 = s.c1.den := by rw [h.den.regs]; rfl
     rw [h0, h1, e]
-    exact Here.next ((h.setC0 k).setC1 k) (hK _ hw)
+    obtain ⟨s', hs, hl⟩ := Here.next ((h.setC0 k).setC1 k) (hK _ hw)
+    exact ⟨s', ⟨hs.den, hs.com, hs.mll₀, hs.refused, hs.missed⟩, hl⟩
   · exact hw.elim
 
 end TvmLean.Engine

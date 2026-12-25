@@ -233,8 +233,8 @@ theorem setGetOptRef_rule (intKey unsigned : Bool) : Rule (.dictExt (.setGetOptR
   · exact ⟨.maybe (some c) :: .maybe (some r) :: l, rfl, Or.inl (hw (some r) (some c))⟩
 
 /-- `LDREFRTOS`: the rest of the slice, the slice of the reference loaded. -/
-def wLdrefRtos : Wp := fun _ K _ s => popSliceK s.stack fun c b o r l => r + 1 ≤ c.refs.size →
-  ∀ c', Loaded c.refs[r]! c' → K (s.setStack (.slice c' 0 0 0 :: .slice c b o (r + 1) :: l))
+def wLdrefRtos : Wp := fun Γ K _ s => popSliceK s.stack fun c b o r l => r + 1 ≤ c.refs.size →
+  ∀ c', Loaded Γ.libs Γ.gv c.refs[r]! c' → K (s.setStack (.slice c' 0 0 0 :: .slice c b o (r + 1) :: l))
 
 theorem ldrefRtos_rule : Rule .ldrefRtos wLdrefRtos := by
   rule_start
@@ -279,11 +279,13 @@ theorem cdepth_rule : Rule .cdepth wCdepth := by
   | some c => exact Out.smallLast (K := K) hK hh (.int _) rfl (by last)
 
 /-- `THROWARGIF e`, `THROWARGIFNOT e` (`neg`): past it with the condition refuted and the argument dropped. -/
-def wThrowArgIf (neg : Bool) (e : Int) : Wp := fun _ K _ s => match decide (2 ≤ e ∧ e ≤ 65535) && Nat.blt s.ch 8 with
+def wThrowArgIf (neg : Bool) (e : Int) : Wp := fun _ K K' s => match decide (2 ≤ e ∧ e ≤ 65535) && Nat.blt s.ch 8 with
   | true => popBoolK s.stack fun p _ l => popK l fun _ l => match neg with
     | false => ¬p → K (s.setStack l)
     | true => p → K (s.setStack l)
-  | false => False
+  | false => popBoolK s.stack fun p _ l => popK l fun v l => match neg with
+    | false => (p → K' ((s.setStack l).raised e v)) ∧ (¬p → K' (s.setStack l))
+    | true => (¬p → K' ((s.setStack l).raised e v)) ∧ (p → K' (s.setStack l))
 
 theorem throwArgIf_ok {e : Int} {ch : Nat} (h : (decide (2 ≤ e ∧ e ≤ 65535) && Nat.blt ch 8) = true) :
     (2 ≤ e ∧ e ≤ 65535) ∧ ch < freeNestedContJump := by
@@ -307,7 +309,18 @@ theorem throwArgIf_rule (e : Int) : Rule (.throwArgIf e) (wThrowArgIf false e) :
       intro v l y hw hh
       rw [setStack_setStack] at hh
       exact Out.pure (hh.next (hK _ (hw (by simpa using hp))))
-  · exact hw.elim
+  · refine Out.bind (Out.checkUnderflow h ?_)
+    pop_next Out.popBool'
+    intro p d l y hw hh
+    refine Out.ite (fun hp => ?_) (fun hp => ?_)
+    · pop_next Out.pop'
+      intro v l y hw hh
+      rw [setStack_setStack] at hh
+      exact Out.raised hh e v (hK' _ (hw.1 (by simpa using hp)))
+    · pop_next Out.pop'
+      intro v l y hw hh
+      rw [setStack_setStack] at hh
+      exact Out.pure (hh.next (hK' _ (hw.2 (by simpa using hp))))
 
 theorem throwArgIfNot_rule (e : Int) : Rule (.throwArgIfNot e) (wThrowArgIf true e) := by
   rule_start
@@ -326,7 +339,18 @@ theorem throwArgIfNot_rule (e : Int) : Rule (.throwArgIfNot e) (wThrowArgIf true
     · pop_next Out.pop'
       intro v l y _ hh
       exact Out.throwArgToHandler hh ((hH.setStack _).setStack _) he v
-  · exact hw.elim
+  · refine Out.bind (Out.checkUnderflow h ?_)
+    pop_next Out.popBool'
+    intro p d l y hw hh
+    refine Out.ite (fun hp => ?_) (fun hp => ?_)
+    · pop_next Out.pop'
+      intro v l y hw hh
+      rw [setStack_setStack] at hh
+      exact Out.pure (hh.next (hK' _ (hw.2 (by simpa using hp))))
+    · pop_next Out.pop'
+      intro v l y hw hh
+      rw [setStack_setStack] at hh
+      exact Out.raised hh e v (hK' _ (hw.1 (by simpa using hp)))
 
 /-! ## Global variables -/
 

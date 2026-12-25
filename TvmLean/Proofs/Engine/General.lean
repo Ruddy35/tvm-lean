@@ -95,10 +95,18 @@ structure GenOpts where
   roots : FVarId → Bool
   /-- The values made of the variables around stay everywhere: what the invariant speaks of (the fields of the data). -/
   keep : Bool := false
+  /-- What is known of the variables in a cell half built that stays (its term over the new variables), with the proofs: an amount in it is short. Without it
+  such a cell is a variable. -/
+  built : Option (IO.Ref (Array (Nat × Expr × Expr))) := none
+  /-- Of these values, which stay. -/
+  stays : Expr → Bool := fun _ => true
   /-- The data, and the variable made of it: a slice of the data stays one of them. -/
   data : Option (Expr × Expr) := none
   /-- Also the integers written out, and whether an optional cell is there. -/
   wide : Bool := false
+
+/-- Whether one of the variables of `e` is such: every subterm once (`Expr.hasAnyFVar` goes through a shared one as many times as it occurs). -/
+def anyFVar (e : Expr) (p : FVarId → Bool) : Bool := (e.find? fun x => x.isFVar && p x.fvarId!).isSome
 
 def denOf (v : Expr) : Expr := mkApp (mkConst ``SVal.den) v
 
@@ -110,7 +118,8 @@ def genValue (o : GenOpts) (reg : Bool) (fuel : Nat) (v : Expr) : GenM GenPart :
   let same : GenPart := { pat := v, inst := v }
   let int := mkConst ``Int; let nat := mkConst ``Nat; let cell := mkConst ``Cell
   let optCell := mkApp (mkConst ``Option [0]) cell
-  if (reg || o.keep) && v.hasFVar && !v.hasAnyFVar (fun x => !o.roots x) then return same
+  if (reg || o.keep) && v.hasFVar && !anyFVar v (fun x => !o.roots x) && o.stays v &&
+      !(o.wide && o.built.isSome && v.isAppOf ``SVal.builder) then return same
   -- a value written out (a numeral, a constant of the code, an empty builder)
   if !v.hasFVar && !o.wide then return same
   let f := v.getAppFn
@@ -131,7 +140,22 @@ def genValue (o : GenOpts) (reg : Bool) (fuel : Nat) (v : Expr) : GenM GenPart :
     let g := mkConst ``SVal.maybe
     return { pat := mkApp g (← genNew `o optCell n), inst := mkApp g n, pf := some (mkApp (mkConst ``den_some) c) }
   | (``SVal.maybe, #[c]) => return { pat := mkApp f (← genNew `o optCell c), inst := v }
-  | (``SVal.builder, #[b]) => return { pat := mkApp f (← genNew `b (mkConst ``Builder) b), inst := v }
+  | (``SVal.builder, #[b]) =>
+    -- (where there are many shapes a cell half built is a variable: a loop that puts it together makes another at every turn)
+    if let some ref := (if o.wide then none else o.built) then
+      let own := ((collectFVars {} b).fvarIds.filter (!o.roots ·)).map mkFVar
+      if own.size ≤ 6 && !b.isFVar then
+        let mut news := #[]
+        for x in own do
+          let k := (← get).size
+          news := news.push (← genNew (← x.fvarId!.getUserName) (← inferType x) x)
+          for d in ← getLCtx do
+            if d.isImplementationDetail || !d.type.isAppOfArity ``LT.lt 4 || !d.type.containsFVar x.fvarId! then continue
+            let n := d.type.getArg! 2
+            if n.isApp && n.appFn!.isConst && (d.type.getArg! 3).nat? == some 16 && !anyFVar d.type (fun y => y != x.fvarId! && !o.roots y) then
+              ref.modify (·.push (k, .lam `x (← inferType x) (d.type.abstract #[x]) .default, d.toExpr))
+        return { pat := mkApp f (b.replaceFVars own news), inst := v }
+    return { pat := mkApp f (← genNew `b (mkConst ``Builder) b), inst := v }
   | (``SVal.any, #[x]) => return { pat := mkApp f (← genNew `v (mkConst ``Value) x), inst := v }
   | (``SVal.slice, #[c, b, off, r]) =>
     let plain := off.nat? == some 0 || off.rawNatLit? == some 0
@@ -165,7 +189,7 @@ def genValues (o : GenOpts) (reg : Bool) (fuel : Nat) (l : Expr) : GenM GenPart 
   | (``List.nil, _) => return { pat := l, inst := l }
   | _ =>
     -- values nothing is known of, their number neither (`c7` where a handler starts)
-    if !l.hasFVar || (reg && !l.hasAnyFVar (!o.roots ·)) then return { pat := l, inst := l }
+    if !l.hasFVar || (reg && !anyFVar l (!o.roots ·)) then return { pat := l, inst := l }
     return { pat := ← genNew `l (mkApp (mkConst ``List [0]) (mkConst ``SVal)) l, inst := l }
 
 end
