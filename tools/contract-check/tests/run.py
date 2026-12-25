@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -644,9 +645,14 @@ def rules_of_a_code_that_changes():
 STANDARD = EXAMPLES / "standard"
 
 
-def standard(name: str, code: str) -> dict:
-    """`--standard` of a contract: the status of each rule by its topic, and of each field."""
-    check(code, "--standard", "--name", name, "--out", str(WORK / name / f"{name}.lean"), code=0, want=("PROVED",))
+def standard(name: str, code: str, large: bool = False) -> dict:
+    """`--standard` of a contract: the status of each rule by its topic, and of each field. `large`: the way for large codes
+    (standard_large.py), whatever the size."""
+    os.environ["STANDARD_LARGE"] = "1" if large else "0"
+    try:
+        check(code, "--standard", "--name", name, "--out", str(WORK / name / f"{name}.lean"), code=0, want=("PROVED",))
+    finally:
+        del os.environ["STANDARD_LARGE"]
     r = json.loads((WORK / name / f"{name}.standard.json").read_text())
     part = r["parts"][0]
     assert part["scope"] == "all", r["parts"]
@@ -686,6 +692,27 @@ def standard_faulty():
             "code": "NOT shown"}
     assert {k: s.get(k) for k in want} == want, s
     assert set(s["answers"].values()) == {"open"} and s["gas"] == ["NOT shown"], s["answers"]
+
+
+@test(full=True)
+def standard_large_guarded():
+    # who may do what, in one statement (`Tx.Guarded`): the owner, the key, and one operation for everybody, which is named
+    s = standard("GuardedLarge", str(STANDARD / "guarded.boc"), large=True)
+    want = {"external": "shown", "data": "shown", "field0": "shown", "field1": "shown", "send": "shown", "code": "shown"}
+    assert {k: s.get(k) for k in want} == want, s
+    assert s["answers"] == {"money": "open", "owner": "proved", "code": "proved", "replay": "unseen", "gas": "open"}, s["answers"]
+    send = next(x for x in s["r"]["rules"] if x["topic"] == "send")
+    assert sorted(k for k, _ in send["who"]) == ["op", "sender"] and send["paths"] == ["op10000005"], send
+
+
+@test(full=True)
+def standard_large_faulty():
+    # what everybody can do is said to be everybody's, and nothing of it is answered `proved`
+    s = standard("FaultyLarge", str(STANDARD / "faulty.boc"), large=True)
+    assert "proved" not in s["answers"].values(), s
+    who = {x["topic"]: sorted((k, hex(n) if k == "op" else n) for k, n in x["who"]) for x in s["r"]["rules"] if x["status"] == "shown"}
+    assert who["data"] == [("anyExternal", None), ("op", "0x10000001"), ("op", "0x10000002")] and who["code"] == [("op", "0x10000004")] and (
+        who["send"] == [("op", "0x10000003"), ("op", "0x10000005")]), who
 
 
 @test(full=True)

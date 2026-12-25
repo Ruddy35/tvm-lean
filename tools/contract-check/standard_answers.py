@@ -18,6 +18,8 @@ import json
 import words as w
 from words import T
 
+# those who are nobody in particular: what they may do is open to everybody
+OPEN = ("op", "bounced", "anybody", "anyExternal", "anyInternal")
 TOPICS = ("money", "owner", "code", "replay", "gas")
 
 
@@ -53,15 +55,31 @@ class Part:
 
     def rule_of(self, place) -> dict | None:
         """The rule that says who changes the field at the place."""
+        i = self.places.index(norm(place)) if norm(place) in self.places else None
+        if self.fields.get(i, {}).get("status") == "shown":
+            return self.fields[i]
         if self.shown("data"):
             return self.rules["data"]
-        i = self.places.index(norm(place)) if norm(place) in self.places else None
         return self.fields.get(i)
 
     def unsafe(self, who: list, seen: tuple = ()) -> list:
         """The places the authority `who` rests on that are not shown to change by it alone: `[(place, rule or None)]`."""
         out = []
         for kind, x in who:
+            if kind in OPEN:
+                # everybody may, by this: said of what is asked itself; of a field it rests on, that others can change it (below)
+                if not seen:
+                    out.append((kind, x))
+                continue
+            if kind == "clock":
+                continue
+            if kind == "senderIn":
+                rest = self.rules["data"] if self.shown("data") else self.rules.get("rest")
+                if not rest or rest["status"] != "shown" or any(k in OPEN for k, _ in rest["who"]):
+                    out.append((None, rest))
+                elif "refs" not in seen:
+                    out += self.unsafe(rest["who"], (*seen, "refs"))
+                continue
             if kind == "sibling":
                 # (whoever deploys one is it: the parts of its data that are free are his to choose)
                 out.append(("sibling", None))
@@ -82,7 +100,7 @@ class Part:
             if str(place) in seen:
                 continue
             rule = self.rule_of(place)
-            if rule is None or rule["status"] != "shown":
+            if rule is None or rule["status"] != "shown" or any(k in OPEN for k, _ in rule["who"]):
                 out.append((place, rule))
             else:
                 out += self.unsafe(rule["who"], (*seen, str(place)))
@@ -138,10 +156,16 @@ class Answers:
                       "Инструмент прошёл не все пути кода, поэтому о контракте целиком здесь ничего не сказано."))
         return "unseen", text, [], names
 
-    def weak(self, part: Part, who: list) -> tuple[list[str], list[str]]:
+    def weak(self, part: Part, who: list, what: tuple = ("data", "send", "code", "more")) -> tuple[list[str], list[str]]:
         """Why the authority `who` is not enough: the sentences and the paths."""
         text, paths = [], []
         for place, rule in part.unsafe(who):
+            if place in OPEN:
+                paths += [q["id"] for q in self.r["paths"] if (q.get("op") == rule if place == "op" else "op" not in q) and set(q.get("what", [])) & set(what)]
+                text.append(T("But some of this is open to everybody: the operations below.", "Но кое-что из этого открыто для всех: операции ниже.") if place != "bounced" else
+                            T("But also a message of its own that came back does it: what is in one was not looked at.",
+                              "Но это же делает и вернувшееся сообщение самого контракта: что в нём, не проверено."))
+                continue
             if place == "sibling":
                 text.append(T("But anyone can deploy such a contract, with an address of his own in it: what it then asks for is up to its code, which was not looked at here.",
                               "Но развернуть такой контракт, со своим адресом в нём, может кто угодно: о чём он потом попросит, зависит от его кода, а здесь тот не проверялся."))
@@ -152,14 +176,15 @@ class Answers:
             paths += rule["paths"] if rule else []
         return list(dict.fromkeys(text)), list(dict.fromkeys(paths))
 
-    def who_only(self, part: Part, who: list, good: str, names: list[str]):
-        text, paths = self.weak(part, who)
+    def who_only(self, part: Part, who: list, good: str, names: list[str], what: tuple = ("send",)):
+        text, paths = self.weak(part, who, what)
         return ("open" if text else "proved"), [good, *text], paths, names
 
     def money(self, p: Part):
         rules = p.rules
         send = rules.get("send")
-        if p.shown("send"):
+        large = self.r["probe"].get("large") and p.shown("within") and p.shown("once")
+        if p.shown("send") and not (large and send["who"]):
             if not send["who"]:
                 return "proved", [T("The contract never sends anything, to anybody.", "Контракт никому ничего не отправляет.")], [], [send["name"]]
             m = self.who_words(self.r, send["who"])
@@ -176,6 +201,12 @@ class Answers:
             return self.who_only(p, who, T(f"Whoever writes to it{m} gets at most one message back, with no more money than they sent themselves.",
                                           f"Кто ему пишет{m}, получает в ответ не больше одного сообщения и не больше денег, чем прислал сам."),
                                  [rules[t]["name"] for t in ("back", "within", "once")])
+        if large:
+            who = rules["within"]["who"]
+            m = T(" (but for ", " (кроме такого: ") + self.who_words(self.r, who) + ")" if who else ""
+            return self.who_only(p, who, T(f"Whoever writes to it{m} makes it send one message at most, with no more money than came with theirs.",
+                                          f"Кто ему пишет{m}, может вызвать не больше одного сообщения и не больше денег, чем прислал сам."),
+                                 [rules[t]["name"] for t in ("within", "once")], ("more",))
         bad = [q for t in ("back", "within", "once") if t in rules for q in rules[t]["paths"]] or (send["paths"] if send else [])
         text = [T("On these paths the contract sends a message, and the tool does not see that only someone named in its data can ask for it, "
                   "nor that it only returns what came.",
@@ -196,11 +227,17 @@ class Answers:
         asked = [[x["after"], x["part"]] if isinstance(x, dict) else x for x in asked]
         for x in p.part["rules"]:
             for kind, y in x["who"]:
-                if kind != "sibling":
+                if kind in ("signer", "listed", "sender"):
                     asked.append(norm(y[0] if kind in ("signer", "listed") else y))
         asked = [x for i, x in enumerate(asked) if x in p.places and x not in asked[:i]]
         named = [f for f in p.places if f in asked]
         others = [norm(f["place"]) for f in self.r["fields"] if f["kind"] == "addr" and norm(f["place"]) not in asked]
+        # the addresses in the references of the data: as good as the references
+        inside = [w for x in p.part["rules"] for w in x["who"] if w[0] == "senderIn"]
+        if inside and not named and not others:
+            t, q = self.weak(p, inside[:1], ("data",))
+            text = T("The addresses the contract asks for are in the references of its data.", "Адреса, о которых контракт спрашивает, лежат в ссылках его данных.")
+            return ("open" if t else "proved"), [text, *t], q, [p.rules["data"]["name"]] if "data" in p.rules else []
         if not named and not others:
             return ("unseen", [T("The tool found no key and no address in the data that the contract asks for.",
                                  "Инструмент не нашёл в данных ни ключа, ни адреса, о которых контракт спрашивает.")], [], [])
@@ -217,7 +254,7 @@ class Answers:
                 good.append(T(f"{f} never changes.", f"{f} никогда не меняется."))
                 continue
             good.append(T(f"{f} changes only by {self.who_words(self.r, rule['who'])}.", f"{f} меняет только {self.who_words(self.r, rule['who'])}."))
-            t, q = self.weak(p, rule["who"])
+            t, q = self.weak(p, rule["who"], ("data",))
             bad += t
             paths += q
         return "open" if bad else "proved", [*bad, *good], list(dict.fromkeys(paths)), list(dict.fromkeys(names))
@@ -230,7 +267,7 @@ class Answers:
             m = self.who_words(self.r, rule["who"])
             if not rule["who"]:
                 return "proved", [T("The code never changes.", "Код никогда не меняется.")], [], [rule["name"]]
-            v, text, paths, names = self.who_only(p, rule["who"], T(f"Only {m} replaces the code.", f"Код меняет только {m}."), [rule["name"]])
+            v, text, paths, names = self.who_only(p, rule["who"], T(f"Only {m} replaces the code.", f"Код меняет только {m}."), [rule["name"]], ("code",))
             return v, [*text, T("What a new code would do nobody knows: all these answers are about the time before.",
                                 "Что будет делать новый код, неизвестно: все эти ответы — о времени до его смены.")], paths, names
         return "open", [T("On these paths the code is replaced, and the tool does not see that only someone named in the data can ask for it.",
@@ -285,9 +322,18 @@ class Answers:
     def replay(self, p: Part):
         inside = [q["id"] for q in self.r["paths"] if q["kind"] == "internal" and q.get("signature")]
         ext, rule = p.rules.get("external"), p.rules.get("replay")
-        if ext and ext.get("none"):
+        if ext and ext.get("idle"):
+            verdict, paths, names = "proved", [], [ext["name"]]
+            text = [T("An external message changes nothing and makes the contract send nothing: there is nothing to use twice.",
+                      "Внешнее сообщение ничего не меняет и ничего не заставляет отправить: повторять нечего.")]
+        elif ext and ext.get("none"):
             verdict, text, paths, names = "proved", [T("The contract accepts no external message: there is none to use twice.",
                                                        "Контракт не принимает внешних сообщений: повторять нечего.")], [], [ext["name"]]
+        elif ext and self.r["probe"].get("large"):
+            return ("unseen", [T("The contract takes signed external messages. Whether one can be used twice was not looked at: in a code of this size the tool does "
+                                 "not look for the counter.",
+                                 "Контракт принимает подписанные внешние сообщения. Может ли одно сработать дважды, не проверено: в коде такого размера "
+                                 "инструмент счётчик не ищет.")], [], [])
         elif rule and rule["status"] == "shown":
             verdict, paths, names = "proved", [], [rule["name"], "no_replay"]
             text = [T(f"Each carries the counter in {self.field_of(self.r, rule['place'])}, which then grows and never becomes smaller.",

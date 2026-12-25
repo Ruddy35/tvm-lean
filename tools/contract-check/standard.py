@@ -20,6 +20,7 @@ the probe saw and nothing proves. The result: `<name>.standard.json`, and a page
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -35,6 +36,9 @@ def Inv (data : Option Cell) : Prop := Layout.Starts data []
 """
 
 ANY_CODE = "fun _ _ => True"
+
+# the size of a code (its BOC, bytes) from which it is followed the other way (standard_large.py)
+LARGE = 800
 
 # the kinds of message, as the names of the runs and as the probe says them
 KIND = {"ext": "external", "int": "internal"}
@@ -59,11 +63,17 @@ def lean_place(s: Place) -> str:
 
 def lean_who(w) -> str:
     """A `Tx.Who`: `("signer", (key's place, signature))`, `("sender", place)`, `("listed", (place, reference, bits))`,
-    `("sibling", (reference of the code, parts of the data, its references))`."""
+    `("sibling", (reference of the code, parts of the data, its references))`, `("op", number)`, `("bounced", None)`, ..."""
     kind, x = w
+    if kind in ("bounced", "clock", "anybody", "anyExternal", "anyInternal"):
+        return f".{kind}"
+    if kind == "op":
+        return f".op {x}"
     if kind == "signer":
         sig = " ".join(map(str, x[1]))
         return f".signer {lean_place(x[0])} " + (f"(.{sig})" if " " in sig else f".{sig}")
+    if kind == "senderIn":
+        return f".senderIn {lean_list(x[0], str)} {lean_place(x[1])}"
     if kind == "sender":
         return f".sender {lean_place(x)}"
     if kind == "listed":
@@ -330,6 +340,18 @@ def not_shown(printed: str) -> dict[str, int]:
     return out
 
 
+def large(code: str) -> bool:
+    """Whether the paths of the code are too many to be asked one by one: by the size of the code."""
+    import base64
+    if os.environ.get("STANDARD_LARGE"):
+        return os.environ["STANDARD_LARGE"] == "1"
+    try:
+        size = len(base64.b64decode(code[4:])) if code.startswith("b64:") else Path(code).stat().st_size
+    except (OSError, ValueError):
+        return False
+    return size > LARGE
+
+
 def pay_rules(paths: list[Path_], scope_ok: bool) -> list[Rule]:
     """Who makes the account pay for the gas of an external message (`Check.RunsPay`): the signers of the paths that take effect,
     and with the counter of the data, if all of them carry one. `scope_ok`: every such path is known."""
@@ -389,6 +411,44 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
     # the probe finds the fields of the data by what the steps know of them: the engine is for the runs of the rules
     steps = [x for x in extra if x not in ("--engine", "--engine-only")]
     left = lambda: max(60, int(budget - (time.time() - t0)))
+    def finish(result: dict, parts: list, paths: list[Path_], ok: bool, log: str = "") -> bool:
+        """Who pays for the gas, the answers, the pages: of both ways to follow the code."""
+        proved = any(p["proved"] for p in parts)
+        # who pays for the gas: of the runs that fail too, so apart (and whether or not every path that commits was followed)
+        gas = [Rule("PaysOnlySigned", "pays", f"Tx.Authorised {lean_list(result['payers'], lean_who)}", result["payers"], none=not result["payers"])
+               ] if "payers" in result else pay_rules(paths, ok) if given is None and (ok or any(p.kind == "external" for p in paths)) else []
+        for r in gas:
+            if r.status == "chosen" and time.time() - t0 < budget:
+                t1 = time.time()
+                good, printed, _ = run_check(code, ANY_INV + any_code + f"-- contract-check: payer {r.lean}\n", work, name + r.name,
+                                             ["--only", "pays_ext", *extra, "--timeout", str(left())])
+                r.status = "shown" if good else "NOT shown"
+                r.info |= {"seconds": round(time.time() - t1), "module": str(work / f"{name}{r.name}.lean")} | (
+                    {} if good else {"why": sorted(set(re.findall(r"the gas: (.+)", printed)))[:4] or [printed[-600:]]})
+                say(f"{r.name}: {r.status}, {r.info['seconds']} s")
+        result["gas"] = [r.json() for r in gas]
+        # after it has paid, a run may fail (exceptions the probe met): then nothing is saved, the counter neither
+        result["failsPaid"] = sorted(set(re.findall(r"^\[check\] \[accepted, fails\] (.+)$", log, re.M)), key=lambda x: (len(x), x))
+        result |= {"proved": proved, "parts": parts, "invariant": given is not None, "seconds": round(time.time() - t0)}
+        # the four answers of the first screen (standard_answers.py), their words are the page's
+        result["answers"] = {a["topic"]: a["verdict"] for a in standard_page.answers(result)}
+        out = work / f"{name}.standard.json"
+        out.write_text(json.dumps(result, ensure_ascii=False, indent=1))
+        for lang in ("en", "ru"):
+            (work / f"{name}.standard{'' if lang == 'en' else '.ru'}.md").write_text(standard_page.page(result, lang))
+        (work / f"{name}.standard.html").write_text(standard_html.page(result))
+        print(standard_page.brief(result))
+        say(f"{out}, and the pages beside it; {time.time() - t0:.0f} s")
+        return proved
+
+    def by_lists() -> bool:
+        import standard_large
+        result = {"name": name, "code": code, "library": "--as-library" in extra, "assumed": [], "dicts": {}} | standard_large.explore(
+            code, work, name, extra, left, say, run_check, Rule, lean_who, lean_place, lean_list)
+        return finish(result, result["parts"], [], result["probe"]["complete"] or "ext" not in result["probe"]["stopped"])
+
+    if given is None and large(code):
+        return by_lists()
     # every path by itself first: a path that meets a proved one (`check.cut`) is not asked
     asked = (given or ANY_INV) + any_code + "-- contract-check: rule Tx.Probe\n"
     base = ["--only", "runs_ext,runs_int", "--progress"]
@@ -400,6 +460,9 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
         merged = True
         if not ok and len(probe_paths(first)) > len(probe_paths(log)):
             log = first
+    if not ok and given is None and os.environ.get("STANDARD_LARGE") != "0":
+        say(f"the probe did not follow every path in {time.time() - t0:.0f} s: the way for large codes")
+        return by_lists()
     paths = probe_paths(log)
     result: dict = {"name": name, "code": code, "probe": {"complete": ok, "merged": merged, "seconds": round(time.time() - t0)},
                     "paths": [dict(p.j, id=p.id) for p in paths]}
@@ -482,29 +545,4 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
     if not (parts and parts[0]["proved"]):
         # what one kind of message can do, if the other or tick-tock is not followed to its end
         parts += [prove(k) for k in KIND if k not in failed and any(p.kind == KIND[k] for p in paths)]
-    proved = any(p["proved"] for p in parts)
-    # who pays for the gas: of the runs that fail too, so apart (and whether or not every path that commits was followed)
-    gas = pay_rules(paths, ok) if given is None and (ok or any(p.kind == "external" for p in paths)) else []
-    for r in gas:
-        if r.status == "chosen" and time.time() - t0 < budget:
-            t1 = time.time()
-            good, printed, _ = run_check(code, ANY_INV + any_code + f"-- contract-check: payer {r.lean}\n", work, name + r.name,
-                                         ["--only", "pays_ext", *extra, "--timeout", str(left())])
-            r.status = "shown" if good else "NOT shown"
-            r.info |= {"seconds": round(time.time() - t1), "module": str(work / f"{name}{r.name}.lean")} | (
-                {} if good else {"why": sorted(set(re.findall(r"the gas: (.+)", printed)))[:4] or [printed[-600:]]})
-            say(f"{r.name}: {r.status}, {r.info['seconds']} s")
-    result["gas"] = [r.json() for r in gas]
-    # after it has paid, a run may fail (exceptions the probe met): then nothing is saved, the counter neither
-    result["failsPaid"] = sorted(set(re.findall(r"^\[check\] \[accepted, fails\] (.+)$", log, re.M)), key=lambda x: (len(x), x))
-    result |= {"proved": proved, "parts": parts, "invariant": given is not None, "seconds": round(time.time() - t0)}
-    # the four answers of the first screen (standard_answers.py), their words are the page's
-    result["answers"] = {a["topic"]: a["verdict"] for a in standard_page.answers(result)}
-    out = work / f"{name}.standard.json"
-    out.write_text(json.dumps(result, ensure_ascii=False, indent=1))
-    for lang in ("en", "ru"):
-        (work / f"{name}.standard{'' if lang == 'en' else '.ru'}.md").write_text(standard_page.page(result, lang))
-    (work / f"{name}.standard.html").write_text(standard_html.page(result))
-    print(standard_page.brief(result))
-    say(f"{out}, and the pages beside it; {time.time() - t0:.0f} s")
-    return proved
+    return finish(result, parts, paths, ok, log)
