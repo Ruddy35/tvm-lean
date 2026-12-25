@@ -149,6 +149,9 @@ inductive Who where
   `StateInit` (`code` and `data`, nothing else). **What is free in the data (`addr`, `any`, `none`) anybody may choose**: whoever
   deploys such a contract is it -/
   | sibling (i : Nat) (parts : List InitPart) (refs : List (Option Nat))
+  /-- as `sibling`, the code in the `i`-th reference of the cell the references `path` lead to from the data (`senderIn`), the references of its data
+  (`some j`) those of the same cell -/
+  | siblingIn (path : List Nat) (i : Nat) (parts : List InitPart) (refs : List (Option Nat))
   /-- an address of a list the data keeps (the plugins or extensions of a wallet): the bit at the place `s` says that the
   `i`-th reference of the data is a dictionary, and the sender's address as the TVM reads it (`REWRITESTDADDR`) is a key of it:
   the account (`n = 256`), with the workchain before it (`n = 264`) -/
@@ -157,6 +160,8 @@ inductive Who where
   its bits are, so that an empty one has the operation 0). In a list of those who may do something it says that everybody may, by this
   operation -/
   | op (n : Nat)
+  /-- the contract itself: a message from its own address (one it has sent, whoever made it send) -/
+  | self
   /-- a message of the contract's own that came back (what is in it was put there by the contract; that it is one of its own is not said) -/
   | bounced
   /-- nobody: a tick-tock transaction -/
@@ -205,11 +210,14 @@ def Who.Is (e : Env) (old : Cell) : Who → Prop
   | .senderIn path s => e.kind = .internal ∧ ∀ c, reached old path = some c → e.sender = s.get c
   | .sibling i parts refs => e.kind = .internal ∧ ∃ data : Cell, InitBits e old parts data.bits ∧ InitRefs old refs data.refs.toList ∧
       e.sender.extract 11 267 = natToBits (cellHash (initCell old.refs[i]! data)) 256
+  | .siblingIn path i parts refs => e.kind = .internal ∧ ∀ c, reached old path = some c → ∃ data : Cell, InitBits e old parts data.bits ∧
+      InitRefs c refs data.refs.toList ∧ e.sender.extract 11 267 = natToBits (cellHash (initCell c.refs[i]! data)) 256
   | .listed s i n => e.kind = .internal ∧ s.get old = #[true] ∧ ∃ wc account,
       (Slice.ofCell (Cell.mkOrdinary e.sender #[])).stdAddr e.gv = some (wc, account) ∧
         Dict.value (some old.refs[i]!) (if n = 264 then twosBits wc 8 ++ natToBits account 256 else natToBits account 256) ≠ none
 
   | .op n => e.kind = .internal ∧ bitsToNat (e.body.readBits 32) = n
+  | .self => e.kind = .internal ∧ e.sender = e.myAddr.bits
   | .bounced => e.kind = .internal ∧ e.info.bounced = true
   | .clock => e.kind ≠ .internal ∧ e.kind ≠ .external
   | .anyExternal => e.kind = .external
