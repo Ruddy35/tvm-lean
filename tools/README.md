@@ -275,7 +275,8 @@ places in the code. Where nothing is known of the message the list says `anyInte
 one place**: an instruction without a rule, a loop the engine does not close, code out of a message or of the data (a new code that runs at once), an end that is not shown,
 the time that is over: from there on the run may do anything, and whoever told it to is in every list. The page says of such an operation that the tool could not
 follow what it does, and why; so the lists stay true, only longer than they need be. For the operations the page also says what is sent: to whom, with which operation,
-how much, as far as the first run saw it. The rule speaks of data that are an ordinary cell. What this way does not look
+how much, as far as the first run saw it. A sender whose address the contract computes from a code in its data (another wallet of the same jetton, a pool of a router) is one of the named,
+by what it is deployed with (`Tx.Who.siblingIn`). The rule speaks of data that are an ordinary cell. What this way does not look
 at: the counter of external messages, the form of the data; an address in a cell the data refer to is named as the one there, said if the
 references to it are ordinary cells, no libraries. Times (one core, 3 to 10 GB): 459 instructions 3 min
 in all, 3619 instructions (a router of a DEX) 6 min for each of the two runs.

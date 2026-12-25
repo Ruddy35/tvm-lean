@@ -359,6 +359,8 @@ structure About where
   old : Expr
   /-- `IntHeader msg info`: `msg`, `info`, the hypothesis. -/
   header? : Option (Expr × Expr × Expr)
+  /-- Who the message is of if the sender's address `x` (`x = info.src`) is `y`, an address that was computed: `siblingOf` (Siblings.lean). -/
+  sibling : (x y hx h : Expr) → MetaM (Option (Expr × Expr)) := fun _ _ _ _ => return none
 
 /-- An address cut out of a slice: the slice, and the version. -/
 def cut? (x : Expr) : Option (Expr × Expr) := do
@@ -425,11 +427,19 @@ def sideOf (A : About) (x : Expr) : MetaM (Option Side) := do
   let pf₂ := mkAppN (mkConst ``get_bits) #[d, f.list, p, q, f.pf, n]
   return some (.data d (mkApp2 (mkConst ``Place.mk) f.list (toExpr (Part.bits k))) (← mkEqTrans (mkExpectedPropHint pf₁ ty) pf₂))
 
+theorem beq_comm' {x y : BitString} (h : (y == x) = true) : (x == y) = true := by rw [eq_of_beq h]; exact beq_self_eq_true _
+
 /-- Who the message is of by the equality `x == y` of two slices (`h`). -/
 def senderBy (A : About) (x y h : Expr) : MetaM (Array (Expr × Expr)) := do
   let some (_, info, _) := A.header? | return #[]
-  let some sx ← sideOf A x | return #[]
-  let some sy ← sideOf A y | return #[]
+  let sx? ← sideOf A x
+  let sy? ← sideOf A y
+  match sx?, sy? with
+    | some (.sender hx), none => return (← A.sibling x y hx h).toArray
+    | none, some (.sender hy) => return (← A.sibling y x hy (← mkAppM ``beq_comm' #[h])).toArray
+    | _, _ => pure ()
+  let some sx := sx? | return #[]
+  let some sy := sy? | return #[]
   let go (x y hx d pl hy : Expr) (lem : Name) : MetaM (Array (Expr × Expr)) := do
     let some (path, hd) ← leadsTo A.old d | return #[]
     let src := mkApp (mkConst ``IntMsgInfo.src) info
@@ -569,11 +579,26 @@ def emptyBody? (body x y : Expr) : Bool :=
     (y == mkApp (mkConst ``Slice.bitPos) body ||
       (y.isAppOfArity ``HAdd.hAdd 6 && y.getArg! 4 == mkApp (mkConst ``Slice.bitPos) body && (y.getArg! 5).nat? == some 0))
 
+theorem not_not_of {q : Prop} (h : ¬¬q) : q := Classical.byContradiction h
+theorem not_and_of {p q : Prop} (h : ¬(p ∧ q)) : ¬p ∨ ¬q := Classical.not_and_iff_not_or_not.mp h
+theorem not_or_of {p q : Prop} (h : ¬(p ∨ q)) : ¬p ∧ ¬q := not_or.mp h
+
+/-- `¬ p` with the negation inside, one step (a check may be written `if (~ equal_slices(..))`): what follows, and the theorem. -/
+def pushNot? (ty : Expr) : Option (Expr × (Expr → Expr)) :=
+  match ty.getAppFnArgs with
+  | (``Not, #[p]) => match p.getAppFnArgs with
+    | (``Not, #[q]) => some (q, mkApp2 (mkConst ``not_not_of) q)
+    | (``And, #[p, q]) => some (mkOr (mkNot p) (mkNot q), mkApp3 (mkConst ``not_and_of) p q)
+    | (``Or, #[p, q]) => some (mkAnd (mkNot p) (mkNot q), mkApp3 (mkConst ``not_or_of) p q)
+    | _ => none
+  | _ => none
+
 /-- Who the message is of by the condition `h : ty`: each with the proof of `Who.Is`. -/
 def whoseBy (A : About) (h ty : Expr) : (fuel : Nat := 20) → MetaM (Array (Expr × Expr))
   | 0 => return #[]
   | fuel + 1 => do
   let is (w pf : Expr) : Array (Expr × Expr) := #[(w, pf)]
+  if let some (ty', f) := pushNot? ty then return ← whoseBy A (f h) ty' fuel
   if (A.e.getArg! 0).isConstOf ``MsgKind.internal then if let some (n, pf) ← opBitsBy A h ty then
     return is (mkApp (mkConst ``Who.op) (toExpr n)) pf
   match ty.getAppFnArgs with
@@ -616,6 +641,7 @@ def whoseBy (A : About) (h ty : Expr) : (fuel : Nat := 20) → MetaM (Array (Exp
 def eitherOf (A : About) (ty : Expr) : (fuel : Nat := 20) → MetaM (Option (Array (Array Expr)))
   | 0 => return none
   | fuel + 1 => do
+    if let some (ty', _) := pushNot? ty then return ← eitherOf A ty' fuel
     if let (``Or, #[p, q]) := ty.getAppFnArgs then
       let some a ← eitherOf A p fuel | return none
       let some b ← eitherOf A q fuel | return none
@@ -635,6 +661,7 @@ def memberOf (w who : Expr) : (fuel : Nat := 1000) → Option Expr
 def authorisedBy (A : About) (who h ty : Expr) : (fuel : Nat := 20) → MetaM (Option Expr)
   | 0 => return none
   | fuel + 1 => do
+    if let some (ty', f) := pushNot? ty then return ← authorisedBy A who (f h) ty' fuel
     match ty.getAppFnArgs with
     | (``Or, #[p, q]) =>
       let side (p : Expr) : MetaM (Option Expr) := withLocalDeclD `h p fun x => do (← authorisedBy A who x p fuel).mapM (mkLambdaFVars #[x] ·)
@@ -687,6 +714,22 @@ def natsOf (l : Expr) : (fuel : Nat := 100) → Option (List Nat)
     | (``List.cons, #[_, a, l]) => do return (← a.nat?) :: (← natsOf l fuel)
     | _ => none
 
+/-- The parts of the data of another contract (`InitPart`), written out, for the log (as TvmLean/Proofs/Check/Standard.lean writes them). -/
+def initPartsJson (l : Expr) : (fuel : Nat := 200) → Option (List Json)
+  | 0 => none
+  | fuel + 1 => match l.getAppFnArgs with
+    | (``List.nil, _) => some []
+    | (``List.cons, #[_, p, l]) => do
+      let j ← match p.getAppFnArgs with
+        | (``InitPart.me, _) => some (Json.str "me")
+        | (``InitPart.addr, _) => some (Json.str "addr")
+        | (``InitPart.any, #[n]) => n.nat?.map toJson
+        | (``InitPart.field, #[pl]) => (placeOf pl).map fun pl => Json.mkObj [("field", placeJson pl)]
+        | (``InitPart.lit, #[b]) => b.listLit?.map fun (_, bs) => Json.mkObj [("lit", Json.str (String.mk (bs.map fun x => if x.isConstOf ``Bool.true then '1' else '0')))]
+        | _ => none
+      return j :: (← initPartsJson l fuel)
+    | _ => none
+
 /-- `w` for the log. -/
 def whoJson (w : Expr) : Option Json := do
   match w.getAppFnArgs with
@@ -703,7 +746,16 @@ def whoJson (w : Expr) : Option Json := do
       | _ => none
     return Json.mkObj [("key", placeJson ⟨after, .bits 256⟩), ("sig", sigJson sig)]
   | (``Who.op, #[n]) => return Json.mkObj [("op", toJson (← n.nat?))]
+  | (``Who.siblingIn, #[path, i, parts, refs]) =>
+    let (_, refs) ← refs.listLit?
+    let refs ← refs.mapM fun r => match r.getAppFnArgs with
+      | (``Option.some, #[_, j]) => do return toJson (← j.nat?)
+      | (``Option.none, _) => some Json.null
+      | _ => none
+    return Json.mkObj [("sibling", Json.mkObj [("path", toJson (← natsOf path)), ("code", toJson (← i.nat?)), ("parts", Json.arr (← initPartsJson parts).toArray),
+      ("refs", Json.arr refs.toArray)])]
   | (``Who.bounced, _) => return "bounced"
+  | (``Who.self, _) => return "self"
   | (``Who.clock, _) => return "clock"
   | _ => none
 

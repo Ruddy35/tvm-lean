@@ -63,9 +63,9 @@ def lean_place(s: Place) -> str:
 
 def lean_who(w) -> str:
     """A `Tx.Who`: `("signer", (key's place, signature))`, `("sender", place)`, `("listed", (place, reference, bits))`,
-    `("sibling", (reference of the code, parts of the data, its references))`, `("op", number)`, `("bounced", None)`, ..."""
+    `("sibling", (reference of the code, parts of the data, its references))`, `("siblingIn", (the references that lead to the cell with the code, the same))`, `("op", number)`, `("bounced", None)`, ..."""
     kind, x = w
-    if kind in ("bounced", "clock", "anybody", "anyExternal", "anyInternal"):
+    if kind in ("self", "bounced", "clock", "anybody", "anyExternal", "anyInternal"):
         return f".{kind}"
     if kind == "op":
         return f".op {x}"
@@ -78,13 +78,13 @@ def lean_who(w) -> str:
         return f".sender {lean_place(x)}"
     if kind == "listed":
         return f".listed {lean_place(x[0])} {x[1]} {x[2]}"
-    code, parts, refs = x
+    path, (code, parts, refs) = x if kind == "siblingIn" else ((), x)
 
     def part(p) -> str:
         if p[0] == "lit":
             return ".lit [" + ", ".join("true" if c == "1" else "false" for c in p[1]) + "]"
         return f".field {lean_place(p[1])}" if p[0] == "field" else f".any {p[1]}" if p[0] == "any" else f".{p[0]}"
-    return f".sibling {code} {lean_list(parts, part)} {lean_list(refs, lambda r: 'none' if r is None else f'some {r}')}"
+    return f".sibling{'' if kind == 'sibling' else 'In ' + lean_list(path, str)} {code} {lean_list(parts, part)} {lean_list(refs, lambda r: 'none' if r is None else f'some {r}')}"
 
 
 def sibling_of(j: dict) -> tuple:

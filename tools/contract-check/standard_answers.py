@@ -73,6 +73,15 @@ class Part:
                 continue
             if kind == "clock":
                 continue
+            if kind == "self":
+                # its own messages say what those say who make it send
+                send = self.rules.get("send")
+                if send is None or send["status"] != "shown":
+                    out.append((None, send))
+                elif "self" not in seen:
+                    out += self.unsafe(send["who"], tuple(x for x in seen if x != "self") + ("self",)) if seen else [
+                        (k, x) for k, x in send["who"] if k in OPEN] + self.unsafe([w for w in send["who"] if w[0] != "self"], ("self",))
+                continue
             if kind == "senderIn":
                 rest = self.rules["data"] if self.shown("data") else self.rules.get("rest")
                 if not rest or rest["status"] != "shown" or any(k in OPEN for k, _ in rest["who"]):
@@ -80,11 +89,13 @@ class Part:
                 elif "refs" not in seen:
                     out += self.unsafe(rest["who"], (*seen, "refs"))
                 continue
-            if kind == "sibling":
+            if kind in ("sibling", "siblingIn"):
                 # (whoever deploys one is it: the parts of its data that are free are his to choose)
-                out.append(("sibling", None))
+                _, parts, refs = x[1] if kind == "siblingIn" else x
+                if any(p[0] in ("addr", "any") for p in parts) or None in refs:
+                    out.append(("sibling", None))
                 rest = self.rules["data"] if self.shown("data") else self.rules.get("rest")
-                if not rest or rest["status"] != "shown":
+                if not rest or rest["status"] != "shown" or kind == "siblingIn" and any(k in OPEN for k, _ in rest["who"]):
                     out.append((None, rest))
                 elif "sibling" not in seen:
                     out += self.unsafe(rest["who"], (*seen, "sibling"))

@@ -57,6 +57,10 @@ def whose(w) -> tuple:
         return ("op", w["op"])
     if "key" in w:
         return ("signer", ((tuple(w["key"]["after"]), w["key"]["part"]), tuple(w["sig"])))
+    if "sibling" in w:
+        from standard import sibling_of
+        x = sibling_of(w["sibling"])
+        return "siblingIn", (tuple(w["sibling"]["path"]), x)
     s = (tuple(w["sender"]["after"]), w["sender"]["part"])
     return ("senderIn", (tuple(w["path"]), s)) if w.get("path") else ("sender", s)
 
@@ -82,7 +86,7 @@ class Record:
         return part == "msgAddr" and after in self.stays["addrs"] or [after, part] in self.stays["nums"] or rest is not None and after[:len(rest)] == rest
 
 
-NAMED = ("sender", "senderIn", "signer", "listed", "sibling")
+NAMED = ("sender", "senderIn", "signer", "listed", "sibling", "siblingIn", "self")
 
 
 def records(log: Path) -> list[Record]:
@@ -255,7 +259,8 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
                 places.append(s)
     out["fields"] = [{"place": s, "kind": "bits" if s[1] == 256 else "addr"} for s in places]
     # who changes these fields: those with a name that change the data; not shown of a field that somebody else does not put back
-    masters = [w for w in lists["data"] if w[0] in NAMED]
+    # (not those whose messages put all the fields back where they were: a wallet of the same jetton changes the balance, never the owner)
+    masters = [w for w in choose([r for r in rs if r.what == "data" and any(w[0] in NAMED for w in r.who) and not all(r.keeps(s) for s in places)]) if w[0] in NAMED]
     others = [r for r in rs if r.what == "data" and not any(w in masters for w in r.who)]
     lost = {s: [r for r in others if not r.keeps(s)] for s in places}
     kept = [s for s in places if not lost[s]]
