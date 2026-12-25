@@ -322,6 +322,9 @@ class Names:
                 i += 1
 
     def field(self, cell, off):
+        # (an offset after fields whose size is not known is an expression: such a field has no name)
+        if not isinstance(cell, str) or not isinstance(off, str):
+            return None
         if cell == "body" and off in self.args:
             return "msg." + self.args[off]
         if cell == "msg" and off in self.header:
@@ -412,7 +415,8 @@ def expr(t, atom=False):
             return nm
         if t[3] == "rest":
             return slice_text(t[1], t[2])
-        return "%s[%s:%s]" % (cell_name(t[1]), t[2], (" " + t[3]) if t[4] is None else "+%s" % t[4])
+        cell, off, ln = (x if isinstance(x, str) else expr(x) for x in (cell_name(t[1]), t[2], str(t[4]) if t[4] is None or isinstance(t[4], int) else t[4]))
+        return "%s[%s:%s]" % (cell, off, (" " + t[3]) if t[4] is None else "+%s" % ln)
     if k == "sender":
         return "sender"
     if k == "bounced":

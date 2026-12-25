@@ -49,6 +49,9 @@ def trees():
     check("amounts", text(["<", ["+", ["f", "msg", "9", "coins", None], ["n", 50000000]], ["v", "val"]]), "msg[9: coins] + 0.05 TON < msg.value")
     check("what a run needs", w.classify(w.norm(["reach", "data", "96"])), "size")
     check("a width", w.classify(w.norm(["<", F, ["n", str(2 ** 64)]])), "width")
+    after = ["+", ["n", 4], ["*", ["n", 8], ["f", "data", "0", "u", 4]]]
+    check("a field after one of unknown size", w.expr(["f", "data", after, "u", 64]), "data[4 + (8 · data[0:+4]):+64]")
+    check("a slice from there on", w.expr(["slice", "data", after, 0]), "data[4 + (8 · data[0:+4]):]")
     w.LANG = "ru"
     check("Russian", text(["not", ["sig", ["v", "h"], ["v", "s"], ["v", "k"]]]), "неверна подпись `s` под `h` ключом `k`")
     w.LANG = "en"
