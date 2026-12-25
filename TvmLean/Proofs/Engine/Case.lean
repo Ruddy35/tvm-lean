@@ -193,7 +193,7 @@ def engineCore (S : Solver) : TacticM Bool := withMainContext do
   -- for any number of steps: a theorem of a state met here is one inside a loop too, where it is a variable
   let g0 ← mkFreshExprSyntheticOpaqueMVar (.forallE `steps (mkConst ``Nat) (mkApp3 (mkConst ``Later) Γ (.bvar 0) s0) .default)
   let (x, g1) ← g0.mvarId!.intro `steps
-  let ok ← g1.withContext do solve S { cx with n := .fvar x } g1 100000
+  let ok ← g1.withContext do solveAll S [{ goal := g1, cx := { cx with n := .fvar x }, kind := .later }] 100000
   let pf := mkApp g0 n
   let t2 ← IO.monoMsNow
   let rfl' (a : Expr) : MetaM Expr := mkEqRefl a
@@ -635,7 +635,9 @@ def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
     discard <| engineCore {
       prove
       facts
-      eager := (guard? ((← g₁.getType).getArg! 0)).isSome || (← IO.getEnv "ENGINE_MASTERS").isSome
+      eager := (← IO.getEnv "ENGINE_MASTERS").isSome
+      told := ← IO.mkRef {}
+      free := (guard? ((← g₁.getType).getArg! 0)).isSome
       finish := fun soon _ g => do
         let t0 ← IO.monoMsNow
         let r ← if soon then boundedTac 2000 (closeEnd prove S SH all old g args.elemsAndSeps) m!"  path: given up" else

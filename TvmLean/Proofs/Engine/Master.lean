@@ -2,6 +2,7 @@ import TvmLean.Proofs.Engine.Case
 import TvmLean.Proofs.Engine.Whose
 import TvmLean.Proofs.Engine.Money
 import TvmLean.Proofs.Engine.Words
+import TvmLean.Proofs.Engine.Siblings
 import TvmLean.Proofs.Check.Rules
 import TvmLean.Proofs.Check.Standard
 
@@ -132,7 +133,24 @@ def masterFact? (N : Named) (ty : Expr) : (fuel : Nat := 100) → Option String
     let says (e : Expr) : Bool := (e.find? fun x => x.isAppOf ``chkSignU || x.isAppOf ``chkSignS || (x.isAppOfArity ``BEq.beq 4 &&
       (bitsAt N (x.getArg! 2) == some sender || bitsAt N (x.getArg! 3) == some sender))).isSome
     match ty.getAppFnArgs with
-    | (``Not, #[p]) => return s!"not ({← masterFact? N p fuel})"
+    | (``Not, #[p]) =>
+      let plain (s : String) : Bool := !s.startsWith "not (" && s != "a condition on the sender or a signature, not read"
+      let inner : Option String := do
+        match p.getAppFnArgs with
+        | (``Not, #[q]) => masterFact? N q fuel
+        | (``And, #[p, q]) =>
+          let a ← masterFact? N (mkNot p) fuel
+          let b ← masterFact? N (mkNot q) fuel
+          guard (plain a && plain b)
+          return s!"({a} or {b})"
+        | (``Or, #[p, q]) => match masterFact? N (mkNot p) fuel, masterFact? N (mkNot q) fuel with
+          | some a, some b => if plain a then (if plain b then some s!"({a} and {b})" else some a) else if plain b then some b else none
+          | some a, none | none, some a => if plain a then some a else none
+          | none, none => none
+        | _ => none
+      match inner with
+      | some s => return s
+      | none => return s!"not ({← masterFact? N p fuel})"
     | (``LE.le, #[_, _, x, y]) => if emptyBody? N.body x y then return "operation 0" else none
     | (``Ne, #[_, x, y]) =>
       -- the flag of a bounced message, of the four bits before the address
@@ -199,7 +217,21 @@ def reserved? (p : Expr) (next : Expr → MetaM (Option Expr)) : MetaM (Option E
   let (``LE.le, #[_, _, a, b]) := p.getAppFnArgs | next p
   let (``HAdd.hAdd, #[_, _, _, _, v, x]) := b.getAppFnArgs | next p
   let q ← mkLe (← whnfR a) (← mkAdd (← whnfR v) x)
-  let h ← omegaLinked? q
+  -- (the greater of two amounts: by cases)
+  let h ← match ← omegaLinked? q with
+    | some h => pure (some h)
+    | none => do
+      let saved ← Meta.saveState
+      try
+        let g ← mkFreshExprSyntheticOpaqueMVar q
+        let left ← (Tactic.run g.mvarId! do
+          Tactic.withoutRecover <| Tactic.evalTactic (← `(tactic| (simp only [Int.ofNat_eq_coe]; (repeat' split) <;> omega)))).run'
+        let pf ← instantiateMVars g
+        unless left.isEmpty && !pf.hasSorry && !pf.hasExprMVar do throwError "left"
+        return some (mkExpectedPropHint pf p)
+      catch _ =>
+        saved.restore
+        pure none
   if h.isNone && (← IO.getEnv "ENGINE_MASTERS") == some "2" then
     logLine s!"[not reserved] {((← ppExpr q).pretty 1000000).take 1500}"
     for d in ← getLCtx do
@@ -225,7 +257,12 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
   let about : MetaM About := do
     let header? := (← getLCtx).findDecl? fun d =>
       if !d.isImplementationDetail && d.type.isAppOfArity ``IntHeader 2 then some (d.type.getArg! 0, d.type.getArg! 1, d.toExpr) else none
-    return { e, old := old'.getD (mkConst ``Cell.empty), header? }
+    let A : About := { e, old := old'.getD (mkConst ``Cell.empty), header? }
+    return { A with sibling := fun x y hx h => do
+      try siblingOf A x y hx h
+      catch e =>
+        if (← IO.getEnv "ENGINE_MASTERS") == some "2" then logLine s!"[sibling] {((← e.toMessageData.toString).take 1500)}"
+        return none }
   let carried ← IO.mkRef false
   -- the message sent that is asked of, in words
   let sent ← IO.mkRef Json.null

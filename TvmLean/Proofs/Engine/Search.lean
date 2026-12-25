@@ -164,6 +164,8 @@ structure Cx where
   hΓ : Expr
   n : Expr
   heads : List Head := []
+  /-- The states of heads of loops without a family (`loop?`) whose turns were run one after another. -/
+  unrolled : List Expr := []
   /-- The predicate of the action list, `SafeActs` or `Acts K`. -/
   acts : Expr := mkConst ``SafeActs
   /-- The predicate of the data a loop keeps, and its proof for `c4` from one of `AtEnd Γ (-1) c4 Cell.empty`. -/
@@ -746,19 +748,19 @@ def atInstr (s : Expr) : MetaM String := do
       l := t
   return s!"{what} on {kinds}, continuations {head (s.getArg! 1)} {head (s.getArg! 2)} {head (s.getArg! 3)}"
 
-/-- `x` with the leaves of `s`, unless it is blocked: then why. -/
+/-- `x` with the leaves of `s`, unless it is blocked, or fails: then why. -/
 def attempt {α : Type} (x : EM α) : EM (Except String α) := do
   let saved ← get
   let mctx ← getMCtx
   try return .ok (← x)
-  catch e => match e with
-    | .internal id kv =>
-      if id == blockedId then
-        set saved
-        setMCtx mctx
-        return .error (kv.getString `why)
-      throw e
-    | _ => throw e
+  catch e =>
+    let back (why : String) : EM (Except String α) := do
+      set saved
+      setMCtx mctx
+      return .error why
+    match e with
+    | .internal id kv => if id == blockedId then back (kv.getString `why) else throw e
+    | _ => if e.isRuntime then throw e else back s!"{(← e.toMessageData.toString).take 300}"
 
 /-- A proof of `Later Γ n s` (`good`: of `Good Γ n s`), `s` written out, by one evaluation: up to the next fork, or as many
 steps as the engine can take. The leaves are what is left. -/
@@ -950,13 +952,19 @@ def expand (cx : Cx) (s : Expr) (own : Array Expr) (wide : Bool) : EM Expr := do
   if isHead s then
     -- a turn that comes back in another shape again and again
     if (cx.heads.filter (sameHead ·.state s)).length ≥ 3 then
-      return ← leaf cx (.blocked "a loop whose turns change the kinds of the values") (mkApp3 (mkConst ``Later) cx.Γ cx.n s)
+      return ← leaf cx (.blocked "a loop whose turns change the kinds of the values again and again") (mkApp3 (mkConst ``Later) cx.Γ cx.n s)
     let t0 ← IO.monoMsNow
     let r ← attempt (loop? cx s own wide)
     trc s!"loop {(← IO.monoMsNow) - t0} ms"
+    -- (a loop whose first turn changes the kinds of its values, null and then a cell: the turn is run, the head comes back with the kinds that stay)
     match r with
     | .ok (some pf) => return pf
-    | _ => pure ()
+    | .ok none => pure ()
+    | .error why =>
+      trc s!"  no loop: {why}"
+      if (cx.unrolled.filter (sameHead · s)).length ≥ 8 then
+        return ← leaf cx (.blocked s!"a loop whose turns change the kinds of the values, the depth of the stack or the continuations: {why}") (mkApp3 (mkConst ``Later) cx.Γ cx.n s)
+      return ← segment { cx with unrolled := s :: cx.unrolled } s
   segment cx s
 
 /-! ## The whole of a run
@@ -1119,8 +1127,11 @@ structure Solver where
   prove : Expr → MetaM (Option Expr) := fun _ => return none
   /-- `Cx.read`. -/
   read : Expr → MetaM (Option (Expr × Expr)) := fun _ => return none
-  /-- What is asked of new data and of the actions is asked at once, where they are made (`Cx.prove` names the place). -/
+  /-- What is asked of new data and of the actions is asked at once, where they are made (`Cx.prove` names the place), once with the same facts. -/
   eager : Bool := false
+  told : IO.Ref (Std.HashSet Expr)
+  /-- What is not shown of a run may be let go of (`blocked`). -/
+  free : Bool := false
   /-- A blocked state: the reports of what is not proved of it. -/
   blocked : String → Cx → MVarId → TacticM (Array MessageData)
   reports : IO.Ref (Array Left)
@@ -1200,12 +1211,18 @@ def Solver.keeps? (S : Solver) (cx : Cx) (c4 : Expr) : TacticM (Option Expr) := 
   return r
 
 /-- What is asked of the data and of the actions of the state `g` is about, if they are new. -/
-def Solver.told (S : Solver) (cx : Cx) (g : MVarId) : TacticM Unit := g.withContext do
+def Solver.tell (S : Solver) (cx : Cx) (g : MVarId) : TacticM Unit := g.withContext do
   let (``Later, #[_, _, s]) := (← instantiateMVars (← g.getType)).getAppFnArgs | return
-  unless (s.getArg! 5).isFVar || (s.getArg! 5).isAppOf ``Cell.mk do
+  let facts ← S.facts
+  let new (k : Nat) : TacticM Bool := do
+    let key := mkApp (mkAppN (s.getArg! k) facts) (toExpr k)
+    if (← S.told.get).contains key then return false
+    S.told.modify (·.insert key)
+    return true
+  unless (s.getArg! 5).isFVar || (s.getArg! 5).isAppOf ``Cell.mk || !(← new 5) do
     if (← IO.getEnv "ENGINE_MASTERS") == some "2" then logLine s!"[new data] {((← ppExpr (s.getArg! 5)).pretty 1000000).take 6000}"
     discard <| S.keeps? cx (s.getArg! 5)
-  if (s.getArg! 6).isAppOf ``OutAction.sendMsg || (s.getArg! 6).isAppOf ``OutAction.setCode then discard <| acts? cx.prove cx.acts (s.getArg! 6)
+  if ((s.getArg! 6).isAppOf ``OutAction.sendMsg || (s.getArg! 6).isAppOf ``OutAction.setCode) && (← new 6) then discard <| acts? cx.prove cx.acts (s.getArg! 6)
 
 /-- The most that is known of an action list of what is asked of it: that it has no message yet, a reserve (`ActsBy`), else what is asked. -/
 def actsMost? (cx : Cx) (c5 : Expr) : MetaM (Option (Expr × Expr)) := do
@@ -1372,11 +1389,16 @@ def solveAll (S : Solver) (l : List Leaf) (fuel : Nat) : TacticM Bool := do
     if ← S.over then return false
     let ok ← match l.kind with
       | .later => do
-        if S.eager then S.told l.cx l.goal
+        if S.eager then timed "told" (S.tell l.cx l.goal)
         let mctx ← getMCtx
         let before := (← S.reports.get).size
-        let ok ← solve S l.cx l.goal fuel
-        if ok || S.inGeneral || !S.eager then pure ok else
+        -- (what the engine throws on the way is about a state after this one: of this run it is that it was not followed)
+        let ok ← tryCatchRuntimeEx (solve S l.cx l.goal fuel) fun e => do
+          -- (too deep a term is one of this place too; the heartbeats are those of the whole)
+          if e.isRuntime && !e.isMaxRecDepth then throw e
+          S.reports.modify (·.push { msg := m!"  path: {Check.stoppedNoRule}(the engine: {e.toMessageData}), at {← l.goal.withContext do place.get}", noRule := true })
+          pure false
+        if ok || S.inGeneral || !S.free then pure ok else
         -- what is not shown of this run may not be asked of it
         let whys := (← S.reports.get)[before:].toArray
         let why ← match whys[0]? with
