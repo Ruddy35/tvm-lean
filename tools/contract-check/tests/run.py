@@ -439,7 +439,7 @@ def step_count():
 @test()
 def time_budget():
     t0 = time.time()
-    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_ext", "--timeout", "15", code=3,
+    check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_ext", "--timeout", "4", code=3,
           want=("STOPPED", "stopped by a budget: the time of the check is over"))
     assert time.time() - t0 < 120, "it did not stop in time"
 
@@ -714,6 +714,40 @@ def standard_large_faulty():
     who = {x["topic"]: sorted((k, hex(n) if k == "op" else n) for k, n in x["who"]) for x in s["r"]["rules"] if x["status"] == "shown"}
     assert who["data"] == [("anyExternal", None), ("op", "0x10000001"), ("op", "0x10000002")] and who["code"] == [("op", "0x10000004")] and (
         who["send"] == [("op", "0x10000003"), ("op", "0x10000005")]), who
+
+
+def let_go(name: str) -> set[str]:
+    """Why the first run of `--standard` for large codes let go of a run (`free`), each reason once."""
+    log = WORK / name / f"{name}.masters.log"
+    return {j["free"] for l in log.read_text().splitlines() if l.startswith("[masters] {") for j in [json.loads(l[10:])] if j.get("free")}
+
+
+def loop_code(body: str) -> str:
+    """`PUSHNULL; s4 PUSH; PUSHCONT {DUP}; PUSHCONT {body}; WHILE`, the counter (the value of the message) on the top of the stack."""
+    b = bytes.fromhex(body)
+    return boc(field(int.from_bytes(bytes.fromhex("6d249120") + bytes([0x90 + len(b)]) + b + bytes.fromhex("e8"), "big"), 8 * (6 + len(b))))
+
+
+@test(full=True)
+def standard_large_loops():
+    # a loop the engine has no family for does not end a kind of runs: null and then a cell (`DEC; NIP; NEWC; ENDC; SWAP`) is followed from the second
+    # turn on; a stack that grows (`DEC; PUSHNULL; SWAP`), a register that changes (`DEC; SAMEALTSAVE`) are let go of at their place, with it named
+    s = standard("LoopKind", loop_code("a531c8c901"), large=True)
+    assert not let_go("LoopKind") and s["answers"]["money"] == "proved", (let_go("LoopKind"), s["answers"])
+    for name, body in (("LoopDepth", "a56d01"), ("LoopCont", "a5edfb")):
+        standard(name, loop_code(body), large=True)
+        assert all(", at " in x for x in let_go(name)), let_go(name)
+    assert any("a loop whose turns change" in x for x in let_go("LoopDepth")), let_go("LoopDepth")
+
+
+@test(full=True)
+def standard_large_jetton():
+    # a wallet of a jetton: money moves by the owner, the minter, or another wallet of the same code, which is named by what it is deployed with; one
+    # message, with the mode 64 or with less than came; the owner never changes
+    s = standard("JettonLarge", corpus(10)[0], large=True)
+    who = {x["topic"]: sorted({k for k, _ in x["who"]}) for x in s["r"]["rules"] if x["status"] == "shown"}
+    assert who["send"] == ["sender", "siblingIn"] and "op" not in who["data"] and s["field0"] == "shown", s
+    assert s["answers"]["code"] == s["answers"]["owner"] == "proved", s["answers"]
 
 
 @test(full=True)

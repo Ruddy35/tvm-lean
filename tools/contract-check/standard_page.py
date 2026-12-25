@@ -39,8 +39,8 @@ def op_words(n: int) -> str:
     return f"0x{n:08x}" + (f" ({known[0]}, {known[1]})" if known else "")
 
 
-def sibling_words(r: dict, x: list) -> str:
-    """A contract deployed with a code of the data, by what its data is made of."""
+def sibling_words(r: dict, x: list, path: list = ()) -> str:
+    """A contract deployed with a code of the data (of the cell the references `path` lead to), by what its data is made of."""
     code, parts, refs = x
     said = []
     for p in parts:
@@ -55,6 +55,7 @@ def sibling_words(r: dict, x: list) -> str:
         elif p[0] == "any":
             said.append(T(f"any {p[1]} bits", f"любые {p[1]} бит"))
     said += [T("any reference", "любая ссылка") if j is None else T(f"reference {j} of the data", f"ссылка {j} данных") for j in refs]
+    code = ".".join(map(str, [*path, code]))
     return T(f"a message from a contract with the code in reference {code} of the data, deployed with the data ({', '.join(said)})",
              f"сообщение от контракта с кодом из ссылки {code} данных, развёрнутого с данными ({', '.join(said)})")
 
@@ -82,10 +83,14 @@ def who_words(r: dict, who: list) -> str:
             out.append(T("any external message", "любое внешнее сообщение"))
         elif k == "anyInternal":
             out.append(T("any internal message", "любое внутреннее сообщение"))
+        elif k == "self":
+            out.append(T("a message from the contract itself", "сообщение от самого контракта"))
         elif k == "anybody":
             out.append(T("anybody", "кто угодно"))
         elif k == "sender":
             out.append(T(f"a message from the address in {field_of(r, x)}", f"сообщение от адреса из {field_of(r, x)}"))
+        elif k == "siblingIn":
+            out.append(sibling_words(r, x[1], x[0]))
         else:
             out.append(sibling_words(r, x))
     return T(" or ", " или ").join(dict.fromkeys(out))
@@ -191,7 +196,7 @@ def rows(r: dict, part: dict) -> list[tuple[str, str, str, list]]:
 def trusted(r: dict, part: dict) -> list[str]:
     """The fields the rules shown rest on (keys, addresses) that are not shown to be safe themselves."""
     norm = lambda x: json.loads(json.dumps(x))
-    used = [norm(y[0] if k in ("signer", "listed") else y) for x in part["rules"] if x["status"] == "shown" for k, y in x["who"] if k != "sibling"]
+    used = [norm(y[0] if k in ("signer", "listed") else y) for x in part["rules"] if x["status"] == "shown" for k, y in x["who"] if k not in ("sibling", "siblingIn", "senderIn", "self")]
     kept = {x["field"]: x for x in part["rules"] if x["topic"] == "field"}
     whole = next((x for x in part["rules"] if x["topic"] == "data"), None)
     out = []
