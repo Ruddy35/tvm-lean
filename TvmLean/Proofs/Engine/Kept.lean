@@ -233,6 +233,45 @@ theorem Rem.same_rest (h : Rem new l X) (hX : X = s.cell.bits.extract s.bitPos s
   refine SameFrom.field (p := A.size) (q := s.bitPos) ⟨by rw [h1]; simp, hs, by rw [h1, Array.size_append, hz]; omega, fun i n => ?_⟩ h2 h3 k
   exact extract_suffix e (by rw [h1]; simp) hs i n
 
+/-- A field after `a + d` bits is one after `a` bits and `d` more. -/
+theorem same_split {a d x : Nat} {k : Part} (h : (Place.mk (l ++ [.bits a] ++ (.bits d :: m)) k).Same new old) (hx : a + d = x) :
+    (Place.mk (l ++ (.bits x :: m)) k).Same new old := by
+  have e (c : Cell) : endOf c (l ++ [.bits a] ++ (.bits d :: m)) 0 = endOf c (l ++ (.bits x :: m)) 0 := by
+    rw [endOf_app, endOf_app, endOf_app]
+    show endOf c m (_ + a + d) = endOf c m (_ + x)
+    rw [Nat.add_assoc, hx]
+  unfold Place.Same Place.amount Place.get at *
+  simp only [e] at h
+  exact h
+
+/-- Some of the bits that are put back as one piece. -/
+theorem same_inside {d w : Nat} (h : (Place.mk l (.bits n)).Same new old) (hd : d + w ≤ n) : (Place.mk (l ++ [.bits d]) (.bits w)).Same new old := by
+  have e (c : Cell) : (Place.mk (l ++ [.bits d]) (.bits w)).get c = ((Place.mk l (.bits n)).get c).extract d (d + w) := by
+    unfold Place.get
+    rw [endOf_app]
+    show c.bits.extract (endOf c l 0 + d) (endOf c l 0 + d + w) = (c.bits.extract (endOf c l 0) (endOf c l 0 + n)).extract d (d + w)
+    rw [Array.extract_extract]
+    congr 1 <;> omega
+  show Place.get _ _ = Place.get _ _
+  rw [e, e]
+  exact congrArg (·.extract d (d + w)) h
+
+theorem same_first {w : Nat} (h : (Place.mk l (.bits n)).Same new old) (hd : w ≤ n) : (Place.mk l (.bits w)).Same new old := by
+  have e := same_inside (d := 0) h (by omega : 0 + w ≤ n)
+  have e' (c : Cell) : endOf c (l ++ [.bits 0]) 0 = endOf c l 0 := by rw [endOf_app]; rfl
+  unfold Place.Same Place.get at *
+  simp only [e'] at e
+  exact e
+
+/-- The bits a standard address takes are there where it was read. -/
+theorem std_size {s : Slice} (h : StdAt s) : s.bitPos + 267 ≤ s.cell.bits.size := by
+  have h1 := h.1
+  unfold Slice.haveBits at h1
+  exact of_decide_eq_true h1
+
+theorem twos_size (v : Int) (k : Nat) : (Engine.twosBits v k).size = k + 1 := by
+  unfold Engine.twosBits; split <;> exact natToBits_size ..
+
 theorem pieces_start {b : Builder} (h : new = b.finalize) : new.bits = b.bits ++ (#[] : BitString) := by rw [h]; exact (Array.append_empty ..).symm
 theorem pieces_bits {b : Builder} {x : BitString} (h : new.bits = (b.storeBits x).bits ++ T) : new.bits = b.bits ++ (x ++ T) := by
   rw [h]; exact Array.append_assoc ..
@@ -240,6 +279,10 @@ theorem pieces_slice {b : Builder} (h : new.bits = (storeSlice b s).bits ++ T) :
   rw [h]; exact Array.append_assoc ..
 theorem pieces_builder {a b : Builder} (h : new.bits = (storeB a b).bits ++ T) : new.bits = a.bits ++ (b.bits ++ T) := by
   rw [h]; exact Array.append_assoc ..
+/-- A dictionary (or an optional reference) put in: one bit, whichever it is. -/
+theorem pieces_maybe {b : Builder} {o : Option Cell} (h : new.bits = (storeMaybe b o).bits ++ T) : new.bits = b.bits ++ (#[o.isSome] ++ T) := by
+  have e : (storeMaybe b o).bits = b.bits ++ #[o.isSome] := by cases o <;> rfl
+  rw [h, e]; exact Array.append_assoc ..
 theorem pieces_done (h : new.bits = Builder.empty.bits ++ T) : new.bits = T := by rw [h]; exact Array.empty_append ..
 theorem pieces_flat {A x y : BitString} (h : new.bits = A ++ x) (e : x = y) : new.bits = A ++ y := by rw [h, e]
 
@@ -264,6 +307,10 @@ structure Stays where
   /-- The same for numbers of so many bits. -/
   nums : Array (Array Part × Nat × Expr) := #[]
   rest? : Option (Array Part × (Expr → Expr → Expr)) := none
+  /-- The numbers put in, whatever they are: after which parts, in how many bits, the number, the pieces `T` after it, the proof of `Rem new parts (natToBits a n ++ T)`. -/
+  puts : Array (Array Part × Nat × Expr × Expr × Expr) := #[]
+  new : Expr := .bvar 0
+  old : Expr := .bvar 0
 
 /-- `new.bits = T`, `T` the pieces of the builder `b` from the right, from `h : new.bits = b.bits ++ T₀`. -/
 def pieces (new b T h : Expr) : (fuel : Nat) → MetaM (Option (Expr × Expr))
@@ -283,11 +330,76 @@ def pieces (new b T h : Expr) : (fuel : Nat) → MetaM (Option (Expr × Expr))
     | (``storeSlice, #[b, s]) =>
       let x := mkApp (mkConst ``Cell.bits) (mkApp (mkConst ``Slice.toCellRemaining) s)
       pieces new b (← app x T) (mkAppN (mkConst ``pieces_slice) #[new, T, s, b, h]) fuel
+    | (``storeMaybe, #[b, o]) =>
+      let bit ← mkAppOptM ``List.toArray #[mkConst ``Bool, ← mkListLit (mkConst ``Bool) [← mkAppM ``Option.isSome #[o]]]
+      pieces new b (← app bit T) (mkAppN (mkConst ``pieces_maybe) #[new, T, b, o, h]) fuel
+    | (``storeB, #[b, b']) =>
+      -- (the pieces of the second builder, those of a cell with its bits and then `T`)
+      let x ← app (bits b') T
+      let c := mkApp2 (mkConst ``Cell.mkOrdinary) x (← mkAppOptM ``List.toArray #[mkConst ``Cell, ← mkListLit (mkConst ``Cell) []])
+      let some (T', e) ← pieces c b' T (mkExpectedPropHint (← mkEqRefl x) (← mkEq (mkApp (mkConst ``Cell.bits) c) x)) fuel | return none
+      let h' := mkAppN (mkConst ``pieces_flat) #[new, bits b, x, T', mkAppN (mkConst ``pieces_builder) #[new, T, b, b', h], mkExpectedPropHint e (← mkEq x T')]
+      pieces new b T' h' fuel
     | (``Builder.mk, #[bs, _]) =>
       -- a reference put in
       let (``Builder.bits, #[b]) := bs.getAppFnArgs | return none
       pieces new b T h fuel
     | _ => return none
+
+/-- A number written out, as the terms of the code have it or as the evaluation leaves it (a literal without `OfNat`). -/
+def lit? (e : Expr) : Option Nat := e.nat? <|> e.rawNatLit?
+
+/-- `e` with every such literal as `Expr.nat?` reads it: the same term by definition. -/
+def withLits (e : Expr) : Expr := e.replace fun x =>
+  if x.isAppOfArity ``OfNat.ofNat 3 then some x else x.rawNatLit?.map (toExpr ·)
+
+/-- `omegaLinked?` with every `Int.ofNat x`, as the values of the machine have it, as the cast that `omega` reads, in `p` and in the hypotheses. -/
+def omegaCast? (p : Expr) (more : Array Expr := #[]) : MetaM (Option Expr) := do
+  let cast (e : Expr) : Expr := e.replace fun
+    | .app (.const ``Int.ofNat _) x => some (mkApp3 (mkConst ``Nat.cast [0]) (mkConst ``Int) (mkConst ``instNatCastInt) x)
+    | _ => none
+  let mut rest : Array (Expr × Array Expr) := #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let ty ← instantiateMVars d.type
+    unless isArith ty do continue
+    let ty := withLits (cast ty)
+    rest := rest.push (mkExpectedPropHint d.toExpr ty, omegaAtoms ty)
+  let q := withLits (cast p)
+  let mut known := omegaAtoms q
+  for f in more do known := omegaAtoms (← instantiateMVars (← inferType f)) known
+  let mut facts := more
+  for _ in [0:rest.size] do
+    let (linked, others) := rest.partition fun (_, as) => as.any known.contains
+    if linked.isEmpty then break
+    for (h, as) in linked do
+      facts := facts.push h
+      for a in as do
+        unless known.contains a do known := known.push a
+    rest := others
+  let saved ← Meta.saveState
+  try
+    let pf ← mkFreshExprSyntheticOpaqueMVar q
+    let some g ← pf.mvarId!.falseOrByContra | failure
+    g.withContext do
+      let mut facts := facts.toList
+      for d in ← getLCtx do
+        if d.isImplementationDetail || (← pf.mvarId!.getDecl).lctx.contains d.fvarId then continue
+        facts := d.toExpr :: facts
+      withReducible (Lean.Elab.Tactic.Omega.omega facts g)
+    let pf ← instantiateMVars pf
+    if pf.hasExprMVar then
+      saved.restore
+      return none
+    return some (mkExpectedPropHint pf p)
+  catch _ =>
+    saved.restore
+    return none
+
+/-- `omegaLinked?`, then `omegaCast?`. -/
+def omegaAny? (p : Expr) : MetaM (Option Expr) := do
+  if let some h ← omegaLinked? (withLits p) then return some h
+  omegaCast? p
 
 /-- The number `a` of `n` bits put after `parts` (`h : Rem new parts (natToBits a n ++ T)`) is that of the data there: a key. -/
 def keptNum? (new old : Expr) (parts : Array Part) (n : Nat) (a T h : Expr) : MetaM (Option (Array Part × Nat × Expr)) := do
@@ -298,11 +410,11 @@ def keptNum? (new old : Expr) (parts : Array Part) (n : Nat) (a T h : Expr) : Me
   let (``bitsToNat, #[b]) := v.getAppFnArgs | return none
   let (``Slice.readBits, #[s, m]) := b.getAppFnArgs | return none
   let (``Slice.mk, #[d, p, q]) := s.getAppFnArgs | return none
-  unless d == old && m.nat? == some n do return none
-  let some f ← atPos old p 1000 | return none
+  unless d == old && lit? m == some n do return none
+  let some f ← atPos old (withLits p) 1000 | return none
   unless f.parts == parts do return none
   let size ← mkAppM ``Array.size #[← normTerm (mkApp (mkConst ``Cell.bits) old)]
-  let some hb ← omegaLinked? (← mkLe (← mkAppM ``HAdd.hAdd #[p, toExpr n]) size) | return none
+  let some hb ← omegaAny? (← mkLe (← mkAppM ``HAdd.hAdd #[p, toExpr n]) size) | return none
   let hb := mkExpectedPropHint hb (← mkLe (← mkAppM ``HAdd.hAdd #[p, toExpr n]) (← mkAppM ``Array.size #[mkApp (mkConst ``Cell.bits) old]))
   let hv := mkExpectedPropHint (← mkEqRefl v) (← mkEq a v)
   return some (parts, n, mkAppN (mkConst ``Rem.same_bits) #[new, old, toExpr parts.toList, T, toExpr n, p, q, a, h, hv, f.pf, hb])
@@ -320,10 +432,14 @@ def walkPieces (new old : Expr) (parts : Array Part) (T h : Expr) (out : Stays) 
         | some (.bits a) => (parts.pop.push (.bits (a + n)), mkAppN (mkConst ``Rem.more) #[new, list parts.pop, T', x, toExpr n, toExpr a, h, hn])
         | _ => (parts.push (.bits n), mkAppN (mkConst ``Rem.bits) #[new, list parts, T', x, toExpr n, h, hn])
       walkPieces new old ps T' (mkExpectedPropHint pf (rem ps T')) out fuel
+    -- bits that the code writes out, however they are put together (a constant slice, `STZEROES`): so many as they are
+    if !x.hasFVar && !x.hasMVar && !x.isAppOf ``natToBits then
+      let size ← mkAppM ``Array.size #[x]
+      if let .lit (.natVal n) ← kwhnf size then return ← bits n (mkExpectedPropHint (← mkEqRefl (toExpr n)) (← mkEq size (toExpr n)))
     match x.getAppFnArgs with
     | (``natToBits, #[a, k]) =>
       -- an amount: its length, then its bytes
-      if k.nat? == some 4 && a.isAppOfArity ``bytesLen 1 then
+      if lit? k == some 4 && a.isAppOfArity ``bytesLen 1 then
         if let (``HAppend.hAppend, #[_, _, _, _, y, T'']) := T'.getAppFnArgs then
           if let (``natToBits, #[v, m]) := y.getAppFnArgs then
             if let some hn ← hyp? (← mkLt a (toExpr 16)) then
@@ -333,15 +449,20 @@ def walkPieces (new old : Expr) (parts : Array Part) (T h : Expr) (out : Stays) 
               if ← isDefEq m n8 then
                 let pf := mkAppN (mkConst ``Rem.coins) #[new, list parts, T'', y, a, h, hn, hx]
                 return ← walkPieces new old ps T'' (mkExpectedPropHint pf (rem ps T'')) out fuel
-      let some n := k.nat? | return out
+      let some n := lit? k | return out
       let kept ← keptNum? new old parts n a T' h
       let hn := mkApp2 (mkConst ``natToBits_size) a k
       let ps := parts
       let out := match kept with | some x => { out with nums := out.nums.push x } | none => out
+      let out := { out with puts := out.puts.push (parts, n, a, T', h) }
       let (ps, pf) := match ps.back? with
         | some (.bits a) => (ps.pop.push (.bits (a + n)), mkAppN (mkConst ``Rem.more) #[new, list ps.pop, T', x, toExpr n, toExpr a, h, hn])
         | _ => (ps.push (.bits n), mkAppN (mkConst ``Rem.bits) #[new, list ps, T', x, toExpr n, h, hn])
       walkPieces new old ps T' (mkExpectedPropHint pf (rem ps T')) out fuel
+    | (``Engine.twosBits, #[v, k]) =>
+      let some k := lit? k | return out
+      let size ← mkAppM ``Array.size #[x]
+      bits (k + 1) (mkExpectedPropHint (mkApp2 (mkConst ``twos_size) v (toExpr k)) (← mkEq size (toExpr (k + 1))))
     | (``List.toArray, #[_, l]) =>
       let some n := listLen l | return out
       let size ← mkAppM ``Array.size #[x]
@@ -354,7 +475,7 @@ def walkPieces (new old : Expr) (parts : Array Part) (T h : Expr) (out : Stays) 
         let some hs ← skipped? s gv | return out
         let hX := mkAppN (mkConst ``cut_bits) #[s, gv, hs]
         let mut out := out
-        if let some f ← atSlice old s 1000 then
+        if let some f ← atSlice old (withLits s) 1000 then
           if f.parts == parts then
             out := { out with addrs := out.addrs.push (parts, mkAppN (mkConst ``Rem.same_addr) #[new, old, list parts, T', x, s, gv, h, hs, hX, f.pf]) }
         let ps := parts.push .msgAddr
@@ -363,26 +484,29 @@ def walkPieces (new old : Expr) (parts : Array Part) (T h : Expr) (out : Stays) 
       if let (``Cell.mkOrdinary, #[b, rs]) := d.getAppFnArgs then
         let (``Slice.readBits, #[s, m]) := b.getAppFnArgs | return out
         let (``Slice.mk, #[c, p, q]) := s.getAppFnArgs | return out
-        let some n := m.nat? | return out
+        let some n := lit? m | return out
         let pn ← mkAppM ``HAdd.hAdd #[p, m]
-        let some hb ← omegaLinked? (← mkLe pn (← mkAppM ``Array.size #[← normTerm (mkApp (mkConst ``Cell.bits) c)])) | return out
+        let std? ← if n == 267 then hyp? (mkApp (mkConst ``StdAt) s) else pure none
+        let some hb ← (match std? with
+          | some h => return some (mkApp2 (mkConst ``std_size) s h)
+          | none => do omegaAny? (← mkLe pn (← mkAppM ``Array.size #[← normTerm (mkApp (mkConst ``Cell.bits) c)])) : MetaM (Option Expr)) | return out
         let hb := mkExpectedPropHint hb (← mkLe pn (← mkAppM ``Array.size #[mkApp (mkConst ``Cell.bits) c]))
         let hX := mkExpectedPropHint (mkApp2 (mkConst ``whole_rest) b rs) (← mkEq x b)
         let hn := mkAppN (mkConst ``size_read) #[x, m, c, p, q, hb, hX]
         let mut out := out
-        if c == old then if let some f ← atPos old p 1000 then if f.parts == parts then
+        if c == old then if let some f ← atPos old (withLits p) 1000 then if f.parts == parts then
           out := { out with nums := out.nums.push (parts, n, mkAppN (mkConst ``Rem.same_cut) #[new, old, list parts, T', x, m, p, q, h, hX, hn, f.pf]) }
         let (ps, pf) := match parts.back? with
           | some (.bits a) => (parts.pop.push (.bits (a + n)), mkAppN (mkConst ``Rem.more) #[new, list parts.pop, T', x, m, toExpr a, h, hn])
           | _ => (parts.push (.bits n), mkAppN (mkConst ``Rem.bits) #[new, list parts, T', x, m, h, hn])
         return ← walkPieces new old ps T' (mkExpectedPropHint pf (rem ps T')) out fuel
       -- all that was left of the data
-      let some f ← atSlice old t 1000 | return out
+      let some f ← atSlice old (withLits t) 1000 | return out
       unless f.parts == parts do return out
       unless T'.isAppOf ``List.toArray || T'.isAppOf ``Array.mkEmpty || T'.isAppOf ``Array.empty || T'.isAppOf ``EmptyCollection.emptyCollection do return out
       let pos ← normTerm (mkApp (mkConst ``Slice.bitPos) t)
       let size ← mkAppM ``Array.size #[← normTerm (mkApp (mkConst ``Cell.bits) (mkApp (mkConst ``Slice.cell) t))]
-      let some hb ← omegaLinked? (← mkLe pos size) | return out
+      let some hb ← omegaAny? (← mkLe pos size) | return out
       let hX := mkApp (mkConst ``rest_bits) t
       let h := mkExpectedPropHint (← mkAppM ``Rem.last #[h]) (rem parts x)
       let le ← mkLe (mkApp (mkConst ``Slice.bitPos) t) (← mkAppM ``Array.size #[mkApp (mkConst ``Cell.bits) (mkApp (mkConst ``Slice.cell) t)])
@@ -402,14 +526,42 @@ def staysOf (old new : Expr) : MetaM Stays := do
   let (``Builder.finalize, #[b]) := new.getAppFnArgs | return {}
   let empty ← mkAppOptM ``List.toArray #[mkConst ``Bool, ← mkAppOptM ``List.nil #[mkConst ``Bool]]
   let some (T, h) ← pieces new b empty (mkApp3 (mkConst ``pieces_start) new b (← mkEqRefl new)) 1000 | return {}
-  walkPieces new old #[] T (mkAppN (mkConst ``rem_start) #[new, T, h]) {} 1000
+  walkPieces new old #[] T (mkAppN (mkConst ``rem_start) #[new, T, h]) { new, old } 1000
 
 /-- `s.Same new old` for the place `s` (its parts before it, and itself). -/
 def Stays.same? (S : Stays) (after : List Part) (part : Part) : Option Expr := do
   if let .bits n := part then if let some (_, _, pf) := S.nums.find? (fun x => x.1.toList == after && x.2.1 == n) then return pf
+  if let .bits w := part then for (l, n, pf) in S.nums do if let some h := inside l.toList n pf w then return h
   if part == .msgAddr then if let some (_, pf) := S.addrs.find? (·.1.toList == after) then return pf
   let (l, pf) ← S.rest?
-  guard (l.toList.isPrefixOf after)
-  return pf (toExpr (after.drop l.size)) (toExpr part)
+  if l.toList.isPrefixOf after then return pf (toExpr (after.drop l.size)) (toExpr part)
+  -- (after `a` bits, the last of the parts, and `d` more)
+  let .bits a ← l.back? | none
+  let pre := l.toList.dropLast
+  guard (pre.isPrefixOf after)
+  let .bits x :: m := after.drop pre.length | none
+  guard (a ≤ x)
+  let h := pf (toExpr (Part.bits (x - a) :: m)) (toExpr part)
+  return mkAppN (mkConst ``same_split) #[S.new, S.old, toExpr pre, toExpr m, toExpr a, toExpr (x - a), toExpr x, toExpr part, h,
+    mkExpectedPropHint (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Nat) (toExpr x)) (mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) (mkNatAdd (toExpr a) (toExpr (x - a))) (toExpr x))]
+where
+  le (a b : Nat) : Expr := mkApp3 (mkConst ``of_decide_eq_true) (mkApp4 (mkConst ``LE.le [0]) (mkConst ``Nat) (mkConst ``instLENat) (toExpr a) (toExpr b)) (mkApp2 (mkConst ``Nat.decLe) (toExpr a) (toExpr b))
+    (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst ``Bool.true))
+  /-- `w` bits after the parts `after`, in the `n` bits after `l` put back as one piece (`pf`). -/
+  inside (l : List Part) (n : Nat) (pf : Expr) (w : Nat) : Option Expr := do
+    if l == after then
+      guard (w ≤ n)
+      return mkAppN (mkConst ``same_first) #[S.new, S.old, toExpr l, toExpr n, toExpr w, pf, le w n]
+    let within (d : Nat) : Option Expr := do
+      guard (d + w ≤ n)
+      return mkAppN (mkConst ``same_inside) #[S.new, S.old, toExpr l, toExpr n, toExpr d, toExpr w, pf, le (d + w) n]
+    if let (true, [.bits d]) := (l.isPrefixOf after, after.drop l.length) then return ← within d
+    let .bits a ← l.getLast? | none
+    let pre := l.dropLast
+    let (true, [.bits x]) := (pre.isPrefixOf after, after.drop pre.length) | none
+    guard (a ≤ x)
+    let h ← within (x - a)
+    return mkAppN (mkConst ``same_split) #[S.new, S.old, toExpr pre, toExpr ([] : List Part), toExpr a, toExpr (x - a), toExpr x, toExpr part, h,
+      mkExpectedPropHint (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Nat) (toExpr x)) (mkApp3 (mkConst ``Eq [1]) (mkConst ``Nat) (mkNatAdd (toExpr a) (toExpr (x - a))) (toExpr x))]
 
 end TvmLean.Engine

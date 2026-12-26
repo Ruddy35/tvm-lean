@@ -272,11 +272,11 @@ def reserved? (p : Expr) (next : Expr → MetaM (Option Expr)) : MetaM (Option E
   return h.map (mkExpectedPropHint · p)
 
 /-- See the module docstring: the prover, and the conditions that tell two states apart when the masters are looked for. `args`: the hints. -/
-def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarId) (goal : Expr) : MetaM ((Expr → MetaM (Option Expr)) × MetaM (Array Expr) × ((FVarId → Bool) → MetaM (Array (Expr × Expr)))) := do
+def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarId) (goal : Expr) : MetaM ((Expr → MetaM (Option Expr)) × MetaM (Array Expr) × ((FVarId → Bool) → MetaM (Array (Expr × Expr))) × MetaM About) := do
   let cache ← IO.mkRef {}
   let said ← IO.mkRef (∅ : Std.HashSet String)
   -- the sender of the environment of the run
-  let some e := goal.find? (·.isAppOfArity ``Tx.Env.mk 20) | return (fun _ => return none, return #[], fun _ => return #[])
+  let some e := goal.find? (·.isAppOfArity ``Tx.Env.mk 20) | return (fun _ => return none, return #[], fun _ => return #[], throwError "engine: no environment")
   let msg := e.getArg! 1
   let src ← envReduce (mkApp (mkConst ``Tx.Env.sender) e)
   let body ← whnfR (e.getArg! 4)
@@ -377,7 +377,7 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
         if either.isEmpty then either := l
     -- which of the lists `D`, `S`, `K`, `T`, `B` of `Tx.Guarded` it is for: that run is with `[.op 1]`, `[.op 2]`, `[.op 3]`, `[.op 4]`, `[.op 5]`
     let what := match (p.getArg! 0).find? (·.isAppOfArity ``Tx.Who.op 1) with
-      | some w => match w.appArg!.nat? with | some 1 => "data" | some 2 => "send" | some 3 => "code" | some 5 => "back" | _ => "more"
+      | some w => match w.appArg!.nat? with | some 1 => "data" | some 2 => "send" | some 3 => "code" | some 5 => "back" | some 6 => "inside" | _ => "more"
       | none => "?"
     let stays ← staysNow.get
     let carries ← carried.get
@@ -452,6 +452,6 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
     let some hr := hr? | return none
     let some ha ← told a | return none
     return some (mkApp4 (mkConst ``And.intro) a ab ha (mkApp4 (mkConst ``And.intro) r b hr hb))
-  return (prove, facts, named)
+  return (prove, facts, named, about)
 
 end TvmLean.Engine

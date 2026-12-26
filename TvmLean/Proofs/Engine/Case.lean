@@ -1,5 +1,6 @@
 import TvmLean.Proofs.Engine.Search
 import TvmLean.Proofs.Engine.Kept
+import TvmLean.Proofs.Engine.Counter
 import TvmLean.Proofs.Engine.Fallback
 import TvmLean.Proofs.Engine.EndLemmas
 
@@ -73,9 +74,25 @@ def guard? (Γ : Expr) : Option (Array Expr) := do
   let (``And, #[a, r]) := b.headBeta.getAppFnArgs | none
   let a := a.headBeta
   let r := r.headBeta
+  -- (with `Tx.CounterBy` beside it: `counter?`)
+  let r := match r.getAppFnArgs with | (``And, #[x, y]) => if y.isAppOfArity ``Tx.CounterBy 10 then x else r | _ => r
   guard (a.isAppOfArity ``Acts 2 && a.appArg! == .bvar 0 && !a.appFn!.hasLooseBVars)
   guard (r.isAppOfArity ``Tx.Guarded 11 && r.appArg! == .bvar 0 && r.appFn!.appArg! == .bvar 1 && !r.appFn!.appFn!.hasLooseBVars)
   return #[a.appFn!.appArg!] ++ r.getAppArgs[0:9].toArray
+
+/-- What the rule `Tx.CounterBy` beside `Tx.Guarded` is about: `s`, `w`, `q`, `w'`, `q'`, `W`. -/
+def counter? (Γ : Expr) : Option (Array Expr) := do
+  guard (Γ.isAppOf ``keepsActsCtx)
+  let .lam _ _ (.lam _ _ b _) _ := Γ.getArg! 1 | none
+  let (``And, #[_, r]) := b.headBeta.getAppFnArgs | none
+  let (``And, #[_, y]) := r.headBeta.getAppFnArgs | none
+  guard (y.isAppOfArity ``Tx.CounterBy 10 && !(y.getArg! 5).hasLooseBVars)
+  return y.getAppArgs[0:6].toArray
+
+/-- What the rules ask of the data that a loop keeps, beside `GuardData`'s lists: that they are an ordinary cell, with the counter also `Counts`. -/
+def ofData (Γ : Expr) (a : Array Expr) : Expr := match counter? Γ with
+  | some c => mkAppN (mkConst ``Counts) (c ++ #[a[8]!, a[9]!])
+  | none => mkConst ``Ordinary
 
 /-- An amount of the transaction itself (its balance, the value of the message), or a sum of a few: the same on every path. -/
 def envAmount (e : Expr) (fuel : Nat := 2) : Bool :=
@@ -194,7 +211,7 @@ def engineCore (S : Solver) : TacticM Bool := withMainContext do
   let acts? ← actsPred? Γ
   let data? := acts?.map fun _ => match guard? Γ with
     | some a =>
-      let q := .lam `c (mkConst ``Cell) (mkAppN (mkConst ``GuardData) #[mkConst ``Ordinary, a[1]!, a[2]!, a[3]!, a[8]!, a[9]!, .bvar 0]) .default
+      let q := .lam `c (mkConst ``Cell) (mkAppN (mkConst ``GuardData) #[ofData Γ a, a[1]!, a[2]!, a[3]!, a[8]!, a[9]!, .bvar 0]) .default
       (q, fun _ h => h)
     | none =>
       let q := .lam `c (mkConst ``Cell) (mkApp (Γ.getArg! 0) (mkApp2 (mkConst ``Option.some [0]) (mkConst ``Cell) (.bvar 0))) .default
@@ -357,6 +374,10 @@ def guardData? (shown? : Expr → MetaM (Option Expr)) (prove : Expr → MetaM (
   let some4 := mkApp2 (mkConst ``Option.some [0]) (mkConst ``Cell) c4
   ExceptT.run (m := TacticM) do
     if let some d := (← getLCtx).findDecl? fun d => if !d.isImplementationDetail && d.type == guarded then some d.toExpr else none then return d
+    -- (with the counter beside it)
+    if let some d := (← getLCtx).findDecl? fun d => if !d.isImplementationDetail && d.type.isAppOfArity ``GuardData 7 && (d.type.getArg! 0).isAppOfArity ``Counts 8 &&
+        d.type.getAppArgs[1:].toArray == guarded.getAppArgs[1:].toArray then some d else none then
+      return mkAppN (mkConst ``GuardData.ordinary) (#[a[1]!, a[2]!, a[3]!, (d.type.getArg! 0).getArg! 5, a[8]!, old] ++ (d.type.getArg! 0).getAppArgs[0:5].toArray ++ #[c4, d.toExpr])
     let some hp ← shown? (mkApp P some4) | throwThe String "the data may be no ordinary cell"
     let same ← mkEq c4 old
     let auth := mkApp3 (mkConst ``Tx.Authorised) a[3]! a[8]! old
@@ -366,6 +387,9 @@ def guardData? (shown? : Expr → MetaM (Option Expr)) (prove : Expr → MetaM (
     let hr := mkApp4 (mkConst ``And.intro) (← inferType hf) (mkOr same auth) hf hd
     return mkApp4 (mkConst ``And.intro) (mkApp P some4) (← inferType hr) hp hr
 
+/-- What the log says of the ends of runs (`[ends]`), each once. -/
+initialize endsSaid : IO.Ref (Std.HashSet String) ← IO.mkRef {}
+
 /-- Shows a statement of the books of a contract (`TvmLean.Books`) at the end of a path, or leaves `AsIs why p`: TvmLean/Proofs/Books/Close.lean; none here (it fails). -/
 syntax (name := engineBooks) "engine_books" : tactic
 macro_rules | `(tactic| engine_books) => `(tactic| fail)
@@ -373,14 +397,20 @@ macro_rules | `(tactic| engine_books) => `(tactic| fail)
 /-- The end of a path: `Γ.End ec c4 c5`, or `Γ.Com c4 c5`: at once, if the action list and the data are known; else simplified by
 the lemmas of the steps, closed by `commitPath`. `S`: of all the definitions of the rules; `SH`: of `Fits` alone, for the conditions
 of the path. -/
-def closeEnd (prove : Expr → MetaM (Option Expr)) (S SH : Check.StepSimp) (all : Bool) (old : Std.HashSet FVarId) (g : MVarId) (args : Array Syntax) : TacticM (Option MessageData) :=
+def closeEnd (prove : Expr → MetaM (Option Expr)) (about : MetaM About) (S SH : Check.StepSimp) (all : Bool) (old : Std.HashSet FVarId) (g : MVarId) (args : Array Syntax) : TacticM (Option MessageData) :=
     g.withContext do
   let ty ← instantiateMVars (← g.getType)
   if ty.isAppOfArity ``GuardData 7 then
     let a := ty.getAppArgs
     let none' := mkConst ``Tx.Who.anybody
     match ← guardData? shown? prove #[none', a[1]!, a[2]!, a[3]!, none', none', none', none', a[4]!, a[5]!] a[6]! with
-    | .ok h => g.assign h; return none
+    | .ok h =>
+      let R := a[0]!.getAppArgs
+      if a[0]!.isAppOfArity ``Counts 8 then
+        match ← countData? (← about) (prove (mkApp3 (mkConst ``Tx.Authorised) R[5]! a[4]! a[5]!)) R[0:6] a[6]! with
+        | .ok hc => g.assign (mkAppN (mkConst ``GuardData.counted) (#[a[1]!, a[2]!, a[3]!, R[5]!, a[4]!, a[5]!] ++ R[0:5].toArray ++ #[a[6]!, h, hc])); return none
+        | .error why => return some m!"  path: {Check.notShown}the counter of the data at the head of a loop: {why}"
+      g.assign h; return none
     | .error why => return some m!"  path: {Check.notShown}the data at the head of a loop: {why}"
   let commit := ty.isAppOf ``AtCom
   let Γargs := (ty.getArg! 0).getAppArgs
@@ -400,7 +430,10 @@ def closeEnd (prove : Expr → MetaM (Option Expr)) (S SH : Check.StepSimp) (all
   if let some a := guard? (ty.getArg! 0) then
     let P := Γargs[0]!
     let what := s!"{if commit then "a COMMIT" else "a normal exit"} {← didStr (a[9]!) c4 c5}"
+    let count := counter? (ty.getArg! 0)
     let free (why : String) : TacticM (Option MessageData) := do
+      -- (whoever may do anything may do anything with the counter)
+      if count.isSome then return some m!"  path: {Check.notShown}{what}: {why}"
       let some hs ← freeArgs? prove why "" P a | return some m!"  path: {Check.notShown}{what}: {why}"
       g.assign (mkAppN (mkConst (if commit then ``atCom_free else ``atEnd_free)) (#[P] ++ a ++ targs[2:].toArray ++ hs))
       return none
@@ -409,6 +442,15 @@ def closeEnd (prove : Expr → MetaM (Option Expr)) (S SH : Check.StepSimp) (all
     let h4 ← match ← guardData? shown? prove a c4 with
       | .ok h => pure h
       | .error why => return ← free why
+    if let some c := count then
+      let hn := mkAppN (mkConst ``GuardData.special) #[a[1]!, a[2]!, a[3]!, a[8]!, a[9]!, c4, h4]
+      match ← counterBy? (← about) (prove (mkApp3 (mkConst ``Tx.Authorised) c[5]! a[8]! a[9]!)) c c4 c5 hn with
+      | .error why => return some m!"  path: {Check.notShown}{what}: {why}"
+      | .ok hc =>
+        g.assign (mkAppN (mkConst (if commit then ``atCom_count else ``atEnd_count)) (#[P] ++ a[0:7].toArray ++ #[a[7]!, c[5]!, a[8]!, a[9]!] ++ targs[2:6].toArray ++ c[0:5].toArray ++
+          targs[6:].toArray ++ #[holds P (mkApp (mkConst ``Option [0]) (mkConst ``Cell)), holds a[0]! (mkConst ``Cell), h5, h4, hc]))
+        return none
+    if ← logging then logEnd a c4 c5
     g.assign (mkAppN (mkConst (if commit then ``atCom_guard else ``atEnd_guard)) (#[P] ++ a ++ targs[2:].toArray ++ #[holds P (mkApp (mkConst ``Option [0]) (mkConst ``Cell)), holds a[0]! (mkConst ``Cell), h5, h4]))
     return none
   let both := match plain, commit with
@@ -441,6 +483,21 @@ def closeEnd (prove : Expr → MetaM (Option Expr)) (S SH : Check.StepSimp) (all
         | true, false => ``atEnd_keeps | true, true => ``atCom_keeps | false, false => ``atEnd_keepsActs | false, true => ``atCom_keepsActs)) targs) g1)
   closeGoal S SH all old commit args done.mvarId! 8
 where
+  /-- For the log of the run that looks for the lists (`[ends]`): what the end of a run that does something says of the counter of the data; and whose the message is
+  (`[masters]`, "inside") if it is an internal one. -/
+  logEnd (a : Array Expr) (c4 c5 : Expr) : TacticM Unit := do
+    if (← IO.getEnv "ENGINE_MASTERS").isNone then return
+    let kind := kindStr a[8]!
+    let idle := c4 == a[9]! && c5.isConstOf ``emptyActs
+    if idle && kind != "ext" then return
+    let j ← countsJson (← about) c4
+    let line := s!"[ends] {(Json.mkObj [("kind", kind), ("idle", idle), ("place", ← place.get)] |>.mergeObj j).compress}"
+    unless (← endsSaid.get).contains line do
+      endsSaid.modify (·.insert line)
+      logLine line
+    -- (one that carries a number of the data that grows, or may grow, needs nobody's name)
+    let counted := ((j.getObjVal? "carried").toOption.bind (·.getArr?.toOption)).getD #[] |>.any fun c => (c.getObjVal? "grows").toOption != some (Json.bool false)
+    if kind == "int" && !counted then discard <| prove (mkApp3 (mkConst ``Tx.Authorised) (toExpr [Tx.Who.op 6]) a[8]! a[9]!)
   /-- The conjunction `t` without the statements of the books (`engine_books`, shown at once): what is left, how it gives `t` (none: nothing was taken out), and
   why one is not shown. -/
   booksOf (t : Expr) : (fuel : Nat := 100) → TacticM (Expr × Option (Expr → Expr) × Option String)
@@ -683,8 +740,8 @@ reports of what is left. `fallback`: a state without a rule goes on by `check_pa
 left. `all`: the ends take all the conditions of the path, not only those that share a variable with them. -/
 def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Parser.Tactic.simpErase, `Lean.Parser.Tactic.simpLemma] ",")
     (loops : Array (TSyntax `TvmLean.Check.checkLoopInv)) (fallback : Bool) (all : Bool := false)
-    (prover : Check.StepSimp → Std.HashSet FVarId → Expr → MetaM ((Expr → MetaM (Option Expr)) × MetaM (Array Expr) × ((FVarId → Bool) → MetaM (Array (Expr × Expr)))) :=
-      fun _ _ _ => return (fun _ => return none, return #[], fun _ => return #[])) :
+    (prover : Check.StepSimp → Std.HashSet FVarId → Expr → MetaM ((Expr → MetaM (Option Expr)) × MetaM (Array Expr) × ((FVarId → Bool) → MetaM (Array (Expr × Expr))) × MetaM About) :=
+      fun _ _ _ => return (fun _ => return none, return #[], fun _ => return #[], throwError "engine: no environment")) :
     TacticM (Array MessageData) := do
   let hgv := mkIdent `hgv
   evalTactic (← `(tactic| all_goals check_init [$args,*]))
@@ -697,7 +754,7 @@ def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
     if fallback && !(← reports.get).isEmpty then break
     setGoals [g₁]
     let old := (← g₁.withContext getLCtx).getFVarIds.foldl (·.insert ·) ({} : Std.HashSet FVarId)
-    let (prove, facts, named) ← g₁.withContext do prover SH old (← instantiateMVars (← g₁.getType))
+    let (prove, facts, named, about) ← g₁.withContext do prover SH old (← instantiateMVars (← g₁.getType))
     -- the rule for large codes, whose runs may be let go of
     let guarded? := (← instantiateMVars (← g₁.getType)).find? (·.isAppOfArity ``Tx.Guarded 11)
     -- a run told by one who may do anything need not be followed
@@ -706,6 +763,7 @@ def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
       let Γ := t.getArg! 0
       let s := t.getArg! 2
       let some a := guard? Γ | return false
+      if (counter? Γ).isSome then return false
       let at' ← g.withContext (placeStr s)
       let some hs ← g.withContext (freeArgs? prove why at' (Γ.getArg! 0) a) | return false
       g.assign (mkAppN (mkConst ``later_free) (#[Γ.getArg! 0] ++ a ++ Γ.getAppArgs[2:].toArray ++ #[t.getArg! 1, s] ++ hs))
@@ -721,8 +779,8 @@ def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
       known := ← knownFree (guarded?.map (·.getArg! 7))
       finish := fun soon _ g => do
         let t0 ← IO.monoMsNow
-        let r ← if soon then boundedTac 2000 (closeEnd prove S SH all old g args.elemsAndSeps) m!"  path: given up" else
-          closeEnd prove S SH all old g args.elemsAndSeps
+        let r ← if soon then boundedTac 2000 (closeEnd prove about S SH all old g args.elemsAndSeps) m!"  path: given up" else
+          closeEnd prove about S SH all old g args.elemsAndSeps
         trc s!"end: {(← IO.monoMsNow) - t0} ms, {← match r with | some m => do pure s!"not closed: {(← m.toString).take 160}" | none => pure "closed"}"
         return r
       turn := fun g => do

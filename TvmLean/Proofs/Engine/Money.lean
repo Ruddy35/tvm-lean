@@ -111,11 +111,6 @@ theorem std_valid {a : BitString} (hn : a.size = 267) (h : a.extract 0 3 = #[tru
     show (#[true, false, false] : BitString)[1]! = false from rfl,
     show (#[true, false, false] : BitString)[2]! = false from rfl]
 
-theorem std_size {s : Slice} (h : StdAt s) : s.bitPos + 267 ≤ s.cell.bits.size := by
-  have h1 := h.1
-  unfold Slice.haveBits at h1
-  exact of_decide_eq_true h1
-
 /-- An address read as a standard one (`LDSTDADDR`) is one `LDMSGADDR` reads. -/
 theorem std_skips {s : Slice} (h : StdAt s) : s.skipMessageAddr 0 = .ok ⟨s.cell, s.bitPos + 267, s.refPos⟩ := by
   have hb := std_size h
