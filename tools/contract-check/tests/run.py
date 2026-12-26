@@ -750,6 +750,40 @@ def standard_large_loops():
         standard(name, loop_code(body), large=True)
         assert all(", at " in x for x in let_go(name)), let_go(name)
     assert any("a loop whose turns change" in x for x in let_go("LoopDepth")), let_go("LoopDepth")
+    # a loop that writes on a builder with an amount in it, met for any amount (loops.tolk): the family has other variables than the state it is found from
+    s = standard("LoopBuilder", str(STANDARD / "loops.boc"), large=True)
+    assert not let_go("LoopBuilder") and lists(s)["send"] == {"sender"} and s["answers"]["ton"] == "proved", (let_go("LoopBuilder"), lists(s), s["answers"])
+
+
+@test(full=True)
+def standard_large_loops_nested():
+    # a loop in a loop (loops-nested.tolk): what is proved behind the inner one is used where fewer steps are left, and the outer one's family has what only the way
+    # through the inner one changes
+    s = standard("LoopNested", str(STANDARD / "loops-nested.boc"), large=True)
+    assert not let_go("LoopNested") and lists(s)["send"] == {"sender"} and s["answers"]["code"] == "proved", (let_go("LoopNested"), lists(s), s["answers"])
+
+
+@test(full=True)
+def standard_large_general():
+    # a general state comes to an instruction without a rule that no run of the contract comes to (general.tolk): the runs are followed as they are, nothing is let
+    # go of, and nobody is said to set a code
+    s = standard("General", str(STANDARD / "general.boc"), large=True)
+    assert not let_go("General") and "the general state is stopped" in (WORK / "General" / "General.masters.log").read_text(), let_go("General")
+    assert lists(s)["send"] == {"sender"} and not lists(s).get("code") and s["answers"]["code"] == s["answers"]["ton"] == "proved", (lists(s), s["answers"])
+
+
+@test(full=True)
+def standard_large_rare():
+    # instructions few codes have (rare.tolk): the run is followed behind all of them, and the owner's check there is seen
+    s = standard("Rare", str(STANDARD / "rare.boc"), large=True)
+    assert not let_go("Rare") and lists(s)["send"] == {"sender", "self"} and s["answers"]["code"] == s["answers"]["owner"] == "proved", (let_go("Rare"), lists(s), s["answers"])
+
+
+@test(full=True)
+def standard_large_try():
+    # `try` as the compilers write it (try.tolk: SETCONTCTRMANY, PREPAREDICT, CALLXARGS with a number of results): the sender is known behind it
+    s = standard("Try", str(STANDARD / "try.boc"), large=True)
+    assert not let_go("Try") and lists(s)["send"] == {"sender"} and s["answers"]["code"] == "proved", (let_go("Try"), lists(s), s["answers"])
 
 
 @test(full=True)
@@ -1043,6 +1077,8 @@ def main() -> None:
     full = "--full" in sys.argv
     names = [a for a in sys.argv[1:] if not a.startswith("--")]
     failed = 0
+    if none := [n for n in names if not any(n in name for name, _, _ in TESTS)]:
+        sys.exit(f"no test of this name: {' '.join(none)}")
     for name, f, slow in TESTS:
         if (names and not any(n in name for n in names)) or (slow and not full and name not in names):
             continue
