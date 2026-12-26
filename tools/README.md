@@ -266,7 +266,7 @@ are under the line. An answer that rests on an owner or a key is `proved` only i
 | topic | the question: can a stranger | `proved` rests on | said beside it, not proved |
 |---|---|---|---|
 | `ton` | take its TON | `SendsBy`, or `SendsTo`, or `SendsWithin` + `SendsOnce` (+ `SendsBack`): the TON of its messages | tokens; the fees of what it sends |
-| `orders` | give orders in its name: move its tokens, mint, pay out | `SendsBy` of those the data name; or `SendsBack`, if no answer the tool saw is an order by a standard | what it sends at the word of others than those named, message by message |
+| `orders` | give orders in its name: move its tokens, mint, pay out | `SendsBy` of those the data name; or `SendsBack` (of a large code `AnswersBy`), if no answer the tool saw is an order by a standard | what it sends at the word of others than those named, message by message |
 | `owner` | change the owner or the key | `FieldKept` of the addresses and keys the contract asks for | which other fields change at the word of others: balances, reserves, prices |
 | `code` | replace the code | `CodeBy`, or a code that never changes | what a new code does |
 | `replay` | have a signed message work twice | `CounterGuard` (`no_replay`), or external messages that do nothing | internal messages, which can be repeated |
@@ -283,10 +283,11 @@ path, is in the words of `tools/contract-map` and is no part of the proof. A lin
 with that file's invariant.
 
 **A large code** (its BOC over 800 bytes, or the paths not all followed in half of the time; `STANDARD_LARGE=0` or `1` in the environment decides otherwise) has too many
-paths to be asked one by one, and goes another way (tools/contract-check/standard_large.py). One statement says all, `Tx.Guarded F M D S T K`
+paths to be asked one by one, and goes another way (tools/contract-check/standard_large.py). One statement says all, `Tx.Guarded F M D S T K B`
 (TvmLean/Proofs/Tx/ActsBy.lean): the data change only by a message of one of `D`, a message leaves only by one of `S`, a code comes only by one of
-`K`, the fields `F`, where the addresses and keys of these lists are, change only by one of `M`; and but for the messages of `T` the contract sends one
-message at most, with no more money than came. The lists are found by a first run, which
+`K`, the fields `F`, where the addresses and keys of these lists are, change only by one of `M`; but for the messages of `T` the contract sends one
+message at most, with no more money than came; and but for those of `B` it only answers: what it sends goes back to whoever wrote (`Tx.AnswersBy`: to the address the message
+came from, as the action phase writes it). The lists are found by a first run, which
 proves nothing: at each place where the contract changes its data, sends or installs a code the engine notes what the path knows of whom
 the message is (TvmLean/Proofs/Engine/Master.lean); the second run proves the statement, over every kind of transaction, for any data. What anybody
 may do is in the lists too, by the operation, the first 32 bits of the body (`Tx.Who.op`): so the page has a complete list of what is done at the word of others than those named ("where in the code to look"), with the
@@ -296,8 +297,14 @@ the time that is over: from there on the run may do anything, and whoever told i
 follow what it does, and why; so the lists stay true, only longer than they need be. (States of one shape are proved at once, for any values: a place only such a
 state comes to lets go of nothing, the states are then followed as they are.) When the time of the first run is over (0.4 of `--timeout`; an external message and tick-tock have 30 % of what is left each at most, and go first) every
 run still open is such a place, "the time is over", and the second run proves with what was found, without another look at the places let go of. For the operations the page also says what is sent: to whom, with which operation,
-how much, as far as the first run saw it. A sender whose address the contract computes from a code in its data (another wallet of the same jetton, a pool of a router) is one of the named,
-by what it is deployed with (`Tx.Who.siblingIn`). The rule speaks of data that are an ordinary cell. What this way does not look
+how much, as far as the first run saw it. A sender whose address the contract computes from a code in its data (another wallet of the same jetton, a pool of a router, an account of an exchange) is one of the named,
+by what it is deployed with (`Tx.Who.siblingIn`, TvmLean/Proofs/Engine/Siblings.lean): the code, a reference of the data; and its data taken apart into what the contract that asks puts there, also in the cells
+in them (`Tx.InitCells`). The page says whether they name this contract, and what of them is free: whoever deploys such a contract chooses it. A part the tool cannot name is said to be free.
+What such a contract asks for is up to its code, which is not looked at. A contract that asks for another of its own code (`MYCODE`: a jetton wallet) names it so (`Tx.Who.siblingOf`), and one whose code is a constant of its code by where that is. Not named: a code out of the message, an address compared by its hash alone, or hashed by `HASHEXT`.
+
+**Harmless answers**: an operation of everybody that is in the list `S` and in none of `D`, `K`, `T`, `B` changes nothing, and sends one message at most, back to whoever wrote, with no more than came. If the tool saw what
+the answers are, and none moves something by a standard, such operations are listed apart (`answers` in the JSON); if they are all TON, notices and the like by a standard, `orders` is `proved`.
+The rule speaks of data that are an ordinary cell. What this way does not look
 at: the counter of external messages, the form of the data; an address in a cell the data refer to is named as the one there, said if the
 references to it are ordinary cells, no libraries. Times (one core, 3 to 10 GB): 459 instructions 3 min
 in all, 3619 instructions (a router of a DEX) 6 min for each of the two runs.
@@ -310,7 +317,8 @@ nothing is saved then, the counter neither, and the signed message can be sent a
 Each rule is broken by a contract of `tools/contract-check/examples/standard`: `guarded.tolk` has them all, `faulty.tolk` is the
 same without the checks, `wallet3-noseqno.fif` is wallet v3 without the comparison of the seqno (only the replay is not shown),
 `wallet3-accept-first.fif` with `ACCEPT` before the checks (only who pays is not shown); `orders.tolk` moves its tokens at anybody's word, `orders-owner.tolk` asks for
-its owner first, `orders-back.tolk` sends the tokens on that anybody says have come.
+its owner first, `orders-back.tolk` sends the tokens on that anybody says have come; `child.tolk` and `children.tolk` obey contracts they know by what these are deployed with, and the second three that are none (an address out of the
+message, a code out of the message, the hash of something else than a `StateInit`); `answers.tolk` has two harmless answers and one of each kind that is none.
 
 `--precheck` prints, before a proof, which instructions and control-flow patterns of the code
 symbolic execution does not cover (`tools/spec-coverage`, below).

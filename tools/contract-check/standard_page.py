@@ -41,14 +41,14 @@ def op_words(n: int) -> str:
     return f"0x{n:08x}" + (f" ({known[0]}, {known[1]})" if known else "")
 
 
-def sibling_words(r: dict, x: list, path: list = (), short: bool = False) -> str:
-    """A contract deployed with a code of the data (of the cell the references `path` lead to), by what its data is made of (not if `short`)."""
-    code, parts, refs = x
+def sibling_words(r: dict, kind: str, x: list, short: bool = False) -> str:
+    """A contract named by the code it is deployed with (`standard_orders.SIBLINGS`), and by what its data is made of (not if `short`)."""
+    _, _, parts, refs = standard_orders.sibling(kind, x)
+    code = standard_orders.code_words(kind, x)
     if short:
-        code = ".".join(map(str, [*path, code]))
-        return T(f"a message from a contract with the code in reference {code} of the data", f"сообщение от контракта с кодом из ссылки {code} данных")
+        return T(f"a message from a contract with {code[0]}", f"сообщение от контракта с {code[1]}")
     said = []
-    for p in parts:
+    for p in standard_orders.init_parts(parts, refs):
         if p[0] == "lit" and p[1]:
             said.append(T("zeros", "нули") if not p[1].strip("0") else T(f"the bits {p[1]}", f"биты {p[1]}") if len(p[1]) <= 12 else
                         T(f"{len(p[1])} bits written in the code", f"{len(p[1])} бит, записанных в коде"))
@@ -60,10 +60,16 @@ def sibling_words(r: dict, x: list, path: list = (), short: bool = False) -> str
             said.append(T("any address", "любой адрес"))
         elif p[0] == "any":
             said.append(T(f"any {p[1]} bits", f"любые {p[1]} бит"))
-    said += [T("any reference", "любая ссылка") if j is None else T(f"reference {j} of the data", f"ссылка {j} данных") for j in refs]
-    code = ".".join(map(str, [*path, code]))
-    return T(f"a message from a contract with the code in reference {code} of the data, deployed with the data ({', '.join(said)})",
-             f"сообщение от контракта с кодом из ссылки {code} данных, развёрнутого с данными ({', '.join(said)})")
+        elif p[0] == "fieldIn":
+            said.append(T(f"what is written in reference {'.'.join(map(str, p[1]))} of the data", f"то, что записано в ссылке {'.'.join(map(str, p[1]))} данных"))
+        elif p[0] == "ref":
+            said.append(T("any reference", "любая ссылка"))
+        elif p[0] == "data":
+            j = ".".join(map(str, [*p[1], p[2]]))
+            said.append(T(f"reference {j} of the data", f"ссылка {j} данных"))
+        elif p[0] == "free":
+            said.append(T("something the tool could not name", "что-то, чего инструмент не разобрал"))
+    return T(f"a message from a contract with {code[0]}, deployed with the data ({', '.join(said)})", f"сообщение от контракта с {code[1]}, развёрнутого с данными ({', '.join(said)})")
 
 
 def who_words(r: dict, who: list, short: bool = False) -> str:
@@ -95,10 +101,8 @@ def who_words(r: dict, who: list, short: bool = False) -> str:
             out.append(T("anybody", "кто угодно"))
         elif k == "sender":
             out.append(T(f"a message from the address in {field_of(r, x)}", f"сообщение от адреса из {field_of(r, x)}"))
-        elif k == "siblingIn":
-            out.append(sibling_words(r, x[1], x[0], short))
         else:
-            out.append(sibling_words(r, x, short=short))
+            out.append(sibling_words(r, k, x, short))
     return T(" or ", " или ").join(dict.fromkeys(out))
 
 
@@ -202,7 +206,7 @@ def rows(r: dict, part: dict) -> list[tuple[str, str, str, list]]:
 def trusted(r: dict, part: dict) -> list[str]:
     """The fields the rules shown rest on (keys, addresses) that are not shown to be safe themselves."""
     norm = lambda x: json.loads(json.dumps(x))
-    used = [norm(y[0] if k in ("signer", "listed") else y) for x in part["rules"] if x["status"] == "shown" for k, y in x["who"] if k not in ("sibling", "siblingIn", "senderIn", "self")]
+    used = [norm(y[0] if k in ("signer", "listed") else y) for x in part["rules"] if x["status"] == "shown" for k, y in x["who"] if k not in (*standard_orders.SIBLINGS, "senderIn", "self")]
     kept = {x["field"]: x for x in part["rules"] if x["topic"] == "field"}
     whole = next((x for x in part["rules"] if x["topic"] == "data"), None)
     out = []
@@ -308,7 +312,7 @@ def questions(r: dict) -> list[dict]:
     out: dict = {}
     for w.LANG in ("en", "ru"):
         for a in answers(r):
-            x = out.setdefault(a["topic"], {k: a[k] for k in ("topic", "verdict", "paths", "rules")})
+            x = out.setdefault(a["topic"], {k: a[k] for k in ("topic", "verdict", "paths", "rules", "answers")})
             x[w.LANG] = {"question": standard_answers.title(a["topic"]), "answer": standard_answers.label(a["verdict"], a["topic"]), "remark": a["remark"],
                          "text": [*filter(None, [standard_answers.means(a["verdict"])]), *a["text"]], "look": a["look"]}
     return list(out.values())
@@ -359,7 +363,7 @@ def first_screen(r: dict, maps: dict) -> list[str]:
             p = next(p for p in r["paths"] if p["id"] == i)
             of = p.get("wordsOf", {})
             # (asked for who can change a key or an address the answer rests on: what it does to the data)
-            said = of.get({"ton": "ton", "code": "code", "orders": "orders"}.get(topic), of.get("data"))
+            said = of.get({"ton": "ton", "code": "code", "orders": "orders", "answers": "answers"}.get(topic), of.get("data"))
             return ["- " + T(*x) if n == 0 else "  - " + T(*x) for n, x in enumerate(said)] if said else ["- " + T(*r["pathWords"][i])]
         k = i.rstrip("0123456789")
         one = {k: dict(maps[k], paths=[p for p in maps[k]["paths"] if p["constructor"] == i])} if k in maps else {}
@@ -389,6 +393,14 @@ def first_screen(r: dict, maps: dict) -> list[str]:
         if len(a["paths"]) > most:
             out.append("- " + T("and more: ", "и ещё: ") + ", ".join(a["paths"][most:most + 9]) + (" …" if len(a["paths"]) > most + 9 else ""))
         if a["paths"]:
+            out.append("")
+        if a.get("answers"):
+            out += [T("**Harmless answers.** Harmless in this sense, and that is proved: ", "**Безобидные ответы.** Безобидные вот в каком смысле, и это доказано: ") + T(
+                *(x[0].lower() + x[1:] for x in standard_answers.Answers.ONLY)), "",
+                T("It does not mean more: if whoever wrote is itself a contract that obeys this one, an answer may be an order to it. And what the answer says, below, is read off the code, not proved.",
+                  "Большего это не значит: если написал другой контракт, который слушается этого, ответ может быть для него приказом. А что в ответе, ниже, прочитано по коду, а не доказано."), ""]
+            for i in a["answers"]:
+                out += path_words(i, "answers") or [f"- {i}"]
             out.append("")
     if done:
         out += ["## " + T("What is proved", "Что доказано"), ""]
