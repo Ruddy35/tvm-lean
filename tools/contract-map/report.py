@@ -482,9 +482,14 @@ def parse_message(t):
                 m["init"] = ["cell", [], [refs.pop(0) for x in bits[2:4] if x == "1"]]
         if b.peek(1) is not None:
             if b.take(1) == "1" and refs and not b.left():
-                m["body"] = expr(refs.pop(0))
+                r = refs.pop(0)
+                # (the body as it is, for standard_orders.py)
+                if tag(r) == "cell":
+                    m["segments"], m["bodyRefs"] = r[1], len(r[2])
+                m["body"] = expr(r)
                 return m
         body = b.left()
+        m["segments"], m["bodyRefs"] = [(len(x[1]), ["lit", x[1]]) if x[0] == "bits" else (x[1], x[2]) for x in body], len(refs)
         if b.peek(32) is not None:
             m["op"] = int(b.take(32), 2)
         m["body"] = ", ".join(rest_text(b.left()) + ["^" + expr(r) if tag(r) != "refs" else expr(r) for r in refs])
