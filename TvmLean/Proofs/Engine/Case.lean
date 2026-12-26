@@ -366,6 +366,10 @@ def guardData? (shown? : Expr → MetaM (Option Expr)) (prove : Expr → MetaM (
     let hr := mkApp4 (mkConst ``And.intro) (← inferType hf) (mkOr same auth) hf hd
     return mkApp4 (mkConst ``And.intro) (mkApp P some4) (← inferType hr) hp hr
 
+/-- Shows a statement of the books of a contract (`TvmLean.Books`) at the end of a path, or leaves `AsIs why p`: TvmLean/Proofs/Books/Close.lean; none here (it fails). -/
+syntax (name := engineBooks) "engine_books" : tactic
+macro_rules | `(tactic| engine_books) => `(tactic| fail)
+
 /-- The end of a path: `Γ.End ec c4 c5`, or `Γ.Com c4 c5`: at once, if the action list and the data are known; else simplified by
 the lemmas of the steps, closed by `commitPath`. `S`: of all the definitions of the rules; `SH`: of `Fits` alone, for the conditions
 of the path. -/
@@ -416,16 +420,49 @@ def closeEnd (prove : Expr → MetaM (Option Expr)) (S SH : Check.StepSimp) (all
   let data := mkApp Γargs[0]! some4 |>.headBeta
   let acts := if acts?.isSome then mkApp (mkConst ``SafeActs) (mkConst ``Cell.empty)
     else if plain then mkApp (mkConst ``SafeActs) c5 else mkApp2 Γargs[1]! c4 c5 |>.headBeta
+  let acts₀ := acts
+  -- the statements of the books in the rule: in the terms of the engine, before anything is simplified
+  let (acts, books, why?) ← booksOf (← Core.betaReduce acts)
+  if let some why := why? then return some m!"  path: {Check.notShown}{if commit then "a COMMIT" else "a normal exit"} (the data and actions are committed): {why}"
   let t ← Core.betaReduce (.forallE `h (mkConst ``True) (mkApp2 (mkConst ``And) data acts) .default)
   let t := t.replace fun x => if x.isConstOf ``emptyActs then some (mkConst ``Cell.empty) else none
   let g1 ← mkFreshExprSyntheticOpaqueMVar t
+  let done := g1
+  let g1 := match books with
+    | none => g1
+    | some f =>
+      let data' := mkApp Γargs[0]! some4
+      let pf := mkApp g1 (.bvar 0)
+      .lam `h (mkConst ``True) (mkApp4 (mkConst ``And.intro) data' acts₀ (mkApp3 (mkConst ``And.left) data' acts pf) (f (mkApp3 (mkConst ``And.right) data' acts pf))) .default
   g.assign (match acts? with
     | some h => mkApp2 (mkAppN (mkConst both) targs) h
         (mkApp3 (mkConst ``And.left) (mkApp Γargs[0]! some4) acts (mkApp g1 (mkConst ``True.intro)))
     | none => mkApp (mkAppN (mkConst (match plain, commit with
         | true, false => ``atEnd_keeps | true, true => ``atCom_keeps | false, false => ``atEnd_keepsActs | false, true => ``atCom_keepsActs)) targs) g1)
-  closeGoal S SH all old commit args g1.mvarId! 8
+  closeGoal S SH all old commit args done.mvarId! 8
 where
+  /-- The conjunction `t` without the statements of the books (`engine_books`, shown at once): what is left, how it gives `t` (none: nothing was taken out), and
+  why one is not shown. -/
+  booksOf (t : Expr) : (fuel : Nat := 100) → TacticM (Expr × Option (Expr → Expr) × Option String)
+  | 0 => return (t, none, none)
+  | fuel + 1 => do
+    match t.getAppFnArgs with
+    | (``And, #[p, q]) =>
+      let (p', f, why) ← booksOf p fuel
+      if why.isSome then return (t, none, why)
+      let (q', g, why) ← booksOf q fuel
+      if why.isSome then return (t, none, why)
+      if f.isNone && g.isNone then return (t, none, none)
+      let l (h : Expr) : Expr := mkApp3 (mkConst ``And.left) p' q' h
+      let r (h : Expr) : Expr := mkApp3 (mkConst ``And.right) p' q' h
+      return (mkApp2 (mkConst ``And) p' q', some fun h => mkApp4 (mkConst ``And.intro) p q ((f.getD id) (l h)) ((g.getD id) (r h)), none)
+    | (n, _) =>
+      unless (`TvmLean.Books).isPrefixOf n do return (t, none, none)
+      let g ← mkFreshExprSyntheticOpaqueMVar t
+      match ← try pure (some (← evalTacticAt (← `(tactic| engine_books)) g.mvarId!)) catch _ => pure none with
+      | some [] => let pf ← instantiateMVars g; return (mkConst ``True, some fun _ => pf, none)
+      | some (g :: _) => return (t, none, some s!"{n.getString!} is not shown: {match (← g.getType).getAppFnArgs with | (``Check.AsIs, #[.lit (.strVal s), _]) => s | _ => "?"}")
+      | none => return (t, none, none)
   /-- A proof of `p` seen at once; of an equation also by evaluation of its sides, itself or a hypothesis. -/
   shown? (p : Expr) : MetaM (Option Expr) := do
     if let some h ← plainly? p then return some h
