@@ -260,6 +260,9 @@ def withOwn (S : Check.StepSimp) (names : Array Name) : MetaM Check.StepSimp := 
 /-- What stays of the data in the new data asked about last, for the log (`[masters]`). -/
 initialize staysNow : IO.Ref Json ← IO.mkRef .null
 
+/-- The new data asked about last, for the log. -/
+initialize newDataNow : IO.Ref Expr ← IO.mkRef (.bvar 0)
+
 /-- A proof of `∀ s ∈ F, s.Same new old ∨ told`: the data as they were, told by a master, or each of the fields put back. -/
 def fieldsKept? (prove : Expr → MetaM (Option Expr)) (F told old new : Expr) : MetaM (Option Expr) := do
   if new == old then return some (mkApp3 (mkConst ``fields_same) F told old)
@@ -267,6 +270,7 @@ def fieldsKept? (prove : Expr → MetaM (Option Expr)) (F told old new : Expr) :
   if !nil then if let some h ← prove told then return some (mkAppN (mkConst ``fields_told) #[F, told, new, old, h])
   let S ← if nil && !(← logging) then pure {} else staysOf old new
   if ← logging then
+    newDataNow.set new
     let parts (l : Array Tx.Part) : Json := (placeJson ⟨l.toList, .msgAddr⟩).getObjValD "after"
     staysNow.set (Json.mkObj [("addrs", Json.arr (S.addrs.map (parts ·.1))), ("nums", Json.arr (S.nums.map fun x => Json.arr #[parts x.1, toJson x.2.1])), ("rest", (S.rest?.map (parts ·.1)).getD .null)])
   let rec go (l : Expr) : (fuel : Nat) → Option Expr

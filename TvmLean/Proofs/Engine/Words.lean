@@ -3,7 +3,8 @@ import TvmLean.Proofs.Engine.Money
 /-!
 # The engine: a message sent, in words
 
-`messageJson`: to whom a message goes, how much is written in it, with which operation, from the pieces it is built of. For the page of `contract-check --standard`
+`messageJson`: to whom a message goes, how much is written in it, with which operation, from the pieces it is built of, and where what follows the operation
+comes from; `dataJson`: the new data a contract writes, the same way. For the page of `contract-check --standard`
 only: nothing that is proved rests on it.
 -/
 
@@ -41,6 +42,11 @@ def lastRef? (b : Expr) : (fuel : Nat := 1000) → Option Expr
   | 0 => none
   | fuel + 1 => match b.getAppFnArgs with
     | (``Builder.storeBits, #[b, _]) => lastRef? b fuel
+    | (``storeB, #[b, b']) => lastRef? b' fuel <|> if (b'.find? fun x => x.isAppOf ``Array.push || x.isAppOf ``storeSlice || x.isAppOf ``storeMaybe).isNone then lastRef? b fuel else none
+    | (``storeMaybe, #[b, c]) => match c.getAppFnArgs with
+      | (``Option.some, #[_, c]) => some c
+      | (``Option.none, _) => lastRef? b fuel
+      | _ => none
     | (``Builder.mk, #[_, rs]) => match rs.getAppFnArgs with
       | (``Array.push, #[_, _, c]) => some c
       | (``Builder.refs, #[b]) => lastRef? b fuel
@@ -51,17 +57,50 @@ def builderOf? (c : Expr) : Option Expr := match c.getAppFnArgs with
   | (``Builder.finalize, #[b]) => some b
   | _ => none
 
+/-- The bits of a builder one after another, from the last to the first, with nothing proved of them (`pieces` proves it, and does not go past a `storeMaybe` or a `storeB`). -/
+def rawPieces (b : Expr) (acc : List Expr) : (fuel : Nat := 1000) → MetaM (Option (List Expr))
+  | 0 => return none
+  | fuel + 1 => match b.getAppFnArgs with
+    | (``Builder.empty, _) => return some acc
+    | (``Builder.storeBits, #[b, x]) => rawPieces b (x :: acc) fuel
+    | (``storeSlice, #[b, s]) => rawPieces b (mkApp (mkConst ``Cell.bits) (mkApp (mkConst ``Slice.toCellRemaining) s) :: acc) fuel
+    | (``storeMaybe, #[b, c]) => do
+      let bit? := if c.isAppOf ``Option.none then some false else if c.isAppOf ``Option.some then some true else none
+      let x ← match bit? with
+        | some v => mkListLit (mkConst ``Bool) [toExpr v]
+        | none => pure c
+      rawPieces b ((if bit?.isSome then mkApp2 (mkConst ``List.toArray [0]) (mkConst ``Bool) x else x) :: acc) fuel
+    | (``storeB, #[b, b']) => do
+      let some acc ← rawPieces b' acc fuel | return none
+      rawPieces b acc fuel
+    | (``Builder.mk, #[bs, _]) => match bs.getAppFnArgs with | (``Builder.bits, #[b]) => rawPieces b acc fuel | _ => return none
+    | _ => return none
+
 def cellPieces (c : Expr) : MetaM (List Piece) := do
   let some b := builderOf? c | return []
   let empty ← mkAppOptM ``List.toArray #[mkConst ``Bool, ← mkAppOptM ``List.nil #[mkConst ``Bool]]
-  let some (T, _) ← pieces c b empty (mkApp3 (mkConst ``pieces_start) c b (← mkEqRefl c)) 1000 | return []
-  piecesOf T
+  if let some (T, _) ← pieces c b empty (mkApp3 (mkConst ``pieces_start) c b (← mkEqRefl c)) 1000 then return ← piecesOf T
+  let some l ← rawPieces b [] | return []
+  let l ← l.mapM piecesOf
+  return l.flatten.foldr (fun p l => match p, l with | .known a, .known b :: l => .known (a ++ b) :: l | p, l => p :: l) []
+
+/-- So many bits cut out of a slice and put down whole: the slice, and how many. -/
+def cutOut? (x : Expr) : Option (Expr × Expr) := do
+  let (``Cell.bits, #[c]) := x.getAppFnArgs | none
+  let (``Slice.toCellRemaining, #[t]) := c.getAppFnArgs | none
+  let (``Slice.mk, #[c, _, _]) := t.getAppFnArgs | none
+  let (``Cell.mkOrdinary, #[b, _]) := c.getAppFnArgs | none
+  let (``Slice.readBits, #[s, n]) := b.getAppFnArgs | none
+  return (s, n)
 
 /-- Whose the address `x` (its bits) is: the sender's, one of the data, one of the message's body, one put together of a hash, else not known. -/
 def addressJson (A : About) (body x : Expr) : MetaM Json := do
   if let some (s, _) ← written? A.header? x then
     if let (``Slice.mk, #[d, p, _]) := s.getAppFnArgs then
       if (A.header?.any fun (m, _) => m == d) && p.nat? == some 4 then return "sender"
+  if let some (s, n) := cutOut? x then if let (``Slice.mk, #[d, p, _]) := s.getAppFnArgs then
+    if let some (path, _) ← leadsTo A.old d then if let some f ← atPos d p 1000 then
+      return Json.mkObj [("path", toJson path.toList), ("place", placeJson ⟨f.parts.toList, .bits (n.nat?.getD 0)⟩)]
   let bits := match x.getAppFnArgs with
     | (``Cell.bits, #[c]) => match c.getAppFnArgs with | (``Slice.toCellRemaining, #[t]) => mkApp2 (mkConst ``Slice.readBits) t (toExpr 0) | _ => x
     | _ => x
@@ -72,6 +111,45 @@ def addressJson (A : About) (body x : Expr) : MetaM Json := do
   if (x.find? (· == body)).isSome then return "body"
   if (x.find? (· == A.old)).isSome then return "data"
   return "read"
+
+/-- The place of the data a number comes from as it is (`bitsToNat` of bits cut out of a cell, through the turns between numbers of both kinds). -/
+def numPlace? (A : About) (a : Expr) : (fuel : Nat := 8) → MetaM (Option Json)
+  | 0 => return none
+  | fuel + 1 => do
+    match a.getAppFnArgs with
+    | (``Int.toNat, #[a]) | (``Int.ofNat, #[a]) | (``Nat.cast, #[_, _, a]) => numPlace? A a fuel
+    | (``bitsToNat, #[b]) =>
+      let (``Slice.readBits, #[s, n]) := b.getAppFnArgs | return none
+      let (``Slice.mk, #[d, p, _]) := s.getAppFnArgs | return none
+      let some (path, _) ← leadsTo A.old d | return none
+      let some f ← atPos d p 1000 | return none
+      return Json.mkObj [("path", toJson path.toList), ("place", placeJson ⟨f.parts.toList, .bits (n.nat?.getD 0)⟩)]
+    | _ => return none
+
+/-- Where a piece of a cell the contract writes comes from: a place of the data, the sender, the body of the message, else worked out. -/
+def originJson (A : About) (body x : Expr) : MetaM Json := do
+  if let (``natToBits, #[a, _]) := x.getAppFnArgs then if let some j ← numPlace? A a then return j
+  let has (y : Expr) : Bool := (x.find? (· == y)).isSome
+  match ← addressJson A body x with
+  | .str "body" => return if has A.old then "computed" else "body"
+  | .str "read" =>
+    let (``Slice.mk, #[c, _, _]) := body.getAppFnArgs | return "read"
+    return if has c && !has A.old then "body" else "read"
+  | j => return j
+
+/-- A piece of a cell the contract writes: known bits as they are, else how many (if that is known), whether they are an address, and where they come from. -/
+def pieceJson (A : About) (body : Expr) : Piece → MetaM Json
+  | .known b => return Json.str (b.foldl (fun s x => s.push (if x then '1' else '0')) "")
+  | .other x => do
+    let n := match x.getAppFnArgs with | (``natToBits, #[_, k]) => k.nat? | _ => (cutOut? x).bind (·.2.nat?)
+    let addr := match x.getAppFnArgs with
+      | (``Cell.bits, #[c]) => match c.getAppFnArgs with | (``Slice.toCellRemaining, #[t]) => (cut? (mkApp2 (mkConst ``Slice.readBits) t (toExpr 0))).isSome | _ => false
+      | _ => false
+    return Json.mkObj [("n", toJson n), ("addr", toJson addr), ("of", ← originJson A body x)]
+
+/-- The new data a contract writes, piece by piece. -/
+def dataJson (A : About) (body new : Expr) : MetaM Json := do
+  try return Json.arr (← (← cellPieces new).mapM (pieceJson A body)).toArray catch _ => return .null
 
 /-- See the module docstring. -/
 def messageJson (A : About) (body mode msg : Expr) : MetaM Json := do
@@ -117,9 +195,11 @@ def messageJson (A : About) (body mode msg : Expr) : MetaM Json := do
         | some c => cellPieces c
         | none => pure []
       else pure l
-    let op := match takeKnown 32 l with
-      | some (o, _) => [("op", toJson (bitsToNat o))]
-      | none => if l.isEmpty && !inRef then [("op", Json.null)] else []
+    let op ← match takeKnown 32 l with
+      | some (o, l) => pure [("op", toJson (bitsToNat o)), ("fields", Json.arr (← (l.take 24).mapM (pieceJson A body)).toArray)]
+      | none => match l with
+        | [] => pure (if inRef then [] else [("op", Json.null)])
+        | p :: _ => pure [("first", ← pieceJson A body p)]
     return out ++ [("deploys", toJson deploys)] ++ op
   return Json.mkObj (start ++ (← try go catch _ => pure []))
 
