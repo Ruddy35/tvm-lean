@@ -734,6 +734,7 @@ def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
       firsts := ← IO.mkRef {}
       kept := ← IO.mkRef {}
       hits := ← IO.mkRef 0
+      hard := ← IO.mkRef {}
       stop := if fallback then .always else .never }
   setGoals []
   return (← reports.get).map (·.msg)
