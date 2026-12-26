@@ -113,6 +113,22 @@ def cause_of_path(p: dict) -> dict:
     return {"kind": kind, "text": f"{CAUSES[kind]}: {p['place'] or 'at a place not known'} ({p['run']})"}
 
 
+def tool_failed(v: dict | None, printed: str) -> str | None:
+    """Why a check looked at no path of the code, if that is the tool's own fault: a question that is wrong, a checker that died, an engine that failed at every run before its
+    first step. `v`: what it wrote as its verdict (none: it wrote none), `printed`: its output."""
+    last = next((l.strip() for l in reversed(printed.splitlines()) if l.strip()), "no output")
+    if v is None:
+        return last
+    if v["verdict"] == "ERROR":
+        return v["cause"]["text"]
+    if v["verdict"] != "STOPPED":
+        return None
+    if not v["paths"]:
+        return v["cause"]["text"] if v["cause"]["kind"] in ("checker", "memory") else None
+    own = [p for p in v["paths"] if p["place"] is None and "(the engine: " in p["text"]]
+    return own[0]["text"] if len(own) == len(v["paths"]) else None
+
+
 def verdict(ok: bool, report: str, killed: bool = False) -> dict:
     """The fields `verdict`, `cause` and `paths` of a check that went well (`ok`) or left the report `report`."""
     if ok:

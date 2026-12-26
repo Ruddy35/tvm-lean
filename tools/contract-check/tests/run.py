@@ -707,7 +707,7 @@ def standard_large_guarded():
     # (what it sends back to whoever asks is no more than came)
     # (that the answer to anybody goes back to him is not proved this way: the page says it as seen)
     assert s["answers"] == {**ALL_PROVED, "orders": "open", "replay": "unseen", "gas": "open"}, s["answers"]
-    assert "goes back to whoever wrote; that is not proved" in first_screen("GuardedLarge"), first_screen("GuardedLarge")
+    assert "goes back to whoever wrote. That is not proved" in first_screen("GuardedLarge"), first_screen("GuardedLarge")
     send = next(x for x in s["r"]["rules"] if x["topic"] == "send")
     assert sorted(k for k, _ in send["who"]) == ["op", "sender"] and send["paths"] == ["op10000005"], send
 
@@ -809,12 +809,12 @@ def tokens_moved(name: str, s: dict, proved: str, op: str, to: str) -> None:
     """Of a contract that sends a TEP-74 `transfer` at anybody's word: what is proved of the rest stays proved, and the page says that tokens move, and that
     the message says how many and to whom."""
     assert s["answers"]["owner"] == "proved" and s["answers"]["orders"] == "open" and s[proved] == "shown", s
-    for lang, words in (("", ("**Not proved: here is what a stranger can make it send**: `transfer` (moves tokens)",
+    for lang, words in (("", ("**Not proved**: the tool could not confirm that it is safe. Look by hand at who can make it send `transfer` (moves tokens)",
                               "**this moves tokens**", "how many: out of the message", "to whom: out of the message")),
-                        (".ru", ("`transfer` (двигает жетоны)", "**это двигает жетоны**",
-                                 "сколько: из сообщения", "кому: из сообщения"))):
-        page = first_screen(name, lang)
-        assert all(x in page for x in (*words, op, *([to] if not lang else []))), page[:9000]
+                        (".ru", ("**Не доказано**: инструмент не смог подтвердить, что это безопасно. Посмотрите руками, кто может заставить его отправить `transfer` (двигает жетоны)",
+                                 "**это двигает жетоны**", "сколько: из сообщения", "кому: из сообщения"))):
+        page = first_screen(name, lang).lower()
+        assert all(x.lower() in page for x in (*words, op, *([to] if not lang else []))), page[:9000]
 
 
 @test(full=True)
@@ -844,9 +844,9 @@ def standard_orders_back_to_a_token_wallet():
     # whatever others make it send goes back to the one who wrote, that is proved; but a token wallet that brings a notice gets the order to send the tokens on.
     # They move by a message with no TON but those that came: "a stranger cannot take its TON" is proved, and says nothing of them
     for name, large, proved, words in (("OrdersBack", False, "back", "a stranger can write through another contract"),
-                                       ("OrdersBackLarge", True, "send", "anybody can send such a notice of tokens that never came")):
+                                       ("OrdersBackLarge", True, "send", "anybody could tell it of tokens that never came")):
         s = standard(name, str(STANDARD / "orders-back.boc"), large=large)
-        assert s["answers"]["ton"] == "proved" and "Can a stranger take its TON? | **No: proved**" in first_screen(name), s["answers"]
+        assert s["answers"]["ton"] == "proved" and "Can a stranger take its TON? | **No, proved**" in first_screen(name), s["answers"]
         tokens_moved(name, s, proved, "0x7362d09c", words)
 
 
@@ -855,7 +855,45 @@ def standard_orders_of_a_named_wallet():
     # only a wallet the data name makes it send, that is proved; and the wallet writes when anybody sends the contract tokens
     for name, large in (("OrdersNotice", False), ("OrdersNoticeLarge", True)):
         s = standard(name, str(STANDARD / "orders-notice.boc"), large=large)
-        tokens_moved(name, s, "send", "0x7362d09c", "whoever sends the contract tokens")
+        tokens_moved(name, s, "send", "0x7362d09c", "whoever sent them")
+
+
+@test()
+def standard_of_no_code_is_an_error():
+    """A code that is not there, cannot be read or is no BOC is an error, at once, in both ways to follow a code; and so is a tool that cannot run: neither is `not proved`, and
+    no page is written."""
+    no_boc, out = WORK / "no.boc", WORK / "none"
+    no_boc.write_text("te6 this is no bag of cells")
+    for way in ("0", "1"):
+        os.environ["STANDARD_LARGE"] = way
+        try:
+            for code, why in ((str(WORK / "missing.boc"), "No such file"), (str(no_boc), "no bag of cells"), (str(WORK), "directory"), ("b64:AAAA", "no bag of cells")):
+                t0 = time.time()
+                check(code, "--standard", "--name", "None", "--out", str(out / "None.lean"), code=2, want=("ERROR", why), never=("PROVED", "Traceback"))
+                assert time.time() - t0 < 5 and not list(out.glob("*.standard*")), (code, list(out.glob("*")))
+            # no lake: every run ends before it has looked at anything
+            old = {k: os.environ[k] for k in ("PATH", "HOME")}
+            os.environ.update(PATH="/nowhere", HOME=str(WORK / "nobody"))
+            try:
+                check(str(STANDARD / "guarded.boc"), "--standard", "--name", "NoLake", "--out", str(out / "NoLake.lean"), code=2, want=("ERROR", "the tool itself failed"), never=("NOT PROVED: no rule",))
+            finally:
+                os.environ.update(old)
+            assert not list(out.glob("*.standard*")), list(out.glob("*"))
+        finally:
+            del os.environ["STANDARD_LARGE"]
+
+
+@test()
+def a_check_that_looked_at_nothing():
+    """Which outcomes of a run say nothing of the contract, by its verdict."""
+    sys.path.insert(0, str(HERE.parent))
+    import verdict
+    at = {"place": "cell code, bit 0: PUSH", "end": "no-rule", "text": "stopped, no rule takes the next step (the engine: x)"}
+    lost = {**at, "place": None}
+    v = lambda what, kind, paths=(): {"verdict": what, "cause": {"kind": kind, "text": "why"}, "paths": list(paths)}
+    for x, failed in ((None, True), (v("ERROR", "usage"), True), (v("STOPPED", "checker"), True), (v("STOPPED", "memory"), True), (v("STOPPED", "no-rule", [lost, lost]), True),
+                      (v("STOPPED", "timeout"), False), (v("STOPPED", "no-rule", [lost, at]), False), (v("NOT PROVED", "verify"), False), (v("PROVED", None), False)):
+        assert (verdict.tool_failed(x, "a\nb") is not None) == failed, x
 
 
 @test()
@@ -909,7 +947,36 @@ def standard_answers_say_no_more_than_the_rules():
     r["parts"][0]["rules"] += [{"topic": "field", "field": 0, "name": "Field0", "status": "shown", "who": named, "paths": []},
                                {"topic": "field", "field": 1, "name": "Field1", "status": "NOT shown", "who": [], "paths": ["op00000007"]}]
     a = next(x for x in standard_page.answers(r) if x["topic"] == "owner")
-    assert a["verdict"] == "proved" and any("A stranger can change other data" in t and "`field1` (an amount)" in t for t in a["text"]) and a["remark"], a
+    assert a["verdict"] == "proved" and any("Who can change the other data, the tool could not confirm" in t and "`field1` (an amount)" in t for t in a["text"]) and a["remark"], a
+
+
+@test()
+def standard_first_screen_is_for_everybody():
+    """A page read by somebody who does not program: how many answers are proved and the table first; an answer that is not proved says at once that this is no hole
+    found, and what to look at; nothing says that a stranger can do what only was not seen checked; sentences short, places in the code and hashes among the details."""
+    sys.path[:0] = [str(HERE.parent), str(HERE.parent.parent / "contract-map")]
+    import standard_page
+    owner, place = [[1], "msgAddr"], "(code.0.0.0.0.1.3.1.0:664)"
+    said = {"orders": [["**Operation `0x00000007`**. The tool did not see the contract check who wrote. Then the contract sends:",
+                        "**Операция `0x00000007`**. Инструмент не увидел проверки, кто пишет. Тогда контракт отправляет:"], ["back to the sender", "обратно отправителю"]]}
+    rules = {"data": [["sender", owner]], "code": [["sender", owner]], "send": [["sender", owner], ["op", 7]], "within": [["sender", owner]], "once": [["sender", owner]]}
+    r = {"name": "Made", "code": "b64:te6ccgEB", "hash": "ab" * 32, "seconds": 1, "notes": [], "dicts": {}, "invariant": "", "fields": [{"place": owner, "kind": "addr"}], "probe": {"complete": True, "large": True},
+         "paths": [{"id": "op00000007", "op": 7, "kind": "internal", "quiet": False, "what": ["send"], "orders": [{"op": 7, "to": "sender", "words": ["", ""]}], "wordsOf": said}],
+         "pathWords": {"op00000007": [f"**Operation `0x00000007`**: sends back to the sender (`{place}`)", f"**Операция `0x00000007`**: отправляет обратно отправителю (`{place}`)"]},
+         "gas": [{"topic": "pays", "name": "PaysOnlySigned", "status": "shown", "who": [], "paths": []}],
+         "parts": [{"scope": "all", "proved": True, "codeFixed": False, "form": False, "module": "Made.lean", "rules": [
+             *({"topic": t, "name": "Guarded." + t, "status": "shown", "who": who, "paths": ["op00000007"] * (["op", 7] in who)} for t, who in rules.items()),
+             {"topic": "external", "name": "Guarded.external", "status": "shown", "who": [], "none": True, "idle": True, "paths": []}]}]}
+    for lang, count, no_hole, look in (("en", "**Proved: 5 of 6 answers.** Not proved: 1. This does not mean that holes were found", "This does not mean that a hole was found.", "**Look at the code by hand:**"),
+                                       ("ru", "**Доказано ответов: 5 из 6.** Не доказано: 1. Это не значит, что найдены дыры", "Это не значит, что найдена дыра.", "**Посмотрите в коде руками:**")):
+        page = standard_page.page(r, lang)
+        first, rest = page.split("\n---\n")
+        assert first.index(count) < first.index("|---|---|") < first.index(no_hole) < first.index(look) < first.index("`0x00000007`**"), first
+        assert sum(l.startswith("| ") for l in first.splitlines()) == 7, first
+        assert not any(x in first for x in (place, "ab" * 8, "Guarded", "a stranger can make", "a stranger can change", "может заставить его отправить сообщ", "посторонний может заставить")), first
+        assert place in rest and "ab" * 32 in rest and "`Guarded.send`" in rest, rest
+        long = [x for l in first.splitlines() for x in re.split(r"(?<=[.?!:]) ", l) if len(x) > 260]
+        assert not long, long
 
 
 @test()
@@ -938,13 +1005,13 @@ def standard_large_words_of_a_log():
     paths, _ = large.stranger_paths(rs, {**lists, "send": [("sender", place), ("op", 0x7362d09c)]}, [place])
     fake = next(p for p in paths if p["id"] == "op7362d09c")
     said = "\n".join(x[0] for x in fake["wordsOf"]["orders"])
-    assert "back to whom it came from" in said and "**this moves tokens**" in said and "how many: out of the message; to whom: out of the message" in said, said
-    assert "anybody can send such a notice" in said and [o["op"] for o in fake["orders"]] == [0x0f8a7ea5], fake
+    assert "back to the sender" in said and "**this moves tokens**" in said and "How many: out of the message. To whom: out of the message" in said, said
+    assert "anybody could tell it of tokens that never came" in said and [o["op"] for o in fake["orders"]] == [0x0f8a7ea5], fake
     moved = next(p for p in paths if p["id"] == "op00000007")
     assert moved["sets"] == [("an amount at the start of the data", "сумму в начале данных")], moved
     # only the wallet: it writes when anybody sends the contract tokens
     paths, _ = large.stranger_paths([rs[1]], {**lists, "data": []}, [place])
-    assert [p["id"] for p in paths] == ["via0"] and "anyone who sends tokens to the contract" in paths[0]["wordsOf"]["orders"][0][0], paths
+    assert [p["id"] for p in paths] == ["via0"] and "anybody at all sending the contract tokens" in paths[0]["wordsOf"]["orders"][0][0], paths
 
 
 @test(full=True)

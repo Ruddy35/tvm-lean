@@ -27,6 +27,8 @@ import sys
 import time
 from pathlib import Path
 
+import verdict as verdicts
+
 HERE = Path(__file__).resolve().parent
 
 ANY_INV = """-- contract-check: invariant Inv
@@ -320,10 +322,16 @@ def form_inv(fields: list[tuple[Place, str]], dicts: dict[int, int] = {}) -> str
 
 # ---- the runs
 
+class ToolFailed(Exception):
+    """Every run ended before it looked at anything of the code, by a fault of the tool: that says nothing, and is no `not proved`."""
+
+
 def run_check(code: str, inv: str, work: Path, name: str, extra: list[str]) -> tuple[bool, str, str]:
     """One run of contract_check.py: whether it proved, what it printed, the checker's own output."""
     inv_path, out = work / f"{name}.inv.lean", work / f"{name}.lean"
     inv_path.write_text(inv)
+    for x in (".log", ".json"):  # (of an earlier run by this name)
+        out.with_suffix(x).unlink(missing_ok=True)
     cmd = [sys.executable, str(HERE / "contract_check.py"), code, str(inv_path), "--name", name, "--out", str(out), *extra]
     p = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     log = out.with_suffix(".log")
@@ -398,6 +406,18 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
     import standard_html
     import standard_page
     t0 = time.time()
+    # of each run, whether the tool failed before it looked at anything, and why
+    faults: list[str | None] = []
+
+    def ask(code: str, inv: str, work: Path, module: str, extra: list[str]) -> tuple[bool, str, str]:
+        """`run_check`, its fault noted."""
+        ok, printed, log = run_check(code, inv, work, module, extra)
+        out = work / f"{module}.json"
+        why = None if ok else verdicts.tool_failed(json.loads(out.read_text()) if out.exists() else None, printed)
+        seen = Path(os.environ.get("ENGINE_LOG", os.devnull))
+        looked = re.search(r"^\[check\] \[probe\] ", log, re.M) or seen.is_file() and "[masters] {" in seen.read_text(errors="replace")
+        faults.append(None if looked else why)
+        return ok, printed, log
     say = lambda s: print(f"contract-check: {s}", flush=True)
     given = None
     if inv_text:
@@ -420,12 +440,14 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
         for r in gas:
             if r.status == "chosen" and time.time() - t0 < budget:
                 t1 = time.time()
-                good, printed, _ = run_check(code, ANY_INV + any_code + f"-- contract-check: payer {r.lean}\n", work, name + r.name,
+                good, printed, _ = ask(code, ANY_INV + any_code + f"-- contract-check: payer {r.lean}\n", work, name + r.name,
                                              ["--only", "pays_ext", *extra, "--timeout", str(left())])
                 r.status = "shown" if good else "NOT shown"
                 r.info |= {"seconds": round(time.time() - t1), "module": str(work / f"{name}{r.name}.lean")} | (
                     {} if good else {"why": sorted(set(re.findall(r"the gas: (.+)", printed)))[:4] or [printed[-600:]]})
                 say(f"{r.name}: {r.status}, {r.info['seconds']} s")
+        if faults and all(faults):
+            raise ToolFailed(faults[0][:2000])
         result["gas"] = [r.json() for r in gas]
         # after it has paid, a run may fail (exceptions the probe met): then nothing is saved, the counter neither
         result["failsPaid"] = sorted(set(re.findall(r"^\[check\] \[accepted, fails\] (.+)$", log, re.M)), key=lambda x: (len(x), x))
@@ -449,7 +471,7 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
     def by_lists() -> bool:
         import standard_large
         result = {"name": name, "code": code, "library": "--as-library" in extra, "assumed": [], "dicts": {}} | standard_large.explore(
-            code, work, name, extra, left, say, run_check, Rule, lean_who, lean_place, lean_list)
+            code, work, name, extra, left, say, ask, Rule, lean_who, lean_place, lean_list)
         return finish(result, result["parts"], [], result["probe"]["complete"] or "ext" not in result["probe"]["stopped"])
 
     if given is None and large(code):
@@ -457,11 +479,11 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
     # every path by itself first: a path that meets a proved one (`check.cut`) is not asked
     asked = (given or ANY_INV) + any_code + "-- contract-check: rule Tx.Probe\n"
     base = ["--only", "runs_ext,runs_int", "--progress"]
-    ok, printed, log = run_check(code, asked, work, name + "Probe", [*base, *steps, "--timeout", str(budget // 2), "--cut", "0"])
+    ok, printed, log = ask(code, asked, work, name + "Probe", [*base, *steps, "--timeout", str(budget // 2), "--cut", "0"])
     merged = False
     if not ok and "stopped by a budget" in printed and "stopped where no rule" not in printed:
         first = log
-        ok, printed, log = run_check(code, asked, work, name + "Probe", [*base, *steps, "--timeout", str(left())])
+        ok, printed, log = ask(code, asked, work, name + "Probe", [*base, *steps, "--timeout", str(left())])
         merged = True
         if not ok and len(probe_paths(first)) > len(probe_paths(log)):
             log = first
@@ -490,7 +512,7 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
     if given is None and ok and len(sizes) == 1 and len(bits) == 1 and any(
             x.kind == "internal" and not x.who() and not (x.quiet and x.kept_all) for x in paths):
         dicts = {bits[0]: sizes.pop()}
-        ok2, _, log2 = run_check(code, form_inv(fields, dicts) + any_code + "-- contract-check: rule Tx.Probe\n", work, name + "Probe2",
+        ok2, _, log2 = ask(code, form_inv(fields, dicts) + any_code + "-- contract-check: rule Tx.Probe\n", work, name + "Probe2",
                                  ["--only", "runs_int", "--progress", *steps, "--timeout", str(left()), "--cut", "0"])
         again = probe_paths(log2)
         if ok2 and any(x.lists for x in again):
@@ -521,7 +543,7 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
             head = "" if fixed or has_code else any_code
             inv = given or (form_inv(fields, dicts) if form else ANY_INV)
             t1 = time.time()
-            ok, printed, _ = run_check(code, inv + head + rules_text(now), work, module, [*only, *extra, "--timeout", str(left())])
+            ok, printed, _ = ask(code, inv + head + rules_text(now), work, module, [*only, *extra, "--timeout", str(left())])
             part["turns"].append({"seconds": round(time.time() - t1), "form": form, "rules": [r.name for r in now], "proved": ok})
             if ok:
                 part["proved"], part["module"] = True, str(work / f"{module}.lean")
