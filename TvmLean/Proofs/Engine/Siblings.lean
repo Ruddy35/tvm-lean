@@ -170,7 +170,9 @@ def initPartsOf (A : About) (T : Expr) : (fuel : Nat := 200) → MetaM (Option (
     let ty (l : List InitPart) (T : Expr) : Expr := mkApp4 (mkConst ``InitBits) A.e A.old (toExpr l) T
     let (``HAppend.hAppend, #[_, _, _, _, x, R]) := T.getAppFnArgs |
       return some ([], mkExpectedPropHint (← mkEqRefl T) (ty [] T))
-    let some (p, h) ← initPartOf A x | return none
+    let some (p, h) ← initPartOf A x
+      | do if (← IO.getEnv "ENGINE_MASTERS") == some "2" then logLine s!"[sibling] a part not seen: {((← ppExpr x).pretty 1000000).take 1200}"
+           return none
     let some (l, hr) ← initPartsOf A R fuel | return none
     return some (p :: l, mkExpectedPropHint (mkAppN (mkConst ``Check.initBits_cons) #[A.e, A.old, toExpr p, toExpr l, x, R, h, hr]) (ty (p :: l) T))
 
@@ -207,22 +209,26 @@ def siblingOf (A : About) (x y hx h : Expr) : MetaM (Option (Expr × Expr)) := d
     let hy := mkExpectedPropHint (mkApp (mkConst ``whole_read) C') ty
     return some (mkConst ``Who.self, mkAppN (mkConst ``isSelf) #[A.e, A.old, x, info, y, ← isInternal A.e, he, hx, h, hy])
   let (``Builder.finalize, #[b']) := C'.getAppFnArgs | return none
+  -- (for the log: what of it is not as it is known here)
+  let no (what : String) : MetaM (Option (Expr × Expr)) := do
+    if (← IO.getEnv "ENGINE_MASTERS") == some "2" then logLine s!"[sibling] not seen: {what}"
+    return none
   let empty ← mkAppOptM ``List.toArray #[mkConst ``Bool, ← mkAppOptM ``List.nil #[mkConst ``Bool]]
-  let some (T, hT) ← pieces C' b' empty (mkApp3 (mkConst ``pieces_start) C' b' (← mkEqRefl C')) 1000 | return none
-  let some (n, hX) ← tailOf T 11 | return none
+  let some (T, hT) ← pieces C' b' empty (mkApp3 (mkConst ``pieces_start) C' b' (← mkEqRefl C')) 1000 | return ← no "the pieces of the address"
+  let some (n, hX) ← tailOf T 11 | return ← no "the hash in the address"
   -- the hash of the `StateInit`
-  let some H := n.find? (·.isAppOfArity ``cellHash 1) | return none
-  let some hn ← sameEq? n H | return none
+  let some H := n.find? (·.isAppOfArity ``cellHash 1) | return ← no "a hash there"
+  let some hn ← sameEq? n H | return ← no "the hash itself"
   let C := H.appArg!
-  let (``Builder.finalize, #[b]) := C.getAppFnArgs | return none
-  let some (#[code, D], _) ← refsOf? b | return none
-  let some (path, hd, d, i) ← refAt? A.old code | return none
-  let some hC ← sameEq? C (mkApp2 (mkConst ``Tx.initCell) (← mkAppM ``getElem! #[mkApp (mkConst ``Cell.refs) d, toExpr i]) D) | return none
+  let (``Builder.finalize, #[b]) := C.getAppFnArgs | return ← no "the `StateInit` is put together elsewhere"
+  let some (#[code, D], _) ← refsOf? b | return ← no "its references"
+  let some (path, hd, d, i) ← refAt? A.old code | return ← no "the code is not of the data"
+  let some hC ← sameEq? C (mkApp2 (mkConst ``Tx.initCell) (← mkAppM ``getElem! #[mkApp (mkConst ``Cell.refs) d, toExpr i]) D) | return ← no "the `StateInit` has other fields"
   -- its data
-  let (``Builder.finalize, #[bD]) := D.getAppFnArgs | return none
-  let some (TD, hTD) ← pieces D bD empty (mkApp3 (mkConst ``pieces_start) D bD (← mkEqRefl D)) 1000 | return none
-  let some (parts, hb) ← initPartsOf A TD | return none
-  let some (rs, hrs) ← refsOf? bD | return none
+  let (``Builder.finalize, #[bD]) := D.getAppFnArgs | return ← no "its data is put together elsewhere"
+  let some (TD, hTD) ← pieces D bD empty (mkApp3 (mkConst ``pieces_start) D bD (← mkEqRefl D)) 1000 | return ← no "the pieces of its data"
+  let some (parts, hb) ← initPartsOf A TD | return ← no "what its data is made of"
+  let some (rs, hrs) ← refsOf? bD | return ← no "the references of its data"
   let mut refs : List (Option Nat) := []
   for r in rs do
     let j ← do match ← refAt? A.old r with

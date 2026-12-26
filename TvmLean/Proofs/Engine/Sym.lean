@@ -123,8 +123,8 @@ inductive SCont
   /-- A continuation with saved registers around it. -/
   | env (k : SCont) (r : SRegs)
   /-- The code `c` with saved registers and values that come under the stack when it is entered (`SETCONTVARARGS`, the return from a
-  call that passed some values only), the top first. -/
-  | clo (s : Slice) (c : Code s) (r : SRegs) (l : List SVal)
+  call that passed some values only), the top first; `na`: of the stack it is entered with only so many values stay. -/
+  | clo (s : Slice) (c : Code s) (r : SRegs) (l : List SVal) (na : Option Nat)
   /-- Any continuation. -/
   | any (k : Continuation)
 
@@ -164,7 +164,7 @@ def SCont.den : SCont → Continuation
   | .repeatBody b a n => .repeatBody b.den a.den n
   | .againBody b => .againBody b.den
   | .env k r => .envelope k.den r.den OrdCdata.empty
-  | .clo s _ r l => .ordinary s (.quit 0) r.den { stack := (denList l).reverse.toArray, nargs := -1 }
+  | .clo s _ r l na => .ordinary s (.quit 0) r.den { stack := (denList l).reverse.toArray, nargs := match na with | .some n => Int.ofNat n | .none => -1 }
   | .any k => k
 
 def SRegs.den : SRegs → OrdCregs

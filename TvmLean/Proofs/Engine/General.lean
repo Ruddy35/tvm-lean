@@ -45,8 +45,8 @@ theorem den_regs {c0 c0' c1 c2 c3 : Option SCont} {c4 c5 : Option Cell} {c7 : Op
     (SRegs.mk c0 c1 c2 c3 c4 c5 c7).den = (SRegs.mk c0' c1 c2 c3 c4 c5 c7).den := by rw [SRegs.den.eq_def, SRegs.den.eq_def]; simp only [h]
 theorem den_code {s : Slice} {c : Code s} {r r' : SRegs} (h : r.den = r'.den) : (SCont.code s c r).den = (SCont.code s c r').den := by
   rw [SCont.den.eq_def, SCont.den.eq_def]; simp only [h]
-theorem den_clo {s : Slice} {c : Code s} {r r' : SRegs} {l l' : List SVal} (h : r.den = r'.den) (hl : denList l = denList l') :
-    (SCont.clo s c r l).den = (SCont.clo s c r' l').den := by rw [SCont.den.eq_def, SCont.den.eq_def]; simp only [h, hl]
+theorem den_clo {s : Slice} {c : Code s} {r r' : SRegs} {l l' : List SVal} {na : Option Nat} (h : r.den = r'.den) (hl : denList l = denList l') :
+    (SCont.clo s c r l na).den = (SCont.clo s c r' l' na).den := by rw [SCont.den.eq_def, SCont.den.eq_def]; simp only [h, hl]
 theorem den_env {k k' : SCont} {r r' : SRegs} (hk : k.den = k'.den) (h : r.den = r'.den) : (SCont.env k r).den = (SCont.env k' r').den := by
   rw [SCont.den.eq_def, SCont.den.eq_def]; simp only [h, hk]
 theorem den_whileCond {c b a a' : SCont} (h : a.den = a'.den) : (SCont.whileCond c b a).den = (SCont.whileCond c b a').den := by
@@ -114,6 +114,14 @@ def anyFVar (e : Expr) (p : FVarId → Bool) : Bool := (e.find? fun x => x.isFVa
 
 def denOf (v : Expr) : Expr := mkApp (mkConst ``SVal.den) v
 
+/-- The parameters of the run, over the variables around, with any seed put there by `RANDU256` or `SETRAND` (`seeded`, by its name: RulesRare.lean). -/
+def genSeeded (o : GenOpts) (p : Expr) : (fuel : Nat := 100) → GenM (Option Expr)
+  | 0 => return none
+  | fuel + 1 => do
+    let (`TvmLean.Engine.seeded, #[q, v]) := p.getAppFnArgs | return none
+    let some q' ← (if q.isAppOf `TvmLean.Engine.seeded then genSeeded o q fuel else return if anyFVar q (!o.roots ·) then none else some q) | return none
+    return some (mkApp2 p.getAppFn q' (← genNew `seed (mkConst ``Value) v))
+
 mutual
 
 /-- A value of the stack (`reg`: of `c7`) generalized; `fuel` bounds its size. -/
@@ -167,7 +175,10 @@ def genValue (o : GenOpts) (reg : Bool) (fuel : Nat) (v : Expr) : GenM GenPart :
               ref.modify (·.push (k, .lam `x (← inferType x) (d.type.abstract #[x]) .default, d.toExpr))
         return { pat := mkApp f (b.replaceFVars own news), inst := v }
     return { pat := mkApp f (← genNew `b (mkConst ``Builder) b), inst := v }
-  | (``SVal.any, #[x]) => return { pat := mkApp f (← genNew `v (mkConst ``Value) x), inst := v }
+  | (``SVal.any, #[x]) =>
+    -- (the parameters of the run with another seed stay what they are)
+    if x.isAppOfArity ``Value.tuple 1 then if let some p ← genSeeded o x.appArg! then return { pat := mkApp f (mkApp x.appFn! p), inst := v }
+    return { pat := mkApp f (← genNew `v (mkConst ``Value) x), inst := v }
   | (``SVal.slice, #[c, b, off, r]) =>
     let plain := off.nat? == some 0 || off.rawNatLit? == some 0
     let b' := if plain then b else mkApp2 (mkConst ``Nat.add) b off
@@ -285,13 +296,13 @@ def genCont (o : GenOpts) (fuel : Nat) (k : Expr) : GenM GenPart := do
   | (``SCont.code, #[s, c, r]) =>
     let g ← regs r
     return { pat := mkApp3 f s c g.pat, inst := mkApp3 f s c g.inst, pf := g.pf.map fun h => mkApp5 (mkConst ``den_code) s c r g.inst h }
-  | (``SCont.clo, #[s, c, r, l]) =>
+  | (``SCont.clo, #[s, c, r, l, na]) =>
     let g ← regs r
     let h ← genValues o false fuel l
     let pf := if g.pf.isNone && h.pf.isNone then none else
-      some (mkAppN (mkConst ``den_clo) #[s, c, r, g.inst, l, h.inst, g.pf.getD (reflRegs r),
+      some (mkAppN (mkConst ``den_clo) #[s, c, r, g.inst, l, h.inst, na, g.pf.getD (reflRegs r),
         h.pf.getD (mkApp2 (mkConst ``Eq.refl [1]) (mkApp (mkConst ``List [0]) (mkConst ``Value)) (mkApp (mkConst ``denList) l))])
-    return { pat := mkApp4 f s c g.pat h.pat, inst := mkApp4 f s c g.inst h.inst, pf }
+    return { pat := mkApp5 f s c g.pat h.pat na, inst := mkApp5 f s c g.inst h.inst na, pf }
   | (``SCont.env, #[k', r]) =>
     let g ← genCont o fuel k'
     let h ← regs r

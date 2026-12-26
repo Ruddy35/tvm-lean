@@ -9,6 +9,7 @@ import TvmLean.Proofs.Engine.RulesAny
 import TvmLean.Proofs.Engine.RulesHash
 import TvmLean.Proofs.Engine.RulesDex
 import TvmLean.Proofs.Engine.RulesStd
+import TvmLean.Proofs.Engine.RulesRare
 
 /-!
 # The engine: the table of the rules
@@ -48,6 +49,8 @@ def rCellExt (o : CellExtInstr) : RuleOf (.cellExt o) :=
   | .btos => ⟨_, btos_rule⟩
   | .cdataSize q => ⟨_, cdataSize_rule q⟩
   | .sdataSize q => ⟨_, sdataSize_rule q⟩
+  | .ldVarInt g k => ⟨_, ldVarInt_rule g k⟩
+  | .stVarInt g k => ⟨_, stVarInt_rule g k⟩
   | _ => none' _
 
 def rStur (u r q : Bool) (k : Nat) : RuleOf (.stIntFixed u r q k) :=
@@ -115,6 +118,12 @@ def rTonEnv (o : TonEnvInstr) : RuleOf (.tonEnvOp o) :=
   | .stGrams => ⟨_, stGrams_rule⟩
   | .setCode => ⟨_, setCode_rule⟩
   | .sendRawMsg => ⟨_, sendRawMsg_rule⟩
+  | .randu256 => ⟨_, randu_rule⟩
+  | .rand => ⟨_, rand_rule⟩
+  | .setRand m => ⟨_, setRand_rule m⟩
+  | .setGlobVar => ⟨_, setGlobVar_rule⟩
+  | .getGlobVar => ⟨_, getGlobVar_rule⟩
+  | .setGasLimit => ⟨_, setGasLimit_rule⟩
   | o => rStd o
 
 def rCrypto (o : CryptoInstr) : RuleOf (.cryptoOp o) :=
@@ -123,6 +132,7 @@ def rCrypto (o : CryptoInstr) : RuleOf (.cryptoOp o) :=
   | .chkSignU => ⟨_, chkSignU_rule⟩
   | .hashCU => ⟨_, hashCU_rule⟩
   | .chkSignS => ⟨_, chkSignS_rule⟩
+  | .sha256U => ⟨_, sha256U_rule⟩
   | .hashExt h a r => match h, a with | 0, false => ⟨_, hashExt_rule r⟩ | _, _ => none' _
   | _ => none' _
 
@@ -160,10 +170,15 @@ def rTuple (o : TupleInstr) : RuleOf (.tupleOp o) := match o with
   | .last => ⟨_, last_rule⟩
   | .tpush => ⟨_, tpush_any⟩
   | .tpop => ⟨_, tpop_any⟩
+  | .isTuple => ⟨_, isTuple_rule⟩
+  | .mktupleVar => ⟨_, mktupleVar_rule⟩
+  | .untupleVar => ⟨_, untupleVar_rule⟩
   | _ => none' _
 
 def rThrowAny (p c t : Bool) : RuleOf (.throwAny p c t) := match p with
-  | true => none' _
+  | true => match c, t with
+    | false, false => ⟨_, throwArgAny_rule⟩
+    | _, _ => none' _
   | false => match c, t with
     | false, false => ⟨_, throwAny_rule false false (fun _ => rfl)⟩
     | false, true => none' _
@@ -178,7 +193,9 @@ def roundOk (r : Int) : Bool := r == -1 || r == 0 || r == 1
 theorem roundOk_cases {r : Int} (h : roundOk r = true) : r = -1 ∨ r = 0 ∨ r = 1 := by simpa [roundOk, or_assoc] using h
 
 def rCallxArgs (p : Nat) (r : Int) : RuleOf (.callxArgs p r) :=
-  if h : r = -1 then ⟨_, h ▸ callxArgs_rule p⟩ else none' _
+  match h : Int.ble' (-1) r with
+  | true => ⟨_, callxArgs_rule p r (by simpa using h)⟩
+  | false => none' _
 
 def rArithExt (o : ArithExtInstr) : RuleOf (.arithExt o) := match o with
   | .shrMod m a d r q z => match m, a, d, q, z, h : roundOk r with
@@ -192,6 +209,8 @@ def rArithExt (o : ArithExtInstr) : RuleOf (.arithExt o) := match o with
 def rContExt (o : ContExtInstr) : RuleOf (.contExt o) :=
   match o with
   | .condSel => ⟨_, condSel_rule⟩
+  | .condSelChk => ⟨_, condSelChk_rule⟩
+  | .setContCtrMany m => ⟨_, setContCtrMany_rule m⟩
   | .again a => rAgain a
   | .repeat a => rRepeat a
   | .jmpDict k => ⟨_, jmpDict_rule k⟩
@@ -375,6 +394,7 @@ noncomputable def rules (i : Instr) : RuleOf i :=
   | .bless => ⟨_, bless_rule⟩
   | .try_ => ⟨_, try_rule⟩
   | .callxArgs p r => rCallxArgs p r
+  | .callxVarArgs => ⟨_, callxVarArgs_rule⟩
   | .setContVarArgs => ⟨_, setContVarArgs_rule⟩
   | .setContCtr k => ⟨_, setContCtr_rule k⟩
   | .boolOr => ⟨_, boolOr_rule⟩
@@ -395,6 +415,8 @@ noncomputable def rules (i : Instr) : RuleOf i :=
   | .sdCntLead0 => ⟨_, sdCntLead0_rule⟩
   | .sdempty => ⟨_, sdempty_rule⟩
   | .endcst => ⟨_, endcst_rule⟩
+  | .prepareDict k => ⟨_, prepareDict_rule k⟩
+  | .cmp => ⟨_, cmp3_rule⟩
   | i => none' i
 
 noncomputable def table : Table := { w := fun i => (rules i).w, ok := fun i => (rules i).ok }

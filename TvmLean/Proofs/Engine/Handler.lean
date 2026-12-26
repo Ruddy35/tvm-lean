@@ -176,7 +176,9 @@ def HandlerK (K : SState → Prop) (h c1 : SCont) : Prop :=
   match h with
   | .excQuit => True
   | .code t c r => ∀ (e : Int) (v : Value) (k0 k3 : Continuation) (c4 c5 : Cell) (c7 : List Value), K (handlerState t c r [] h c1 e v k0 k3 c4 c5 c7)
-  | .clo t c r l => ∀ (e : Int) (v : Value) (k0 k3 : Continuation) (c4 c5 : Cell) (c7 : List Value), K (handlerState t c r l h c1 e v k0 k3 c4 c5 c7)
+  | .clo t c r l na => match na with
+    | none => ∀ (e : Int) (v : Value) (k0 k3 : Continuation) (c4 c5 : Cell) (c7 : List Value), K (handlerState t c r l h c1 e v k0 k3 c4 c5 c7)
+    | some _ => False
   | _ => False
 
 /-- The runs from the handler `h` are good, with `c1` in the register. -/
@@ -185,7 +187,10 @@ abbrev Handler (Γ : Ctx) (n : Nat) (h c1 : SCont) : Prop := HandlerK (Later Γ 
 theorem HandlerK.mono {K K' : SState → Prop} {h c1 : SCont} (hk : ∀ s, K s → K' s) (hh : HandlerK K h c1) : HandlerK K' h c1 := by
   cases h with
   | excQuit => trivial
-  | code | clo => exact fun e v k0 k3 c4 c5 c7 => hk _ (hh e v k0 k3 c4 c5 c7)
+  | code => exact fun e v k0 k3 c4 c5 c7 => hk _ (hh e v k0 k3 c4 c5 c7)
+  | clo t c r l na => cases na with
+    | none => exact fun e v k0 k3 c4 c5 c7 => hk _ (hh e v k0 k3 c4 c5 c7)
+    | some => exact hh.elim
   | _ => exact hh.elim
 
 theorem denList_any (l : List Value) : denList (l.map .any) = l := by
@@ -238,8 +243,10 @@ theorem raiseOk {Γ : Ctx} {n : Nat} {h c1 : SCont} (hH : Handler Γ n h c1) {x 
   · exact (private_const% TvmLean.Proofs.Exec.FineStep TvmLean.Framed.once_raise) hP e1 hR hM he (e2.trans h2)
   · rename_i t c r
     exact code t c r [] (by rw [SCont.den]; rfl) hH
-  · rename_i t c r l
-    exact code t c r l (by rw [SCont.den]) hH
+  · rename_i t c r l na
+    cases na with
+    | none => exact code t c r l (by rw [SCont.den]) hH
+    | some => exact hH.elim
   · exact hH.elim
 
 /-! ## A continuation with values of its own, entered -/
@@ -334,7 +341,7 @@ theorem stepOnce_merged {x : VmState} {t : Slice} {cr : OrdCregs} {L : Stack}
 /-- The state in which a continuation with the values `l` is about to be entered, at the start of a chain of jumps: that of its code with
 them under the stack. -/
 theorem good_clo {Γ : Ctx} {m : Nat} {a l : List SVal} {c0 c1 c2 c3 : SCont} {c4 c5 : Cell} {c7 : List SVal} {t : Slice} {c : Code t} {r : SRegs}
-    (h : Good Γ m ⟨a ++ l, c0, c1, c2, c3, c4, c5, c7, .code t c r, 0⟩) : Good Γ m ⟨a, c0, c1, c2, c3, c4, c5, c7, .clo t c r l, 0⟩ := by
+    (h : Good Γ m ⟨a ++ l, c0, c1, c2, c3, c4, c5, c7, .code t c r, 0⟩) : Good Γ m ⟨a, c0, c1, c2, c3, c4, c5, c7, .clo t c r l none, 0⟩ := by
   intro x hd h1 h2
   have hcc : x.cc = .ordinary t (.quit 0) r.den { stack := (denList l).reverse.toArray, nargs := -1 } := hd.cc
   have hch : x.chainJumps = 0 := Nat.le_zero.mp hd.chain
@@ -369,7 +376,7 @@ theorem good_clo {Γ : Ctx} {m : Nat} {a l : List SVal} {c0 c1 c2 c3 : SCont} {c
       rw [denStack_append, hL, hd.stack]
 
 theorem later_clo {Γ : Ctx} {n : Nat} {a l : List SVal} {c0 c1 c2 c3 : SCont} {c4 c5 : Cell} {c7 : List SVal} {t : Slice} {c : Code t} {r : SRegs}
-    (h : Later Γ n ⟨a ++ l, c0, c1, c2, c3, c4, c5, c7, .code t c r, 0⟩) : Later Γ n ⟨a, c0, c1, c2, c3, c4, c5, c7, .clo t c r l, 0⟩ :=
+    (h : Later Γ n ⟨a ++ l, c0, c1, c2, c3, c4, c5, c7, .code t c r, 0⟩) : Later Γ n ⟨a, c0, c1, c2, c3, c4, c5, c7, .clo t c r l none, 0⟩ :=
   ⟨fun m hm => good_clo (h.good m hm)⟩
 
 end TvmLean.Engine

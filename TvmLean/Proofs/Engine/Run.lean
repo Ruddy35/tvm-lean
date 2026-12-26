@@ -202,8 +202,10 @@ def stepK (T : Table) (Γ : Ctx) (K K' U : SState → Prop) (s : SState) : Prop 
       | .quit n => endK Γ n c4 c5
       | .excQuit => excK Γ l c4 c5
       | .code _ c r => enterK r ⟨l, c0, c1, c2, c3, c4, c5, c7, .quit 0, ch⟩ fun s => handledK K' s.c2 s.c1 (codeK T Γ K K' U c s)
-      | .clo _ c r l' => match ch with
-        | 0 => enterK r ⟨l ++ l', c0, c1, c2, c3, c4, c5, c7, .quit 0, ch⟩ fun s => handledK K' s.c2 s.c1 (codeK T Γ K K' U c s)
+      | .clo _ c r l' na => match ch with
+        | 0 => match na with
+          | none => enterK r ⟨l ++ l', c0, c1, c2, c3, c4, c5, c7, .quit 0, ch⟩ fun s => handledK K' s.c2 s.c1 (codeK T Γ K K' U c s)
+          | some _ => False
         | _ => False
       | k => handledK K' c2 c1 (loopK k K' ⟨l, c0, c1, c2, c3, c4, c5, c7, .quit 0, ch⟩)
 
@@ -751,9 +753,11 @@ theorem stepK_sound {s : SState} (hw : stepK T Γ K K' U s) (hΓ : Γ.Ok)
         · exact hw.elim
     · rename_i t c r
       exact code (l := l) hw hd h1 h2
-    · rename_i t c r l'
+    · rename_i t c r l' na
       split at hw
-      · exact good_clo (fun x hd h1 h2 => code (l := l ++ l') hw hd h1 h2) x hd h1 h2
+      · split at hw
+        · exact good_clo (fun x hd h1 h2 => code (l := l ++ l') hw hd h1 h2) x hd h1 h2
+        · exact hw.elim
       · exact hw.elim
     · obtain ⟨hH, hw⟩ := handledK_ok hw
       exact loopK_sound hw hK' (s := ⟨l, c0, c1, c2, c3, c4, c5, c7, .quit 0, ch⟩) hd (hH.mono hK') hch h1 h2

@@ -50,7 +50,7 @@ theorem retAlt_rule : Rule .retAlt wRetAlt := by
   rule_start
   rw [run_retAlt, show x.regs.c1 = s.c1.den by rw [h.den.regs]; rfl]
   have := Out.jump (k := s.c1) hK (h.setC1 (.quit 1)) hw
-  exact Out.jump_ok hw this
+  exact Out.jump_ok hw (h.setC1 (.quit 1)).den.stack this
 
 /-! ## Loops -/
 
@@ -121,8 +121,8 @@ def SCont.save (k : SCont) (f : SRegs → Option SRegs) : Option SCont :=
   | .env k r => match f r with
     | some r => some (.env k r)
     | none => none
-  | .clo t c r l => match f r with
-    | some r => some (.clo t c r l)
+  | .clo t c r l na => match f r with
+    | some r => some (.clo t c r l na)
     | none => none
   | k => match f .none with
     | some r => some (.env k r)
@@ -175,7 +175,7 @@ theorem save_defineC1 {k k1 k' : SCont} (h : k.save (·.def1 k1) = some k') : k.
     · rename_i hr; cases h; obtain ⟨h1, h2⟩ := def1_den hr
       simp only [SCont.den, Continuation.defineC1, Continuation.forceCdata, h1, h2]
     · cases h
-  | clo t c r l =>
+  | clo t c r l na =>
     simp only [SCont.save] at h
     split at h
     · rename_i hr; cases h; obtain ⟨h1, h2⟩ := def1_den hr
