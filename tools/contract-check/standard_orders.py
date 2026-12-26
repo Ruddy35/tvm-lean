@@ -15,17 +15,24 @@ import words as w  # noqa: E402
 # operations that have a name but no standard
 NAMED = {0x15: "mint", 0x642b7d07: "mint"}
 
-# those that move something that is worth money, if the contract that gets the message obeys this one
+# those that move something that is worth money, if the contract that gets the message obeys this one: in a few words, and what happens then
 MOVES = {
-    0x0f8a7ea5: ("**this moves tokens**: a token wallet of this contract that gets it sends its tokens on",
-                 "**это двигает жетоны**: кошелёк жетонов этого контракта, получив такое, отправит жетоны дальше"),
-    0x178d4519: ("**this moves tokens**: a token wallet that gets it from its minter, or from another wallet of the same token, adds them to its balance",
-                 "**это двигает жетоны**: кошелёк, получив такое от своего минтера или от другого кошелька того же жетона, зачислит их себе"),
-    0x595f07bc: ("**this burns tokens** in a token wallet of this contract that gets it", "**это сжигает жетоны** в кошельке этого контракта, который такое получит"),
-    0x7bdd97de: ("**this lowers the supply** of a token whose minter gets it from a token wallet", "**это уменьшает выпуск** жетона, если минтер получит такое от кошелька"),
-    0x15: ("**this issues tokens**, if a minter that obeys this contract gets it", "**это выпускает жетоны**, если такое получит минтер, который слушается этого контракта"),
-    0x642b7d07: ("**this issues tokens**, if a minter that obeys this contract gets it", "**это выпускает жетоны**, если такое получит минтер, который слушается этого контракта"),
-    0x5fcc3d14: ("**this gives away an NFT** of this contract", "**это отдаёт NFT**, который принадлежит этому контракту"),
+    0x0f8a7ea5: (("**this moves tokens**", "**это двигает жетоны**"),
+                 ("A token wallet of this contract that gets `transfer` sends its tokens on.",
+                  "Кошелёк жетонов этого контракта, получив `transfer`, отправляет жетоны дальше.")),
+    0x178d4519: (("**this moves tokens**", "**это двигает жетоны**"),
+                 ("A token wallet that gets `internal_transfer` from its minter, or from another wallet of the same token, adds the tokens to its balance.",
+                  "Кошелёк, получив `internal_transfer` от своего минтера или от другого кошелька того же жетона, зачисляет жетоны себе.")),
+    0x595f07bc: (("**this burns tokens**", "**это сжигает жетоны**"),
+                 ("A token wallet of this contract that gets `burn` burns its tokens.", "Кошелёк жетонов этого контракта, получив `burn`, сжигает свои жетоны.")),
+    0x7bdd97de: (("**this lowers the supply of a token**", "**это уменьшает выпуск жетона**"),
+                 ("A minter that gets `burn_notification` from a token wallet lowers the supply.", "Минтер, получив `burn_notification` от кошелька, уменьшает выпуск жетона.")),
+    0x15: (("**this issues tokens**", "**это выпускает жетоны**"),
+           ("A minter that obeys this contract issues tokens when it gets `mint`.", "Минтер, который слушается этого контракта, получив `mint`, выпускает жетоны.")),
+    0x642b7d07: (("**this issues tokens**", "**это выпускает жетоны**"),
+                 ("A minter that obeys this contract issues tokens when it gets `mint`.", "Минтер, который слушается этого контракта, получив `mint`, выпускает жетоны.")),
+    0x5fcc3d14: (("**this gives away an NFT**", "**это отдаёт NFT**"),
+                 ("An NFT that belongs to this contract goes to a new owner by `transfer`.", "NFT, который принадлежит этому контракту, по `transfer` уходит новому владельцу.")),
 }
 
 MOVES_SHORT = {0x595f07bc: ("burns tokens", "сжигает жетоны"), 0x7bdd97de: ("lowers a supply", "уменьшает выпуск"), 0x15: ("issues tokens", "выпускает жетоны"),
@@ -41,12 +48,12 @@ TELLS = {
     0x693d3950: ("a question", "вопрос"), 0xa8cb00ad: ("an answer", "ответ"),
 }
 
-# messages a contract writes because somebody else made it: whoever sends it tokens, an NFT
-PASSED_ON = {0x7362d09c: ("anyone who sends tokens to the contract", "кто угодно, прислав контракту жетоны"),
-             0x05138d91: ("anyone who sends an NFT to the contract", "кто угодно, прислав контракту NFT"),
-             0x7bdd97de: ("anyone who burns such a token", "кто угодно, сжигая такой жетон")}
+# messages a contract writes because somebody else made it: "it writes so when ..."
+PASSED_ON = {0x7362d09c: ("anybody at all sending the contract tokens, if it is a token wallet", "кто угодно пришлёт контракту жетоны, если это кошелёк жетонов"),
+             0x05138d91: ("anybody at all sending the contract an NFT, if it is one", "кто угодно пришлёт контракту NFT, если это NFT"),
+             0x7bdd97de: ("anybody at all burning such a token, if it is a token wallet", "кто угодно сжигает такой жетон, если это кошелёк жетонов")}
 
-ANYTHING = ("**the tool did not see what is in it: it may be an order to move tokens too**", "**что в нём, инструмент не увидел: это может быть и приказ двигать жетоны**")
+ANYTHING = ("**which operation it has the tool did not see: it may be an order to move tokens**", "**какая в нём операция, инструмент не увидел: может быть и приказ двигать жетоны**")
 
 # the fields of a message with such an operation that say how much, and whose it is then
 SAYS = {"amount": ("how many", "сколько"), "destination": ("to whom", "кому"), "new_owner": ("to whom", "кому")}
@@ -84,30 +91,35 @@ def meaning(op, i: int) -> str:
     if op == "own":
         return ("a value of its own data, with no operation before it", "значение из своих данных, без операции перед ним")[i]
     if op in MOVES:
-        return MOVES[op][i]
+        return MOVES[op][0][i]
     if op in TELLS:
         return TELLS[op][i]
-    return ("what the contract that gets it does then, the tool does not know", "что сделает контракт, который это получит, инструмент не знает")[i]
+    return ("an operation of no standard", "операция не из стандартов")[i]
 
 
 # ---- the pieces of a body after its operation: where each comes from
 
 def said(op, pieces: list, i: int) -> str:
     """Where the amount and the new owner in the body come from, by the fields of the standard; `pieces`: `(bits or None, words in both languages)`."""
+    return "; ".join(f"{k}: {x}" for k, x in says(op, pieces, i))
+
+
+def says(op, pieces: list, i: int) -> list[tuple[str, str]]:
+    """`said`, one by one."""
     if op not in w.OPS:
-        return ""
+        return []
     out, at = [], 0
     for name, _ in w.OPS[op][2]:
         if at >= len(pieces):
             break
         if name in SAYS:
-            out.append(f"{SAYS[name][i]}: {pieces[at][i]}")
+            out.append((SAYS[name][i], pieces[at][i]))
         at += 1
-    return "; ".join(out)
+    return out
 
 
 FROM = {"body": ("out of the message", "из сообщения"), "sender": ("whoever wrote", "тот, кто написал"), "data": ("from its data", "из своих данных"),
-        "computed": ("worked out by the contract", "вычисляет сам контракт"), "read": ("the tool did not see from where", "инструмент не увидел, откуда"),
+        "computed": ("worked out by the contract", "вычисляет сам контракт"), "read": ("from an unknown place", "неизвестно откуда"),
         "none": ("nobody", "никто")}
 
 
@@ -236,9 +248,8 @@ def tree_words(t) -> tuple[str, str]:
     out = []
     for w.LANG in ("en", "ru"):
         x = rep.short(rep.expr(t))
-        out.append({"en": "whoever wrote", "ru": "тот, кто написал"}[w.LANG] if t == w.SENDER else
-                   (w.T("out of the message", "из сообщения") if rep.from_request(t) else w.T("from its data", "из своих данных") if w.tag(t) == "f" and str(t[1]).startswith("data")
-                    else w.T("worked out by the contract", "вычисляет сам контракт")) + f" (`{x}`)")
+        out.append({"en": "whoever wrote", "ru": "тот, кто написал"}[w.LANG] if t == w.SENDER else w.T("out of the message", "из сообщения") if rep.from_request(t) else
+                   (w.T("from its data", "из своих данных") if w.tag(t) == "f" and str(t[1]).startswith("data") else w.T("worked out by the contract", "вычисляет сам контракт")) + f" (`{x}`)")
     w.LANG = old
     return tuple(out)
 

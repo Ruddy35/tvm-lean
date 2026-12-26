@@ -254,21 +254,23 @@ said of the contract as a whole, but the rules of the other kind are proved of e
 
 The result, in `DIR`: `Vault.lean` (`VaultExt.lean`, `VaultInt.lean`: of one kind), the module with the theorems;
 `Vault.standard.html` (English and Russian; `Vault.standard.md`, `Vault.standard.ru.md`: the same text), a page for people;
-`Vault.standard.json` (`answers`: the verdicts by their topics, `questions`: with their words). The page begins with six questions, each answered
-`proved`, `not proved: here is the path` or `not looked at` (standard_answers.py), and with what the answers do not cover. An answer that rests on an
-owner or a key is `proved` only if who can change that one is proved too. A question asks what the theorem behind its `proved` says, no more:
+`Vault.standard.json` (`answers`: the verdicts by their topics, `questions`: with their words). The page is for somebody who does not program: it begins with how many
+of six answers are proved and a table of them, each `proved`, `not proved` or `not looked at` (standard_answers.py). Then, for each answer that is not proved: that this is
+no hole found but something the tool could not confirm to be safe; in one line what to read in the code by hand (`look` in the JSON); and the places, as operations. The words never say
+that a stranger can do something, only that the tool did not see the contract check who wrote: more it does not show. The names of the rules, the places in the code, the hashes
+are under the line. An answer that rests on an owner or a key is `proved` only if who can change that one is proved too. A question asks what the theorem behind its `proved` says, no more:
 
 | topic | the question: can a stranger | `proved` rests on | said beside it, not proved |
 |---|---|---|---|
 | `ton` | take its TON | `SendsBy`, or `SendsTo`, or `SendsWithin` + `SendsOnce` (+ `SendsBack`): the TON of its messages | tokens; the fees of what it sends |
-| `orders` | make it order other contracts about: move its tokens, mint, pay out | `SendsBy` of those the data name; or `SendsBack`, if no answer the tool saw is an order by a standard | what a stranger can make it send, message by message |
-| `owner` | change the owner or the key | `FieldKept` of the addresses and keys the contract asks for | which other fields a stranger can change: balances, reserves, prices |
+| `orders` | give orders in its name: move its tokens, mint, pay out | `SendsBy` of those the data name; or `SendsBack`, if no answer the tool saw is an order by a standard | what it sends at the word of others than those named, message by message |
+| `owner` | change the owner or the key | `FieldKept` of the addresses and keys the contract asks for | which other fields change at the word of others: balances, reserves, prices |
 | `code` | replace the code | `CodeBy`, or a code that never changes | what a new code does |
 | `replay` | have a signed message work twice | `CounterGuard` (`no_replay`), or external messages that do nothing | internal messages, which can be repeated |
 | `gas` | burn its TON on the fees of external messages | `RunsPay` | what it pays beyond an internal message's own TON |
 
 **The tokens of an exchange, a vault, a lending contract move by its messages** to its token wallets and other contracts, which carry hardly any TON: that a stranger
-cannot take its TON says nothing of them. So `orders` names every message a stranger can make it send (standard_orders.py): to whom, with which operation, what that
+cannot take its TON says nothing of them. So `orders` names every message it sends at the word of somebody the tool did not see checked (standard_orders.py): to whom, with which operation, what that
 does by TEP-74 or TEP-62 (`transfer`: **this moves tokens**), whether the amount and the new owner come out of the message, and whether the tool saw a condition on who wrote.
 `SendsBack` alone is no `proved`: a stranger can write by way of the contract's own token wallet (`transfer_notification`), and that one gets the answer
 (`examples/standard/orders-back.tolk`). What the messages say is read off the code, not proved; so is which fields change.
@@ -284,7 +286,7 @@ paths to be asked one by one, and goes another way (tools/contract-check/standar
 message at most, with no more money than came. The lists are found by a first run, which
 proves nothing: at each place where the contract changes its data, sends or installs a code the engine notes what the path knows of whom
 the message is (TvmLean/Proofs/Engine/Master.lean); the second run proves the statement, over every kind of transaction, for any data. What anybody
-may do is in the lists too, by the operation, the first 32 bits of the body (`Tx.Who.op`): so the page has a complete list "what anybody can do", with the
+may do is in the lists too, by the operation, the first 32 bits of the body (`Tx.Who.op`): so the page has a complete list of what is done at the word of others than those named ("where in the code to look"), with the
 places in the code. Where nothing is known of the message the list says `anyInternal` or `anyExternal`, and the answer that rests on it is not `proved`. **A run is never given up because of
 one place**: an instruction without a rule, a loop the engine does not close, code out of a message or of the data (a new code that runs at once), an end that is not shown,
 the time that is over: from there on the run may do anything, and whoever told it to is in every list. The page says of such an operation that the tool could not

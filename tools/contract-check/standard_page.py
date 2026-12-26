@@ -4,6 +4,7 @@ terminal. A reading of the theorems, no proof: next to every sentence is the nam
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -40,9 +41,12 @@ def op_words(n: int) -> str:
     return f"0x{n:08x}" + (f" ({known[0]}, {known[1]})" if known else "")
 
 
-def sibling_words(r: dict, x: list, path: list = ()) -> str:
-    """A contract deployed with a code of the data (of the cell the references `path` lead to), by what its data is made of."""
+def sibling_words(r: dict, x: list, path: list = (), short: bool = False) -> str:
+    """A contract deployed with a code of the data (of the cell the references `path` lead to), by what its data is made of (not if `short`)."""
     code, parts, refs = x
+    if short:
+        code = ".".join(map(str, [*path, code]))
+        return T(f"a message from a contract with the code in reference {code} of the data", f"сообщение от контракта с кодом из ссылки {code} данных")
     said = []
     for p in parts:
         if p[0] == "lit" and p[1]:
@@ -62,8 +66,8 @@ def sibling_words(r: dict, x: list, path: list = ()) -> str:
              f"сообщение от контракта с кодом из ссылки {code} данных, развёрнутого с данными ({', '.join(said)})")
 
 
-def who_words(r: dict, who: list) -> str:
-    """By whom: messages, of whom."""
+def who_words(r: dict, who: list, short: bool = False) -> str:
+    """By whom: messages, of whom. `short`: of a contract named by what it is deployed with only the code, of an address in a reference only which."""
     out = []
     for k, x in who:
         if k == "signer":
@@ -74,9 +78,9 @@ def who_words(r: dict, who: list) -> str:
             at = ".".join(map(str, x[0]))
             bits = ", ".join(str(b) if isinstance(b, int) else {"coins": T("an amount", "сумма"), "msgAddr": T("an address", "адрес"), "optAddr": T("an address", "адрес")}[b]
                              for b in x[1][0]) or "0"
-            out.append(T(f"a message from the address in reference {at} of the data (after: {bits})", f"сообщение от адреса в ссылке {at} данных (после: {bits})"))
+            out.append(T(f"a message from an address in reference {at} of the data", f"сообщение от адреса из ссылки {at} данных") + ("" if short else T(f" (after: {bits})", f" (после: {bits})")))
         elif k == "op":
-            out.append(T(f"any message with the operation `{op_words(x)}`", f"любое сообщение с операцией `{op_words(x)}`"))
+            out.append(T(f"a message with the operation `{op_words(x)}` (whoever sends it)", f"сообщение с операцией `{op_words(x)}` (кто бы его ни прислал)"))
         elif k == "bounced":
             out.append(T("a message of its own that came back", "вернувшееся сообщение самого контракта"))
         elif k == "clock":
@@ -92,9 +96,9 @@ def who_words(r: dict, who: list) -> str:
         elif k == "sender":
             out.append(T(f"a message from the address in {field_of(r, x)}", f"сообщение от адреса из {field_of(r, x)}"))
         elif k == "siblingIn":
-            out.append(sibling_words(r, x[1], x[0]))
+            out.append(sibling_words(r, x[1], x[0], short))
         else:
-            out.append(sibling_words(r, x))
+            out.append(sibling_words(r, x, short=short))
     return T(" or ", " или ").join(dict.fromkeys(out))
 
 
@@ -305,12 +309,47 @@ def questions(r: dict) -> list[dict]:
     for w.LANG in ("en", "ru"):
         for a in answers(r):
             x = out.setdefault(a["topic"], {k: a[k] for k in ("topic", "verdict", "paths", "rules")})
-            x[w.LANG] = {"question": standard_answers.title(a["topic"]), "answer": standard_answers.label(a["verdict"], a["topic"]), "remark": a["remark"], "text": a["text"]}
+            x[w.LANG] = {"question": standard_answers.title(a["topic"]), "answer": standard_answers.label(a["verdict"], a["topic"]), "remark": a["remark"],
+                         "text": [*filter(None, [standard_answers.means(a["verdict"])]), *a["text"]], "look": a["look"]}
     return list(out.values())
 
 
+def counted(all_: list[dict]) -> list[str]:
+    """How many of the questions are proved, before the table."""
+    n = {v: sum(a["verdict"] == v for a in all_) for v in ("proved", "open", "unseen")}
+    if n["proved"] == len(all_):
+        return [T(f"**All {len(all_)} answers are proved.**", f"**Все ответы доказаны: {n['proved']} из {len(all_)}.**")]
+    out = [T(f"**Proved: {n['proved']} of {len(all_)} answers.**", f"**Доказано ответов: {n['proved']} из {len(all_)}.**")]
+    if n["open"]:
+        out.append(T(f"Not proved: {n['open']}. This does not mean that holes were found: the tool could not confirm that it is safe there. Look at these places by hand.",
+                     f"Не доказано: {n['open']}. Это не значит, что найдены дыры: инструмент не смог подтвердить, что там безопасно. Эти места надо посмотреть руками."))
+    if n["unseen"]:
+        out.append(T(f"Not looked at: {n['unseen']}.", f"Не проверено: {n['unseen']}."))
+    return out
+
+
+STRANGER = ("A stranger is anyone whose address or key is not in the data of the contract.", "Посторонний — тот, чьего адреса или ключа нет в данных контракта.")
+
+
+def glossary(r: dict, all_: list[dict]) -> list[str]:
+    """The words of the answers that say something exact, but `a stranger` (`STRANGER`)."""
+    has = {a["verdict"] for a in all_}
+    return [f"- {x}" for x in (
+        T("**Those in the data are trusted here.** If one of them is a contract (a token wallet, say), whoever can make it write acts through it.",
+          "**Тем, кто в данных есть, здесь верят.** Если это другой контракт (например, кошелёк жетонов), через него действует и тот, кто может заставить его написать."),
+        r["fields"] and T("**`field0`** and the like are places in the data of the contract, by names of ours.", "**`field0`** и подобные — места в данных контракта; имена дали мы."),
+        any(p["id"] in a["paths"] and p["kind"] == "internal" for a in all_ for p in r["paths"]) and T("**An operation** is the number a message of another contract begins with: by it the contract tells what it is asked for.",
+                                            "**Операция** — число, с которого начинается сообщение другого контракта: по нему контракт решает, что от него хотят."),
+        "proved" in has and T("**Proved** means: true of every message, in every order, in every state the contract can reach. It is a theorem about the code itself, checked by the program Lean 4.",
+                              "**Доказано** значит: верно для любых сообщений, в любом порядке, в любом состоянии, в которое контракт может попасть. Это теорема о самом коде, её проверила программа Lean 4."),
+        "open" in has and T("**Not proved** means: the tool could not confirm that it is safe. It did not find a hole by that, nor does it promise that there is none.",
+                            "**Не доказано** значит: инструмент не смог подтвердить, что здесь безопасно. Дыру он этим не нашёл, но и не обещает, что её нет."),
+        "unseen" in has and T("**Not looked at** means: nothing follows, neither good nor bad.", "**Не проверено** значит: ничего не следует, ни хорошего, ни плохого.")) if x]
+
+
 def first_screen(r: dict, maps: dict) -> list[str]:
-    """The answers, for a person who does not program (standard_answers.py)."""
+    """The answers, for a person who does not program (standard_answers.py): how many are proved, the table, then what to look at by hand, and what is proved.
+    The names of the rules and the places in the code are among the details (`where`)."""
     sent = sent_by(r, maps)
 
     def path_words(i: str, topic: str) -> list[str]:
@@ -324,23 +363,26 @@ def first_screen(r: dict, maps: dict) -> list[str]:
             return ["- " + T(*x) if n == 0 else "  - " + T(*x) for n, x in enumerate(said)] if said else ["- " + T(*r["pathWords"][i])]
         k = i.rstrip("0123456789")
         one = {k: dict(maps[k], paths=[p for p in maps[k]["paths"] if p["constructor"] == i])} if k in maps else {}
-        return [l for l in rep.summary(one)[2:] if l] + orders
-    out = [T("| What a stranger could do | Answer |", "| Что мог бы посторонний | Ответ |"), "|---|---|"]
+        # (that nobody is asked is what the tool saw, no theorem)
+        anyone, seen = T("- **Anyone** — ", "- **Кто угодно** — "), T("- **Anyone, as far as the tool saw** — ", "- **Кто угодно, насколько увидел инструмент** — ")
+        return [re.sub(r" ?<sub>\([^<]*\)</sub>", "", l).replace(anyone, seen) for l in rep.summary(one)[2:] if l] + orders
     all_ = answers(r, maps)
     label = lambda a: standard_answers.label(a["verdict"], a["topic"])
-    out += [f"| {standard_answers.title(a['topic'])} | **{label(a)}**{': ' if a['verdict'] == 'open' and a['remark'] else '; ' if a['remark'] else ''}{a['remark']} |" for a in all_] + [""]
-    out += [T("A stranger is anyone the contract does not name in its data: neither by a key nor by an address. Whoever is named is taken at his word: if that is no person but a "
-              "contract (a token wallet, another part of the same system), those who can make it write act through it. `Proved` means a theorem "
-              "about the code itself, true for every message, every order of transactions and every state the contract can reach, and "
-              "checked by the Lean 4 kernel; `not proved` is not a fault found, but a place to look at; `not looked at` says nothing.",
-              "Посторонний — любой, кого контракт не называет в своих данных ни ключом, ни адресом. Кто назван, тому здесь верят: если это не человек, а контракт (кошелёк "
-              "жетонов, другая часть той же системы), через него действует и тот, кто может заставить его написать. «Доказано» — это теорема о самом "
-              "коде: она верна для любых сообщений, любого порядка транзакций и всех состояний, в которые контракт может попасть, и проверена "
-              "ядром Lean 4; «не доказано» — не найденная ошибка, а место, куда надо посмотреть; «не проверено» не значит ничего."), ""]
-    for a in all_:
-        out += [f"### {standard_answers.title(a['topic'])}", "", f"**{label(a)}.** " + " ".join(a["text"]) + (
-            f" <sub>({', '.join(a['rules'])})</sub>" if a["rules"] else ""), ""]
+    out = [" ".join(counted(all_)), "", T("| Question | Answer |", "| Вопрос | Ответ |"), "|---|---|"]
+    out += [f"| {standard_answers.title(a['topic'])} | **{label(a)}**" + (
+        ("; " if a["verdict"] == "proved" else ": ") + a["remark"] if a["remark"] else "") + " |" for a in all_] + [""]
+    out += [T(*STRANGER), ""]
+    todo, done = [a for a in all_ if a["verdict"] != "proved"], [a for a in all_ if a["verdict"] == "proved"]
+    for a in sorted(todo, key=lambda a: a["verdict"] != "open"):
+        if a is min(todo, key=lambda a: a["verdict"] != "open"):
+            out += ["## " + T("What is not proved, and what to look at", "Что не доказано и что посмотреть"), ""]
+        out += [f"### {standard_answers.title(a['topic'])}", "", f"**{label(a)}.** {standard_answers.means(a['verdict'])}", ""]
+        if a["look"]:
+            out += [T("**Look at the code by hand:** ", "**Посмотрите в коде руками:** ") + a["look"], ""]
+        out += [f"- {x}" for x in a["text"]] + [""]
         most = 12 if r.get("pathWords") else 3
+        if a["paths"]:
+            out += [T("**The places:**", "**Эти места:**"), ""]
         for i in a["paths"][:most]:
             lines = path_words(i, a["topic"])
             out += lines or [f"- {i}"]
@@ -348,8 +390,21 @@ def first_screen(r: dict, maps: dict) -> list[str]:
             out.append("- " + T("and more: ", "и ещё: ") + ", ".join(a["paths"][most:most + 9]) + (" …" if len(a["paths"]) > most + 9 else ""))
         if a["paths"]:
             out.append("")
-    out += ["### " + T("What these answers do not cover", "Чего эти ответы не говорят"), ""] + [f"- {x}" for x in standard_answers.limits()] + [""]
+    if done:
+        out += ["## " + T("What is proved", "Что доказано"), ""]
+    for a in done:
+        out += [f"### {standard_answers.title(a['topic'])}", "", f"**{label(a)}.** {a['text'][0]}", ""]
+        out += [f"- {x}" for x in a["text"][1:]] + ([""] if a["text"][1:] else [])
+    out += ["## " + T("What these words mean", "Что значат эти слова"), "", *glossary(r, all_), ""]
+    out += ["## " + T("What these answers do not cover", "Чего эти ответы не говорят"), ""] + [f"- {x}" for x in standard_answers.limits()] + [""]
     return out
+
+
+def where(r: dict, maps: dict) -> list[str]:
+    """What the first screen leaves out: which rules each answer rests on."""
+    rested = [a for a in answers(r, maps) if a["rules"]]
+    return ["## " + T("Which rules the answers rest on", "На каких правилах стоят ответы"), "", T("| Question | Rules |", "| Вопрос | Правила |"), "|---|---|"] + [
+        f"| {standard_answers.title(a['topic'])} | {', '.join(f'`{x}`' for x in a['rules'])} |" for a in rested] + [""] if rested else []
 
 
 def page(r: dict, lang: str) -> str:
@@ -358,14 +413,16 @@ def page(r: dict, lang: str) -> str:
     name = r["name"]
     r["code"] = r["code"] if len(r["code"]) <= 80 else r["code"][:40] + "…"
     out = [f"# {name}: " + T("what is proved of it", "что о нём доказано"), ""]
-    out.append(T(f"From the bytecode alone (`{r['code']}`, code hash `{r['hash'][:16]}…`): no source, no description by the author.",
-                 f"Только по байткоду (`{r['code']}`, хэш кода `{r['hash'][:16]}…`): без исходника и описаний автора."))
-    out.append("")
+    out += [T("The tool read the bytecode alone: no source, no description by the author.", "Инструмент читал только сам байткод: без исходника и без описаний автора."), ""]
+    rested = []
     try:
-        out += first_screen(r, map_of(r))
+        maps = map_of(r)
+        out += first_screen(r, maps)
+        rested = where(r, maps)
     except Exception as ex:  # (the answers are a reading: the statements stand without them)
         out += [T("The tool could not put the answers in words", "Инструмент не смог сформулировать ответы") + f": {type(ex).__name__} {ex}", ""]
-    out += ["---", "", T("The rest of the page is the detail: every statement with the name of its rule.", "Дальше — подробности: каждое утверждение с именем правила."), ""]
+    out += ["---", "", T("The rest of the page is the detail: every statement with the name of its rule, and the places in the code.", "Дальше — подробности: каждое утверждение с именем правила и места в коде."), "",
+            T(f"The code: `{r['code']}`, its hash: `{r['hash']}`.", f"Код: `{r['code']}`, его хэш: `{r['hash']}`."), "", *rested]
     good = [p for p in r["parts"] if p["proved"]]
     if r.get("library") and good:
         out += [T(f"The code of the account is the library cell of this code. **Assumed, not proved:** in the libraries of every transaction the hash "
@@ -383,7 +440,7 @@ def page(r: dict, lang: str) -> str:
         shown = [x for x in all_rows if x[0] == "shown"]
         what = {"ext": T("an external message", "внешнего сообщения"), "int": T("an internal message", "внутреннего сообщения")}.get(scope)
         if part["proved"]:
-            out += ["## " + (T("Proved", "Доказано") if scope == "all" else T(f"Proved of {what}", f"Доказано для {what}")), "",
+            out += ["## " + (T("The rules proved", "Доказанные правила") if scope == "all" else T(f"The rules proved of {what}", f"Доказанные правила для {what}")), "",
                     T("For every state the contract can reach, every message and every order of transactions, checked by the Lean 4 kernel:",
                       "Для всех состояний, в которые контракт может попасть, любых сообщений и любого порядка транзакций; проверено ядром Lean 4:")
                     if scope == "all" else
@@ -429,11 +486,13 @@ def page(r: dict, lang: str) -> str:
                       f"Заплатив, запуск ещё может упасть с кодами {', '.join(r['failsPaid'])} до того, как что-либо сохранится (что инструмент встретил по пути, "
                       "не теорема; кроме того, может кончиться газ)."), ""]
     if r.get("pathWords"):
-        out += ["## " + T("What anybody can do", "Что может кто угодно"), "",
-                T("An operation is the number the body of an internal message starts with (its first 32 bits). In brackets the place in the code: the cell by its references, "
-                  "then the bit. " + ("Whatever is not here is done only by those named above: that is proved." if good else "Nothing is proved: this is what the tool saw."),
-                  "Операция — число, с которого начинается тело внутреннего сообщения (первые 32 бита). В скобках место в коде: ячейка по ссылкам, затем бит. "
-                  + ("Всего, чего здесь нет, добиваются только те, кто назван выше: это доказано." if good else "Ничего не доказано: это то, что увидел инструмент.")), ""]
+        out += ["## " + T("Where in the code to look", "Где это в коде"), "",
+                T("What the contract does when others write than those its data name by an address or a key, as far as the tool saw. " +
+                  ("Whatever is not here only those can make it do: that is proved." if good else "Nothing is proved: this is what the tool saw."),
+                  "Что контракт делает, когда ему пишет не тот, чей адрес или ключ лежит в его данных, насколько увидел инструмент. "
+                  + ("Всего, чего здесь нет, добиваются только они: это доказано." if good else "Ничего не доказано: это то, что увидел инструмент.")), "",
+                T("An operation is the number a message from another contract starts with (its first 32 bits). In brackets the place in the code: the cell by its references, then the bit.",
+                  "Операция — число, с которого начинается сообщение другого контракта (первые 32 бита). В скобках место в коде: ячейка по ссылкам, затем бит."), ""]
         out += [f"- {T(*x)}" for x in r["pathWords"].values()] + [""]
     if r["probe"].get("stopped"):
         out += ["## " + T("Where it stopped", "Где остановился"), ""] + [
@@ -451,8 +510,8 @@ def page(r: dict, lang: str) -> str:
         does.append("")
     if does:
         out += ["## " + T("What the messages do, path by path", "Что делают сообщения, по путям"), "",
-                T("As the tool read it off the code; of these only what stands under Proved is proved.",
-                  "Как инструмент прочёл по коду; из этого доказано только то, что стоит в разделе «Доказано»."), ""] + does
+                T("As the tool read it off the code. Of this only the rules above are proved.",
+                  "Как инструмент прочёл по коду. Из этого доказаны только правила выше."), ""] + does
     if r["fields"]:
         out += ["## " + T("What it stores", "Что хранит"), "",
                 T("| field | bits before it | what it is |", "| поле | перед ним | что это |"), "|---|---|---|"]

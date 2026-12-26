@@ -1,5 +1,5 @@
 """The first screen of the page of `contract-check --standard` (standard_page.py), for a person who does not program: can a
-stranger take its TON, make it order other contracts about (move its tokens, mint, pay out), change the owner or the key, replace the
+stranger take its TON, give orders in its name (move its tokens, mint, pay out), change the owner or the key, replace the
 code, use a signed message twice, burn its TON on the fees of external messages.
 
 A question asks what the theorem behind the answer `proved` says, no more: a reader takes the sentence at its word. What lies next to
@@ -10,6 +10,9 @@ Each answer is one of three:
 * `proved`: no, and the rules named say so, theorems of the module checked by the kernel, over every kind of transaction;
 * `open`: not proved, with the paths of the code on which the tool does not see what would forbid it;
 * `unseen`: not looked at, or not to the end: nothing follows, neither good nor bad.
+
+An answer that is not `proved` is read as "a hole was found" unless it says first that it is not (`means`); and its reader wants to know what to look at
+(`look`). The words never say that a stranger can do something: nothing here shows that he can, only what the tool did not see checked.
 
 A stranger is whoever the data does not name: a rule `only a message of X` answers nothing if a stranger can make himself X.
 So an answer that rests on a key or an address of the data is `proved` only if what is written there is itself shown to
@@ -33,8 +36,8 @@ def norm(x):
 
 def title(topic: str) -> str:
     return {"ton": T("Can a stranger take its TON?", "Может ли посторонний забрать его тонкоины (TON)?"),
-            "orders": T("Can a stranger make it order other contracts about (move its tokens, mint, pay out)?",
-                        "Может ли посторонний заставить его распоряжаться через другие контракты: двигать жетоны, выпускать, выплачивать?"),
+            "orders": T("Can a stranger give orders in its name (move its tokens, mint, pay out)?",
+                        "Может ли посторонний распоряжаться от его имени (двигать жетоны, выпускать их, выплачивать)?"),
             "owner": T("Can a stranger change the owner or the key?", "Может ли посторонний сменить владельца или ключ?"),
             "code": T("Can a stranger replace the code?", "Может ли посторонний подменить код?"),
             "replay": T("Can a signed message be used twice?", "Может ли подписанное сообщение сработать дважды?"),
@@ -42,11 +45,18 @@ def title(topic: str) -> str:
 
 
 def label(verdict: str, topic: str = "") -> str:
-    if (verdict, topic) == ("open", "orders"):
-        return T("Not proved: here is what a stranger can make it send", "Не доказано: вот что посторонний может заставить его отправить")
-    return {"proved": T("No: proved", "Нет: доказано"),
-            "open": T("Not proved: here is the path", "Не доказано: вот путь"),
+    return {"proved": T("No, proved", "Нет, доказано"),
+            "open": T("Not proved", "Не доказано"),
             "unseen": T("Not looked at", "Не проверено")}[verdict]
+
+
+def means(verdict: str) -> str:
+    """What an answer that is not `proved` says, before anything else."""
+    return {"proved": "",
+            "open": T("This does not mean that a hole was found. It means that the tool could not confirm that this is safe.",
+                      "Это не значит, что найдена дыра. Это значит, что инструмент не смог подтвердить, что здесь безопасно."),
+            "unseen": T("The tool did not check this, or not to the end. Nothing follows, neither good nor bad.",
+                        "Инструмент этого не проверял или проверил не до конца. Из этого ничего не следует, ни хорошего, ни плохого.")}[verdict]
 
 
 class Part:
@@ -132,6 +142,8 @@ class Answers:
     def __init__(self, r: dict, field_of, who_words, kind_words, orders, op_of):
         self.r, self.field_of, self.who_words, self.kind_words, self.orders_of, self.op_of = r, field_of, who_words, kind_words, orders, op_of
         self.paths = {p["id"]: p for p in r["paths"]}
+        # what to look at, if it is another thing than usual (`look`), and why the answer is open (`weak`)
+        self.hint, self.why = "", set()
         full = next((p for p in r["parts"] if p["scope"] == "all" and p["proved"]), None)
         self.full = Part(r, full) if full else None
         self.large = bool(r["probe"].get("large"))
@@ -140,27 +152,59 @@ class Answers:
     # each question: (verdict, sentences, paths, rules it rests on)
 
     def of(self, topic: str) -> dict:
+        self.hint, self.why = "", set()
         if topic == "gas":
             verdict, text, paths, names = self.gas()
         elif not self.full:
             verdict, text, paths, names = self.halved(topic)
         else:
             verdict, text, paths, names = getattr(self, topic)(self.full)
-        return {"topic": topic, "verdict": verdict, "text": text, "paths": paths, "rules": names, "remark": self.remark(topic, verdict, paths)}
+        return {"topic": topic, "verdict": verdict, "text": text, "paths": paths, "rules": names, "remark": self.remark(topic, verdict, paths),
+                "look": (self.hint or self.reason() or self.look(topic)) if verdict == "open" else ""}
+
+    def reason(self) -> str:
+        """What to read by hand if all that is left open is the will of one who is checked."""
+        return {("passed",): T("is what it does then right? The sender is checked, but a token wallet writes whenever anybody sends the contract tokens.",
+                               "верно ли то, что он тогда делает? Отправитель проверен, но кошелёк жетонов пишет каждый раз, когда кто угодно пришлёт контракту жетоны."),
+                ("sibling",): T("what does the code of the other contract let anybody ask of this one? The sender is checked, but the code of that one is not.",
+                                "чего код другого контракта позволяет требовать от этого? Отправитель проверен, а код того контракта нет.")}.get(tuple(self.why), "")
+
+    def look(self, topic: str) -> str:
+        """What to read by hand where the answer is open: one line, a question whose answer decides."""
+        return {"ton": T("does the contract check who wrote before it sends, and how much it sends? If it does not, that is most likely a hole.",
+                         "проверяет ли контракт, кто ему написал, прежде чем отправить, и сколько он отправляет? Если нет, это, скорее всего, дыра."),
+                "orders": T("does the contract check who wrote and what he asks for, before it sends? To pay out is no hole by itself: an exchange, say, has to.",
+                            "проверяет ли контракт, кто ему написал и чего он требует, прежде чем отправить? Сама по себе выплата не дыра: например, бирже положено выплачивать."),
+                "owner": T("does the contract check who wrote before it changes these fields? If it does not, that is most likely a hole.",
+                           "проверяет ли контракт, кто ему написал, прежде чем изменить эти поля? Если нет, это, скорее всего, дыра."),
+                "code": T("does the contract check who wrote before it installs a new code? If it does not, that is a hole.",
+                          "проверяет ли контракт, кто ему написал, прежде чем поставить новый код? Если нет, это дыра."),
+                "replay": T("what else keeps the same message from working twice (a list of the messages seen, a time limit)? If nothing does, it works again.",
+                            "что ещё не даёт одному сообщению сработать дважды (список виденных сообщений, срок)? Если ничто, оно сработает снова."),
+                "gas": T("does the contract check the signature before it agrees to pay for the message?",
+                         "проверяет ли контракт подпись до того, как соглашается платить за сообщение?")}[topic]
+
+    @staticmethod
+    def proved(x: str) -> str:
+        """A sentence that is proved, beside others that are not."""
+        return T("Proved: ", "Доказано: ") + (x if x[:1] in "`*" else x[0].lower() + x[1:])
 
     def remark(self, topic: str, verdict: str, paths: list[str]) -> str:
         """A few words beside the verdict in the table, where the verdict alone could be taken for more."""
         if topic == "orders" and verdict == "open":
+            # (what is sent at the places to look at; not that a stranger can have it sent)
             ops = list(dict.fromkeys(o["op"] for i in paths for o in self.orders_of(i)))
             names = [f"`{O.short(o)}`" + (f" ({O.moves(o)})" if o in O.MOVES else "") for o in sorted(
                 (o for o in ops if isinstance(o, int)), key=lambda o: (o not in O.MOVES, o in O.TELLS))]
             names += [T("plain payments", "простые переводы")] * (None in ops)
             if any(isinstance(o, str) for o in ops) or any(not self.orders_of(i) for i in paths):
                 names.append(T("other messages", "другие сообщения") if names else T("what, the tool did not see", "что именно, инструмент не увидел"))
-            return ", ".join(names[:4] + ([T("more below", "ещё ниже")] if len(names) > 4 else []))
+            return T(*self.UNSURE) + T("Look by hand at who can make it send ", "Посмотрите руками, кто может заставить его отправить ") + ", ".join(names[:3]) + (T(" and more", " и другое") if len(names) > 3 else "")
         if topic == "owner" and self.full and verdict == "proved":
-            return T("but a stranger can change other data", "но другие данные посторонний изменить может") if self.moved(self.full)[0] else ""
-        return ""
+            return T("but who can change the other data, the tool could not confirm", "но кто может менять другие данные, инструмент не подтвердил") if self.moved(self.full)[0] else ""
+        return T(*self.UNSURE) + T("Look at the places below by hand", "Посмотрите руками места ниже") if verdict == "open" else ""
+
+    UNSURE = ("the tool could not confirm that it is safe. ", "инструмент не смог подтвердить, что это безопасно. ")
 
     def all(self) -> list[dict]:
         return [self.of(t) for t in TOPICS]
@@ -176,20 +220,21 @@ class Answers:
             for t in rules:
                 if p.shown(t):
                     names.append(p.rules[t]["name"])
-                    who = p.rules[t]["who"]
+                    # (an external message is of none but a signer; the clock sends none)
+                    who = [w for w in p.rules[t]["who"] if (w[0] in ("signer", "anyExternal", "anybody") if half["scope"] == "ext" else w[0] not in ("anyExternal", "clock"))]
                     text.append(what + T(" it is proved: ", " доказано: ") + {
-                        "send": T("the contract sends only when told by ", "контракт отправляет что-либо, только если это ") + self.who_words(self.r, who)
+                        "send": T("the contract sends only when told by ", "контракт отправляет что-либо, только если это ") + self.who_words(self.r, who, True)
                         if who else T("the contract sends nothing", "контракт ничего не отправляет"),
                         "to": T("what it sends goes to addresses of its data", "то, что он отправляет, идёт на адреса из его данных"),
-                        "data": T("the data changes only by ", "данные меняет только ") + self.who_words(self.r, who)
+                        "data": T("the data changes only by ", "данные меняет только ") + self.who_words(self.r, who, True)
                         if who else T("they do not change the data", "данных они не меняют"),
-                        "code": T("the code changes only by ", "код меняет только ") + self.who_words(self.r, who)
+                        "code": T("the code changes only by ", "код меняет только ") + self.who_words(self.r, who, True)
                         if who else T("they do not change the code", "кода они не меняют"),
                         "replay": T("each needs the counter of the data, which then grows", "каждому нужен счётчик из данных, и он после этого растёт")}[t] + ".")
             if topic == "code" and half["codeFixed"]:
                 text.append(what + T(" it is proved: they do not change the code.", " доказано: кода они не меняют."))
-        text.append(T("The tool did not follow every path of the code, so of the contract as a whole it says nothing here.",
-                      "Инструмент прошёл не все пути кода, поэтому о контракте целиком здесь ничего не сказано."))
+        text.append(T("The tool did not follow every path of the code. So it says nothing here of the contract as a whole.",
+                      "Инструмент прошёл не все пути кода. Поэтому о контракте целиком здесь ничего не сказано."))
         return "unseen", text, [], names
 
     def keeps(self, q: dict, place) -> bool:
@@ -213,36 +258,40 @@ class Answers:
     def weak(self, part: Part, who: list, what: tuple = ("data", "send", "code", "more"), place=None) -> tuple[list[str], list[str]]:
         """Why the authority `who` is not enough: the sentences and the paths."""
         text, paths = [], self.passed_on(who, what, place)
+        self.why |= {"passed"} if paths else set()
         if paths:
-            text.append(T("But one of these writes to it at the word of others: whoever sends the contract tokens (or an NFT) makes its token wallet tell it so.",
-                          "Но кто-то из них пишет ему по чужой воле: кто пришлёт контракту жетоны (или NFT), тот заставит кошелёк жетонов сообщить ему об этом."))
+            text.append(T("One of these writes at the word of others: a token wallet tells the contract that tokens (or an NFT) came, whoever sent them.",
+                          "Кто-то из них пишет по чужой воле: кошелёк жетонов сообщает контракту о пришедших жетонах (или NFT), кто бы их ни прислал."))
         for place, rule in part.unsafe(who):
+            self.why.add("sibling" if place == "sibling" else "open")
             if place in OPEN:
                 paths += [q["id"] for q in self.r["paths"] if (q.get("op") == rule if place == "op" else q["id"] == "bounced" if place == "bounced" else
                                                                q["id"].startswith("any-")) and set(q.get("what", [])) & set(what)]
-                text.append(T("But for the operations below the tool saw nobody asked for whom the data name: take them as open to everybody until their code is read.",
-                              "Но для операций ниже инструмент не увидел проверки, что пишет кто-то из названных в данных: считайте их открытыми для всех, пока не прочитан их код.") if place != "bounced" else
-                            T("But also a message of its own that came back does it: what is in one was not looked at.",
-                              "Но это же делает и вернувшееся сообщение самого контракта: что в нём, не проверено."))
+                text.append(T("For the operations below the tool did not see the contract check that one of those named in its data wrote. Until somebody has read them, take them for open to everybody.",
+                              "Для операций ниже инструмент не увидел проверки, что пишет кто-то из названных в данных. Пока их никто не прочитал, считайте их открытыми для всех.") if place != "bounced" else
+                            T("A message of its own that came back does it too. What is in one was not checked.",
+                              "Это же делает и вернувшееся сообщение самого контракта. Что в нём, не проверено."))
                 continue
             if place == "sibling":
-                text.append(T("But anyone can deploy such a contract, with data of his own choice where it is free: what it then asks for is up to its code, which was not looked at here.",
-                              "Но развернуть такой контракт, со своими данными там, где они свободны, может кто угодно: о чём он потом попросит, зависит от его кода, а здесь тот не проверялся."))
+                text.append(T("It also obeys another contract, whose code is written in its data. Anyone can deploy one, and choose its data where they are free. What that one then asks for is up to its code, "
+                              "and that code was not checked here.",
+                              "Он слушается и другого контракта, код которого записан в его данных. Развернуть такой может кто угодно, и свободную часть его данных он выберет сам. Чего тот потом потребует, "
+                              "решает его код, а он здесь не проверен."))
                 paths += [q["id"] for q in self.r["paths"] if (q.get("sibling") and set(q.get("what", [])) & set(what) if self.large else
                                                                q.get("siblings") and not q.get("from") and not q["quiet"] and "send" in what)]
                 continue
             f = self.field_of(self.r, place) if place is not None else T("the references of the data", "ссылки данных")
-            text.append(T(f"But it is not shown who can change {f}: whoever can, can become the one who is asked.",
-                          f"Но кто может изменить {f}, не показано: кто может, тот может сам стать тем, кого спрашивают."))
+            text.append(T(f"Who can change {f} is not proved. Whoever can, can take the place of the one who is asked.",
+                          f"Кто может изменить {f}, не доказано. Кто может, тот может встать на место того, кого спрашивают."))
             paths += rule["paths"] if rule else []
         return list(dict.fromkeys(text)), list(dict.fromkeys(paths))
 
     def who_only(self, part: Part, who: list, good: str, names: list[str], what: tuple = ("send",)):
         text, paths = self.weak(part, who, what)
-        return ("open" if text else "proved"), [good, *text], paths, names
+        return ("open" if text else "proved"), [self.proved(good) if text else good, *text], paths, names
 
-    FEES = ("The fees of what it sends may come out of its own TON: that was not looked at.",
-            "Комиссии за то, что он отправляет, могут идти из его собственных тонкоинов: это не проверено.")
+    FEES = ("Not checked: the fees of what it sends may come out of its own TON.",
+            "Не проверено: комиссии за отправку могут идти из его собственных тонкоинов.")
 
     def ton(self, p: Part):
         """The TON its messages carry (`Tx.SendsBy`; `SendsTo`; `SendsBack`, `SendsWithin`, `SendsOnce`): not tokens, not fees."""
@@ -258,39 +307,55 @@ class Answers:
             to = rules["to"]
             who = [("sender", s) for s in to["places"]]
             f = ", ".join(self.field_of(self.r, s) for s in to["places"])
-            good = T(f"Anyone may set off a payment, but all of it goes to the address in {f}.", f"Вызвать отправку может любой, но всё идёт на адрес из {f}.")
+            good = T(f"Whoever sets off a payment, all of it goes to the address in {f}.", f"Кто бы ни вызвал отправку, всё идёт на адрес из {f}.")
             theirs = send["paths"] if send else []
             if all(O.harmless(o["op"]) for i in theirs for o in self.orders_of(i)):
                 return self.who_only(p, who, good, [to["name"]])
             if not few:
-                return "open", [good, T("That is proved. But the message there is an order, and what comes of the TON in it is not: a token wallet gives what is left to whomever the order names.",
-                                        "Это доказано. Но сообщение туда — приказ, и что станет с тонкоинами в нём, не доказано: кошелёк жетонов отдаёт остаток тому, кого приказ назовёт.")
+                self.hint = T("whom do the orders sent there name to get the TON that are left over?", "кому приказы, которые туда уходят, велят отдать остаток тонкоинов?")
+                return "open", [self.proved(good), T("But the message there is an order, and what comes of the TON in it is not proved. A token wallet gives what is left to whomever the order names.",
+                                                     "Но сообщение туда — приказ, и что станет с тонкоинами в нём, не доказано. Кошелёк жетонов отдаёт остаток тому, кого приказ назовёт.")
                                 ], theirs, [to["name"]]
         if all(p.shown(t) for t in ("back", "within", "once")):
             who = [x for t in ("back", "within", "once") for x in rules[t]["who"]]
-            m = T(" (but for ", " (кроме такого: ") + self.who_words(self.r, who) + ")" if who else ""
-            return self.who_only(p, who, T(f"Whoever writes to it{m} gets at most one message back, with no more TON than came with theirs. ",
-                                          f"Кто ему пишет{m}, получает в ответ не больше одного сообщения и не больше тонкоинов, чем пришло с его собственным. ") + T(*self.FEES),
-                                 [rules[t]["name"] for t in ("back", "within", "once")])
+            v, text, paths, names = self.who_only(p, who, T("Whoever writes to it gets at most one message back, with no more TON than came with theirs.",
+                                                            "Кто ему пишет, получает в ответ не больше одного сообщения, и тонкоинов в нём не больше, чем он прислал.") + self.but(who),
+                                                  [rules[t]["name"] for t in ("back", "within", "once")])
+            return v, [*text, T(*self.FEES)], paths, names
         if few:
             who = rules["within"]["who"] + [x for x in rules["once"]["who"] if x not in rules["within"]["who"]]
-            m = T(" (but for ", " (кроме такого: ") + self.who_words(self.r, who) + ")" if who else ""
-            v, text, paths, names = self.who_only(p, who, T(f"Whoever writes to it{m} makes it send one message at most, with no more TON than came with theirs.",
-                                                            f"Кто ему пишет{m}, может вызвать не больше одного сообщения, и тонкоинов в нём не больше, чем пришло с его собственным."),
+            _, there = self.weak(p, who, ("more",))
+            v, text, paths, names = self.who_only(p, who, T("For any message it gets it sends one at most, with no more TON than came.",
+                                                            "На любое сообщение он отправляет не больше одного своего, и тонкоинов в нём не больше, чем пришло.") + self.but(who, there),
                                                   [rules[t]["name"] for t in ("within", "once")], ("more",))
-            return v, [*text, T("What that message orders is the next question. ", "Что это сообщение велит, — следующий вопрос. ") + T(*self.FEES)], paths, names
+            return v, [*text, T("What that message orders is another question of this page: orders in its name.", "Что это сообщение велит, — другой вопрос этой страницы: о распоряжениях от его имени."),
+                       T(*self.FEES)], paths, names
         bad = [q for t in ("back", "within", "once") if t in rules for q in rules[t]["paths"]] or (send["paths"] if send else [])
-        text = [T("On these paths the contract sends a message, and the tool does not see that only someone named in its data can ask for it, "
-                  "nor that it only returns what came.",
-                  "На этих путях контракт отправляет сообщение, и инструмент не видит, что попросить об этом может только тот, кто назван в "
-                  "данных, или что он лишь возвращает пришедшее.")]
+        text = [T("In the places below the contract sends a message. The tool did not see that only someone named in its data can ask for it, nor that it only returns what came.",
+                  "В местах ниже контракт отправляет сообщение. Инструмент не увидел, что попросить об этом может только тот, кто назван в данных, или что контракт лишь возвращает пришедшее.")]
         if all(p.shown(t) for t in ("back", "within")):
-            text = [T("Each message goes back to whoever wrote, with no more TON than they sent, but there may be more than one: the sum is not proved.",
-                      "Каждое сообщение идёт обратно написавшему и несёт не больше тонкоинов, чем он прислал, но их может быть несколько: сумма не доказана.")]
+            self.hint = T("how many messages does it send back for one?", "сколько сообщений он отправляет в ответ на одно?")
+            text = [self.proved(T("Each message goes back to whoever wrote, with no more TON than they sent.", "Каждое сообщение идёт обратно написавшему, и тонкоинов в нём не больше, чем он прислал.")),
+                    T("But there may be several, and their sum is not proved.", "Но сообщений может быть несколько, и сумма не доказана.")]
         return "open", text, list(dict.fromkeys(bad)), []
 
-    MEANT = ("Whether that is meant (an exchange must pay out) or a hole depends on whether the contract has checked who told it, and what: look at the condition there.",
-             "Задумано ли это (биржа обязана выплачивать) или это дыра, зависит от того, проверил ли контракт, кто ему это велел и что: посмотрите там на условие.")
+    def those(self, who: list, paths: list[str]) -> str:
+        """`who` in words: those the `paths` below speak of are not named one by one."""
+        there = [self.paths[i] for i in paths if i in self.paths]
+        siblings = sum(k in ("sibling", "siblingIn") for k, _ in who)
+
+        def listed(k, x) -> bool:
+            if k in ("sibling", "siblingIn"):
+                return sum(bool(q.get("sibling")) for q in there) >= siblings
+            i = {"bounced": "bounced", "anyExternal": "any-ext", "anyInternal": "any-int", "anybody": "any-tt"}.get(k)
+            return k == "op" and any(q.get("op") == x for q in there) or i is not None and any(q["id"] == i for q in there)
+        named = [w for w in who if not listed(*w)]
+        below = [T("what is listed below", "то, что перечислено ниже")] if len(named) < len(who) else []
+        return T(" and ", " и ").join(([self.who_words(self.r, named, True)] if named else []) + below)
+
+    def but(self, who: list, paths: list[str] = ()) -> str:
+        """The exceptions of a rule."""
+        return T(" The exception: ", " Исключение: ") + self.those(who, list(paths)) + "." if who else ""
 
     def orders(self, p: Part):
         """What it sends at the word of others, whatever TON that carries (`Tx.SendsBy`; `Tx.SendsBack` with what the answers say as the tool saw it):
@@ -304,36 +369,45 @@ class Answers:
             text, paths = self.weak(p, send["who"], ("send",))
             if not text:
                 return "proved", [good], [], [send["name"]]
+            m = self.those(send["who"], paths)
+            good = T(f"Nothing makes the contract send anything but {m}.", f"Отправить что-либо контракт заставляет только {m}.")
             seen = [o for i in paths for o in self.orders_of(i)]
             if self.large and seen and all(o["to"] == "sender" for o in seen) and all(k in OPEN for k, _ in p.unsafe(send["who"])):
-                text.append(T("As far as the tool saw, all of it goes back to whoever wrote; that is not proved.",
-                              "Насколько инструмент видел, всё это идёт обратно написавшему; это не доказано."))
-            return "open", [good, *text, T(*self.MEANT)], paths, [send["name"]]
+                text.append(T("As far as the tool saw, all of it goes back to whoever wrote. That is not proved.",
+                              "Насколько инструмент видел, всё это идёт обратно написавшему. Это не доказано."))
+            return "open", [self.proved(good), *text, *self.explained(seen)], paths, [send["name"]]
         theirs = send["paths"] if send else []
         seen = [o for i in theirs for o in self.orders_of(i)]
         if p.shown("to"):
             f = ", ".join(self.field_of(self.r, s) for s in p.rules["to"]["places"])
-            return "open", [T(f"Anyone may make the contract send these messages; all of them go to the address in {f}, that is proved.",
-                              f"Заставить контракт отправить эти сообщения может кто угодно; все они идут на адрес из {f}, это доказано."), T(*self.MEANT)], theirs, [p.rules["to"]["name"]]
+            return "open", [self.proved(T(f"All it sends goes to the address in {f}.", f"Всё, что он отправляет, идёт на адрес из {f}.")),
+                            T("Who can make it send the messages below, the tool could not confirm.", "Кто может заставить его отправить сообщения ниже, инструмент не подтвердил."),
+                            *self.explained(seen)], theirs, [p.rules["to"]["name"]]
         if p.shown("back"):
-            m = T("But for ", "На любое сообщение, кроме такого: ") + self.who_words(self.r, back["who"]) if back["who"] else ""
-            good = T(f"{m}, whatever the contract sends goes back to whoever wrote, to no other contract." if m else "Whatever the contract sends goes back to whoever wrote, to no other contract.",
-                     f"{m}, — контракт отвечает только написавшему, и никакому другому контракту ничего не шлёт." if m else "Контракт отвечает только написавшему, и никакому другому контракту ничего не шлёт.")
+            good = T("Whatever the contract sends goes back to whoever wrote, to no other contract.", "Контракт отвечает только написавшему и никакому другому контракту ничего не шлёт.") + self.but(back["who"])
             weak, paths = self.weak(p, back["who"], ("send",)) if back["who"] else ([], [])
             if weak:
-                return "open", [good, *weak, T(*self.MEANT)], paths, [back["name"]]
+                return "open", [self.proved(good), *weak, *self.explained([o for i in paths for o in self.orders_of(i)])], paths, [back["name"]]
             # one who writes may be a contract that a stranger has made write: a token wallet that tells of tokens that came. It gets the answer, and could obey it.
             if not seen or not all(O.harmless(o["op"]) for o in seen):
-                return ("open", [good, T("That is proved. But a stranger can write through another contract, as a token wallet that tells of tokens that came; that one gets the answer, "
-                                         "and may obey it:",
-                                         "Это доказано. Но посторонний может написать и через другой контракт, например через кошелёк жетонов, который сообщает о пришедших жетонах; ответ получит "
-                                         "тот, и может его послушаться:")], theirs, [back["name"]])
+                return ("open", [self.proved(good), T("But a stranger can write through another contract, as a token wallet that tells of tokens that came. That one gets the answer, and may obey it.",
+                                                      "Но посторонний может написать и через другой контракт, например через кошелёк жетонов, который сообщает о пришедших жетонах. Ответ получит тот, и может его послушаться."),
+                                 *self.explained(seen)], theirs, [back["name"]])
             says = "; ".join(dict.fromkeys(o["words"][O.lang()] for o in seen))
             return "proved", [good, T(f"What it answers, as the tool read it off the code: {says}. That is no order by any standard it knows.",
                                       f"Что он отвечает, как инструмент прочёл по коду: {says}. По известным ему стандартам это не приказ.")], [], [back["name"]]
-        return ("open", [T("On these paths the contract sends a message, and the tool does not see that only someone named in its data can ask for it.",
-                           "На этих путях контракт отправляет сообщение, и инструмент не видит, что попросить об этом может только тот, кто назван в данных."), T(*self.MEANT)],
+        return ("open", [T("In the places below the contract sends a message. The tool did not see that only someone named in its data can ask for it.",
+                           "В местах ниже контракт отправляет сообщение. Инструмент не увидел, что попросить об этом может только тот, кто назван в данных."), *self.explained(seen)],
                 theirs, [])
+
+    @staticmethod
+    def explained(seen: list) -> list[str]:
+        """Said once of all messages with the same operation, or with one that is in no standard."""
+        ops = [o["op"] for o in seen]
+        return list(dict.fromkeys(O.MOVES[n][1][O.lang()] for n in O.MOVES if n in ops)) + ([T(
+            "Where an operation has no name, only a number, it is in no standard: what the contract that gets it then does, the tool does not know.",
+            "Если у операции нет имени, только номер, она не из стандартов: что сделает получивший её контракт, инструмент не знает.")] if any(
+                isinstance(n, int) and n not in O.MOVES and n not in O.TELLS for n in ops) else [])
 
     def moved(self, p: Part) -> tuple[list[str], list[str]]:
         """What of the data a stranger can change as far as the tool sees, but for the owner and the keys: the fields in words, and the paths."""
@@ -387,11 +461,11 @@ class Answers:
         named, others = self.asked(p)
         moved, how = self.moved(p)
         if moved:
-            rest = [T("**A stranger can change other data**: ", "**Другие данные посторонний изменить может**: ") + ", ".join(moved) + T(
-                ". A balance, a reserve or a price kept there is worth money too: whether the contract changes it rightly was not looked at.",
-                ". Баланс, резерв или цена, если они там лежат, — тоже деньги: верно ли контракт их меняет, не проверено.")]
+            rest = [T("**Who can change the other data, the tool could not confirm**: ", "**Кто может менять остальные данные, инструмент не подтвердил**: ") + ", ".join(moved) + ".",
+                    T("If a balance, a reserve or a price is kept there, it is worth money too. Whether the contract changes it rightly was not checked.",
+                      "Если там лежат баланс, резерв или цена, это тоже деньги. Верно ли контракт их меняет, не проверено.")]
         elif p.shown("data"):
-            rest = [T("The rest of its data, too, changes only by those the data name.", "И остальные данные меняют только те, кто назван в данных.")]
+            rest = [T("The other data change only by those the data name, too.", "Остальные данные тоже меняют только те, кто назван в данных.")]
         else:
             rest = []
         # the addresses in the references of the data: as good as the references
@@ -407,15 +481,15 @@ class Answers:
         for s in named + others:
             rule, f = p.rule_of(s), self.field_of(self.r, s)
             if rule is None or rule["status"] != "shown":
-                bad.append(T(f"The tool does not see who may change {f}", f"Инструмент не видит, кто может изменить {f}") + (
-                    "." if s in named else T(" (an address the contract keeps).", " (адрес, который контракт хранит).")))
+                bad.append(T(f"Who can change {f}", f"Кто может изменить {f}") + ("" if s in named else T(" (an address the contract keeps)", " (адрес, который контракт хранит)")) +
+                           T(", the tool did not see.", ", инструмент не увидел."))
                 paths += rule["paths"] if rule else []
                 continue
             names.append(rule["name"])
             if not rule["who"]:
                 good.append(T(f"{f} never changes.", f"{f} никогда не меняется."))
                 continue
-            good.append(T(f"{f} changes only by {self.who_words(self.r, rule['who'])}.", f"{f} меняет только {self.who_words(self.r, rule['who'])}."))
+            good.append(T(f"{f} changes only by {self.who_words(self.r, rule['who'], True)}.", f"{f} меняет только {self.who_words(self.r, rule['who'], True)}."))
             t, q = self.weak(p, rule["who"], ("data",), s)
             bad += t
             paths += q
@@ -428,33 +502,33 @@ class Answers:
         if p.shown("data") and not moved:
             names.append(p.rules["data"]["name"])
         if good and not bad:
-            good.append(T("These are the addresses and keys of the data it compares those who write with.", "Это те адреса и ключи из данных, с которыми он сверяет, кто пишет.")
-                        if not others else T("These are the addresses it keeps, and the keys.", "Это адреса, которые он хранит, и ключи."))
-        return "open" if bad else "proved", [*bad, *good, *rest], list(dict.fromkeys([*paths, *how])), list(dict.fromkeys(names))
+            good.append(T("These are the addresses and keys in its data that it checks who writes with.", "Это адреса и ключи из его данных, по которым он проверяет, кто пишет.")
+                        if not others else T("These are the addresses and keys it keeps.", "Это адреса и ключи, которые он хранит."))
+        return "open" if bad else "proved", [*bad, *([self.proved(x) for x in good] if bad else good), *rest], list(dict.fromkeys([*paths, *how])), list(dict.fromkeys(names))
 
     def code(self, p: Part):
         if p.part["codeFixed"]:
             return "proved", [T("The code never changes, by anyone.", "Код не меняет никто и никогда.")], [], ["reachable"]
         rule = p.rules.get("code")
         if rule and rule["status"] == "shown":
-            m = self.who_words(self.r, rule["who"])
             if not rule["who"]:
                 return "proved", [T("The code never changes.", "Код никогда не меняется.")], [], [rule["name"]]
-            v, text, paths, names = self.who_only(p, rule["who"], T(f"Only {m} replaces the code.", f"Код меняет только {m}."), [rule["name"]], ("code",))
-            return v, [*text, T("What a new code would do nobody knows: all these answers are about the time before.",
-                                "Что будет делать новый код, неизвестно: все эти ответы — о времени до его смены.")], paths, names
-        return "open", [T("On these paths the code is replaced, and the tool does not see that only someone named in the data can ask for it.",
-                          "На этих путях код меняется, и инструмент не видит, что попросить об этом может только тот, кто назван в данных.")], (
+            m = self.those(rule["who"], self.weak(p, rule["who"], ("code",))[1])
+            v, text, paths, names = self.who_only(p, rule["who"], T(f"Nothing replaces the code but {m}.", f"Код меняет только {m}."), [rule["name"]], ("code",))
+            return v, [*text, T("What a new code would do nobody knows. All these answers hold until then.",
+                                "Что будет делать новый код, неизвестно. Все эти ответы верны, пока код не сменили.")], paths, names
+        return "open", [T("In the places below the code is replaced. The tool did not see that only someone named in the data can ask for it.",
+                          "В местах ниже код меняется. Инструмент не увидел, что попросить об этом может только тот, кто назван в данных.")], (
             rule["paths"] if rule else []), []
 
     def outside(self) -> list[str]:
         """What any external message does, in the way for large codes."""
         return [q["id"] for q in self.r["paths"] if q["id"] == "any-ext"]
 
-    INSIDE = ("Of internal messages this says nothing: they bring TON for their own gas, but a contract can pay beyond that, for gas or for what it sends, a little each time. "
-              "Whether this one does was not looked at.",
-              "О внутренних сообщениях это не говорит ничего: на свой газ они приносят тонкоины сами, но контракт может доплачивать за газ или за то, что отправляет, "
-              "понемногу каждый раз. Так ли это здесь, не проверено.")
+    INSIDE = ("This is about external messages: they come from outside the network, and the contract itself pays for them.",
+              "Речь о внешних сообщениях: они приходят не от другого контракта, а извне сети, и платит за них сам контракт.")
+    BEYOND = ("Not checked: whether it pays extra for messages of other contracts, a little each time (for gas, or for what it sends).",
+              "Не проверено: не доплачивает ли он за сообщения других контрактов, понемногу каждый раз (за газ или за то, что отправляет).")
 
     def gas(self):
         """Who makes the account pay for the gas of an external message: of the runs that fail too (`RunsPay`), so not of a part."""
@@ -464,46 +538,49 @@ class Answers:
             return "unseen", [T("Who makes the contract pay for an external message was not looked at.",
                                 "Кто заставляет контракт платить за внешнее сообщение, не проверено.")], [], []
         if signed["status"] != "shown":
-            return ("open", [T("The contract accepts an external message, and from then on pays for it, before the tool sees that it is signed with "
-                               "a key of the data: then anyone can make it pay, with messages that fail, until nothing is left.",
-                               "Контракт принимает внешнее сообщение и с этого момента платит за него раньше, чем инструмент видит, что оно подписано "
-                               "ключом из данных: тогда заставить его платить сообщениями, которые падают, может кто угодно, пока не кончатся деньги.")],
+            return ("open", [T(*self.INSIDE), T("The tool did not see the contract check a signature by a key of its data before it agrees to pay for such a message.",
+                                                "Инструмент не увидел, что контракт проверяет подпись ключом из своих данных до того, как соглашается платить за такое сообщение."),
+                             T("Without that check anyone could make it pay for messages that fail, until its TON are gone.",
+                               "Без такой проверки кто угодно мог бы заставить его платить за сообщения, которые падают, пока не кончатся тонкоины.")],
                     signed["paths"] or self.outside(), [])
         names = [signed["name"]]
         if signed.get("none") or not signed["who"]:
-            return "proved", [T("The contract never pays for an external message.", "За внешние сообщения контракт не платит никогда."), T(*self.INSIDE)], [], names
+            return "proved", [T("The contract never pays for an external message, one that comes from outside the network.", "За внешние сообщения, то есть пришедшие извне сети, контракт не платит никогда."),
+                              T(*self.BEYOND)], [], names
         m = self.who_words(self.r, signed["who"]).replace("a message signed", "signed").replace("сообщение с подписью", "с подписью")
-        text = [T(f"The contract pays for an external message only if it is {m}, also when the message then fails.",
-                  f"Контракт платит за внешнее сообщение, только если оно {m}, — и тогда, когда сообщение потом падает.")]
+        text = [T(f"The contract pays for an external message, one that comes from outside the network, only if it is {m}. That holds of messages that fail, too.",
+                  f"За внешнее сообщение, то есть пришедшее извне сети, контракт платит, только если оно {m}. Это верно и для сообщений, которые падают.")]
         if counted and counted["status"] == "shown":
             names.append(counted["name"])
-            text.append(T(f"And only if it carries the counter {self.field_of(self.r, counted['place'])}.",
-                          f"И только если оно несёт счётчик {self.field_of(self.r, counted['place'])}."))
+            text.append(T(f"It pays only if the message also carries the counter {self.field_of(self.r, counted['place'])}.",
+                          f"Платит он, только если сообщение несёт ещё и счётчик {self.field_of(self.r, counted['place'])}."))
         if not self.full:
-            return "unseen", [*text, T("That is proved. But the tool did not follow every path of the code, so who can change the key is not known.",
-                                       "Это доказано. Но инструмент прошёл не все пути кода, поэтому кто может сменить ключ, неизвестно.")], [], names
+            return "unseen", [*map(self.proved, text), T("But the tool did not follow every path of the code, so who can change the key is not known.",
+                                                         "Но инструмент прошёл не все пути кода, поэтому кто может сменить ключ, неизвестно.")], [], names
         weak, paths = self.weak(self.full, signed["who"])
         if weak:
-            return "open", [*text, *weak], paths, names
+            self.hint = T("who can change the key?", "кто может сменить ключ?")
+            return "open", [*map(self.proved, text), *weak], paths, names
         # what a run does after it has paid is no theorem, only what the tool met
         codes = self.r.get("failsPaid", [])
         sends = [p["id"] for p in self.r["paths"] if p["kind"] == "external" and not p["quiet"]]
         if not codes and not sends:
-            return "proved", [*text, T(*self.INSIDE)], [], names
+            return "proved", [*text, T(*self.BEYOND)], [], names
         how = ([T("fails", "падает") + (T(" with the code ", " с кодом ") + ", ".join(c for c in codes if c != "?") if set(codes) - {"?"} else "")] if codes else []) + (
             [T("cannot send a message it was told to, as when the money is short", "не может отправить сообщение, которое ему велено, — например, не хватает денег")]
             if sends else [])
-        return ("open", [*text, T("That is proved. One way is left: if the contract accepts a signed message and then " + T(" or ", " или ").join(how) +
-                                  ", nothing is saved, its counter neither, and anyone can send the same message again, each time at the contract's expense, "
-                                  "until it expires. The signer can avoid it by not signing such messages; the code does not.",
-                                  "Это доказано. Остаётся один путь: если контракт принял подписанное сообщение, а потом " + T(" or ", " или ").join(how) +
-                                  ", ничего не сохраняется, и счётчик тоже, и то же сообщение может прислать снова кто угодно, каждый раз за счёт контракта, "
-                                  "пока оно не истечёт. Избежать этого может тот, кто подписывает: код этого не делает.")], sends, names)
+        self.hint = T("can a signed message fail after the contract has agreed to pay for it, and can it then be sent again?",
+                      "может ли подписанное сообщение упасть уже после того, как контракт согласился платить, и можно ли прислать его снова?")
+        return ("open", [*map(self.proved, text),
+                         T("One way is not closed. Say the contract accepts a signed message and then " + T(" or ", " или ").join(how) + ". Then nothing is saved, its counter neither.",
+                           "Один путь не закрыт. Допустим, контракт принял подписанное сообщение, а потом " + T(" or ", " или ").join(how) + ". Тогда ничего не сохраняется, и счётчик тоже."),
+                         T("The same message could then be sent again by anyone, each time at the contract's expense, until it expires.",
+                           "Тогда то же сообщение мог бы прислать снова кто угодно, каждый раз за счёт контракта, пока оно не истечёт."),
+                         T("The one who signs can avoid that by not signing such messages. The code itself does not prevent it.", "Избежать этого может тот, кто подписывает: не подписывать такого. Сам код этому не мешает.")],
+                sends, names)
 
-    AGAIN = ("Internal messages are not meant: whoever sends one can send the same again, and it works again; so does a notice of another contract "
-             "(of tokens that came) if that one sends it twice.",
-             "Речь не о внутренних сообщениях: такое же отправитель может послать снова, и оно снова сработает; сработает и повторное уведомление другого контракта "
-             "(о пришедших жетонах), если тот пришлёт его дважды.")
+    AGAIN = ("This is not about messages of other contracts: whoever sends one can send the same again, and it works again. So does a notice that tokens came, if the token wallet sends it twice.",
+             "Речь не о сообщениях других контрактов: отправитель может прислать такое же снова, и оно снова сработает. Сработает и повторное уведомление о пришедших жетонах, если кошелёк пришлёт его дважды.")
 
     def replay(self, p: Part):
         verdict, text, paths, names = self.repeated(p)
@@ -514,35 +591,34 @@ class Answers:
         ext, rule = p.rules.get("external"), p.rules.get("replay")
         if ext and ext.get("idle"):
             verdict, paths, names = "proved", [], [ext["name"]]
-            text = [T("An external message changes nothing and makes the contract send nothing: there is nothing to use twice.",
-                      "Внешнее сообщение ничего не меняет и ничего не заставляет отправить: повторять нечего.")]
+            text = [T("A message from outside the network changes nothing here and makes the contract send nothing: there is nothing to use twice.",
+                      "Сообщение извне сети здесь ничего не меняет и ничего не заставляет отправить: повторять нечего.")]
         elif ext and ext.get("none"):
-            verdict, text, paths, names = "proved", [T("The contract accepts no external message: there is none to use twice.",
-                                                       "Контракт не принимает внешних сообщений: повторять нечего.")], [], [ext["name"]]
+            verdict, text, paths, names = "proved", [T("The contract accepts no message from outside the network: there is none to use twice.",
+                                                       "Контракт не принимает сообщений извне сети: повторять нечего.")], [], [ext["name"]]
         elif ext and self.r["probe"].get("large"):
-            return ("unseen", [T("The contract takes signed external messages. Whether one can be used twice was not looked at: in a code of this size the tool does "
+            return ("unseen", [T("The contract takes signed messages from outside the network. Whether one can be used twice was not checked: in a code of this size the tool does "
                                  "not look for the counter.",
-                                 "Контракт принимает подписанные внешние сообщения. Может ли одно сработать дважды, не проверено: в коде такого размера "
+                                 "Контракт принимает подписанные сообщения извне сети. Может ли одно сработать дважды, не проверено: в коде такого размера "
                                  "инструмент счётчик не ищет.")], [], [])
         elif rule and rule["status"] == "shown":
             verdict, paths, names = "proved", [], [rule["name"], "no_replay"]
-            text = [T(f"Each carries the counter in {self.field_of(self.r, rule['place'])}, which then grows and never becomes smaller.",
-                      f"Каждое несёт счётчик из {self.field_of(self.r, rule['place'])}, а тот после этого растёт и никогда не уменьшается.")]
+            text = [T(f"Each carries the counter in {self.field_of(self.r, rule['place'])}. The counter then grows and never becomes smaller.",
+                      f"Каждое несёт счётчик из {self.field_of(self.r, rule['place'])}. Счётчик после этого растёт и никогда не уменьшается.")]
         else:
-            return ("open", [T("On these paths an external message takes effect, and the tool finds no counter in the data that it must carry and that then grows. "
-                               "The contract may guard it another way (a list of messages seen, a time limit): the tool does not know these.",
-                               "На этих путях внешнее сообщение срабатывает, а счётчика в данных, который оно обязано нести и который после этого растёт, "
-                               "инструмент не нашёл. Контракт может защищаться иначе (список виденных сообщений, срок): таких способов инструмент не знает.")],
+            return ("open", [T("In the places below a message from outside the network takes effect. The tool found no counter in the data that it must carry and that then grows.",
+                               "В местах ниже сообщение извне сети срабатывает. Счётчика в данных, который оно обязано нести и который после этого растёт, инструмент не нашёл."),
+                             T("The contract may guard it another way. The tool does not know other ways.", "Контракт может защищаться иначе. Других способов инструмент не знает.")],
                     rule["paths"] if rule else self.outside(), [])
         within = p.rules.get("inside")
         if inside and within and within["status"] == "shown":
             weak, more = self.weak(p, within["who"])
-            text.append(T("The same holds of a signed message that comes inside an internal one.", "То же верно для подписанного сообщения внутри внутреннего."))
+            text.append(T("The same holds of a signed message that another contract brings.", "То же верно для подписанного сообщения, которое принёс другой контракт."))
             return ("open" if weak else verdict), [*text, *weak], more, [*names, within["name"], "no_replay_inside"]
         if inside:
-            return ("unseen", [T("Of external messages it is proved. ", "О внешних сообщениях доказано. ") + text[0],
-                               T(f"But the contract also reads signatures in internal messages ({', '.join(inside[:6])}): whether one of these can be used twice was not looked at.",
-                                 f"Но подписи контракт читает и во внутренних сообщениях ({', '.join(inside[:6])}): может ли такое сработать дважды, не проверено.")],
+            return ("unseen", [self.proved(text[0]),
+                               T(f"But the contract also reads signatures in messages of other contracts ({', '.join(inside[:6])}). Whether one of these can be used twice was not checked.",
+                                 f"Но подписи контракт читает и в сообщениях других контрактов ({', '.join(inside[:6])}). Может ли такое сработать дважды, не проверено.")],
                     [], names)
         return verdict, text, paths, names
 
@@ -550,19 +626,18 @@ class Answers:
 def limits() -> list[str]:
     """What none of the answers covers, for the first screen."""
     return [
-        T("**Who holds the key.** If it was stolen, or its owner signs something harmful, all of this stays true and the money is gone.",
-          "**У кого ключ.** Если его украли или владелец подписал вредное, всё сказанное остаётся верным, а денег нет."),
-        T("**Tokens and balances.** The tokens of a contract lie in other contracts, its token wallets, and move by its messages: the second question. What it counts in its own data "
-          "(balances, reserves, prices) is a field like any other: the third.",
-          "**Жетоны и балансы.** Жетоны контракта лежат в других контрактах, его кошельках, и двигаются его сообщениями: об этом второй вопрос. То, что он считает в своих "
-          "данных (балансы, резервы, цены), — такие же поля, как все: о них третий."),
-        T("**Other currencies** a message can carry besides TON (extra currencies) were not looked at.",
+        T("**A stolen key.** If the key is stolen, or its owner signs something harmful, all of this stays true and the money is gone.",
+          "**Украденный ключ.** Если ключ украли или владелец сам подписал вредное, всё сказанное остаётся верным, а денег нет."),
+        T("**Tokens and balances.** The tokens lie in other contracts, its token wallets, and move by its messages: that is the question about orders in its name. Balances, reserves and "
+          "prices it counts in its own data: that is the question about the owner.",
+          "**Жетоны и балансы.** Жетоны лежат в других контрактах, его кошельках, и двигаются его сообщениями: это вопрос о распоряжениях от его имени. Балансы, резервы и цены он считает "
+          "в своих данных: это вопрос о владельце."),
+        T("**Other currencies** a message can carry besides TON (extra currencies) were not checked.",
           "**Другие валюты**, которые сообщение может нести кроме тонкоинов (extra currencies), не проверялись."),
-        T("**Money that is stuck.** That the owner can always get it out is not stated.",
-          "**Застрявшие деньги.** Что владелец всегда сможет их забрать, не утверждается."),
-        T("**Other contracts** it talks to, and whether prices and sums are right.",
-          "**Другие контракты**, с которыми он общается, и верно ли он считает цены и суммы."),
-        T("**The start.** The answers are about a contract of this code from the moment its data has the form below, until it is deleted; the "
-          "code of the account must be this one.",
-          "**Начало.** Ответы — о контракте с этим кодом, начиная с данных того вида, что ниже, и до его удаления; код счёта должен быть именно этот."),
+        T("**Money that is stuck.** Whether the owner can always get it out was not checked.",
+          "**Застрявшие деньги.** Всегда ли владелец сможет их забрать, не проверено."),
+        T("**Other contracts, prices, sums.** Whether the contracts it talks to are sound, and whether it counts rightly, was not checked.",
+          "**Другие контракты, цены, суммы.** Исправны ли контракты, с которыми он общается, и верно ли он считает, не проверено."),
+        T("**The start.** The answers hold of an account with exactly this code, whose data had the form described in the details at the start, until it is deleted.",
+          "**Начало.** Ответы верны для счёта с этим самым кодом, данные которого вначале имели вид, описанный в подробностях, и до его удаления."),
     ]
