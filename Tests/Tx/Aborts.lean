@@ -102,6 +102,12 @@ def abortCases (cfg0 : Cell) (versions : List Nat) : Array TxCase := Id.run do
     out := out.push { x.case "" (Cov.active Cov.accept) level1 cfg31 with name := s!"v{v}/abort/config-first/message" }
     out := out.push { x.case "" level1 (Cov.intMsgX (Cov.stdA 0 Cov.a1) 100000000) cfg31 with name := s!"v{v}/abort/config-first/account" }
     out := out.push { x.tt "" level1 (config := cfg31) with name := s!"v{v}/abort/config-first/tick" }
+    -- a bounce whose fee (a price of 2^63) does not serialize, of a message with a malformed dictionary of currencies: the currencies
+    -- are taken from the balance first (3466)
+    let dear := withParam x.cfg 25 (Configs.msgPrices (2 ^ 63) 0 0 0 0 0)
+    let badExtra := Cell.mkOrdinary (#[false, false, true, true] ++ natToBits 7 20) #[]
+    out := out.push { x.case "" (Cov.active (asm [.tonEnvOp .accept, .throw 5]))
+      (intMsg 0 Cov.a1 100000000 true none #[] (extra := some badExtra)) dear with name := s!"v{v}/abort/bounce-extra" }
     for (aborts, c) in deepCases x ++ badSpecialCases x do
       if aborts then out := out.push { c with name := s!"v{v}/abort/{(c.name.splitOn "cov/")[1]!}" }
     -- from version 10 a reserve with mode 4 reads the grams of `original_balance`, null if the message has an amount of a
