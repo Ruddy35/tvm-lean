@@ -218,6 +218,8 @@ lean_lib TvmLeanTests where
     `Tests.Harness.Gen.SharedCells,
     `Tests.Harness.Gen.DictShape,
     `Tests.Harness.Gen.LibraryNodes,
+    `Tests.Harness.Gen.Addresses,
+    `Tests.Harness.Gen.Digits,
     `Tests.Harness.Gen.VmCore,
     `Tests.Harness.Gen.Dict,
     `Tests.Harness.Gen.CellDepth,

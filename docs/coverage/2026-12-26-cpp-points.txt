@@ -1,0 +1,1760 @@
+# Every outcome of a decision and every function no input of ours takes in the C++ of the VM and in transaction.cpp (docs/audit/coverage-cpp.md):
+# tools/coverage/functions.py --reasons tools/coverage/reasons.tsv --counts, 2026-12-26. "line  taken/all  [class]  source  [how often each outcome]"
+crypto/block/transaction.cpp
+  never entered [other] block::ComputePhaseConfig::lookup_library(td::BitPtrGen<unsigned char const>) const  109-110
+  never entered [other] block::Account::set_address(int, td::BitPtrGen<unsigned char const>)  127-130
+  block::Account::set_addr_rewrite_length(int)
+      141    2/4 [emulator] if (new_length < 0 || new_length > 30) {   [156927, 0, 0, 156927]
+      144    1/2 [emulator] if (addr_rewrite_length_set) {   [0, 156927]
+  block::Account::check_addr_rewrite_length(int) const
+      161    5/6 [guard] return addr_rewrite_length_set ? (length == addr_rewrite_length) : (length >= 0 && length <= 30);   [2399, 6874, 6874, 0, 6787, 87]
+  block::Account::parse_maybe_anycast(vm::CellSlice&)
+      175    1/2 [guard] if (t < 0) {   [0, 153568]
+      182    1/2 [guard] && depth                                         // { depth >= 1 }   [1690, 0]
+      183    3/4 [guard] && cs.fetch_bits_to(addr_rewrite.bits(), depth)  // rewrite_pfx:(bits depth)   [1690, 1690, 1690, 0]
+      184    3/5 [guard] && set_addr_rewrite_length(depth);   [1690, 0, 1690, 1690, 0]
+  block::Account::store_maybe_anycast(vm::CellBuilder&) const
+      195    3/4 [guard] if (!addr_rewrite_length_set || !addr_rewrite_length) {   [5049, 0, 2946, 2103]
+      199    1/2 [room] && cb.store_uint_leq(30, addr_rewrite_length)                      // depth:(#<= 30)   [2103, 0]
+      200    2/4 [room] && cb.store_bits_bool(addr_rewrite.cbits(), addr_rewrite_length);  // rewrite_pfx:(bits depth)   [2103, 0, 2103, 0]
+  block::Account::unpack_address(vm::CellSlice&)
+      213    2/3 [guard] switch (addr_tag) {   [153568, 6, 0]
+      215   7/11 [guard] if (!(addr_cs.advance(2) && parse_maybe_anycast(addr_cs) && addr_cs.fetch_int_to(8, new_wc) &&   [153568, 153568, 0, 153568, 153568, 0, 153568, 153568, 0, 0, 153568]
+      216    4/6 [guard] addr_cs.fetch_bits_to(addr_orig.bits(), 256) && addr_cs.empty_ext())) {   [153568, 153568, 153568, 0, 0, 153568]
+      227    1/2 [emulator] if (new_wc == ton::workchainInvalid) {   [0, 153568]
+      230    1/2 [emulator] if (workchain == ton::workchainInvalid) {   [0, 153568]
+      237    2/3 [guard] if (new_addr != addr) {   [1690, 0, 1690]
+      243    2/3 [guard] } else if (addr != addr_orig) {   [151878, 0, 151878]
+      248    1/2 [guard] if (workchain != new_wc) {   [0, 153568]
+  block::Account::unpack_storage_info(vm::CellSlice&)
+      272   7/13 [guard] if (!tlb::unpack_exact(cs, info) || !tlb::csr_unpack(info.used, used)) {   [153568, 153568, 0, 153568, 153568, 0, 153568, 153568, 0, 0, 153568, 0, 0]
+      286    3/6 [guard] if (due_payment.is_null() || !cs2.empty_ext()) {   [25885, 0, 0, 25885, 0, 25885]
+  block::Account::unpack_state(vm::CellSlice&)
+      311    2/3 [guard] if (!tlb::unpack_exact(cs, state)) {   [134580, 0, 134580]
+      320    1/2 [guard] if (z < 0) {   [0, 14288]
+  block::Account::compute_my_addr(bool)
+      341    7/8 [guard] if (!force && my_addr.not_null() && my_addr_exact.not_null()) {   [153568, 3359, 153568, 0, 151878, 1690, 151878, 5049]
+      344    1/2 [emulator] if (workchain == ton::workchainInvalid) {   [0, 5049]
+      350    3/4 [guard] if (workchain >= -128 && workchain < 127) {   [5049, 0, 5027, 22]
+      351    2/3 [room] if (!(cb.store_long_bool(2, 2)                             // addr_std$10   [5027, 5027, 0]
+      352    2/3 [room] && store_maybe_anycast(cb)                           // anycast:(Maybe Anycast)   [5027, 5027, 0]
+      353    2/3 [room] && cb.store_long_rchk_bool(workchain, 8)             // workchain_id:int8   [5027, 5027, 0]
+      354    2/3 [room] && cb.store_bits_bool(addr_orig)                     // addr:bits256   [5027, 5027, 0]
+      355   5/10 [room] && cb.finalize_to(cell) && cb.store_long_bool(4, 3)  // addr_std$10 anycast:(Maybe Anycast)   [5027, 5027, 0, 5027, 5027, 0, 0, 5027, 0, 0]
+      356    2/3 [room] && cb.store_long_rchk_bool(workchain, 8)             // workchain_id:int8   [5027, 5027, 0]
+      357    2/3 [room] && cb.store_bits_bool(addr)                          // addr:bits256   [5027, 5027, 0]
+      358    4/9 [room] && cb.finalize_to(cell2))) {   [5027, 0, 5027, 5027, 0, 5027, 0, 0, 0]
+      362    2/3 [room] if (!(cb.store_long_bool(3, 2)                             // addr_var$11   [22, 22, 0]
+      363    2/3 [room] && store_maybe_anycast(cb)                           // anycast:(Maybe Anycast)   [22, 22, 0]
+      364    2/3 [room] && cb.store_long_bool(256, 9)                        // addr_len:(## 9)   [22, 22, 0]
+      365    2/3 [room] && cb.store_long_rchk_bool(workchain, 32)            // workchain_id:int32   [22, 22, 0]
+      366    2/3 [room] && cb.store_bits_bool(addr_orig)                     // addr:(bits addr_len)   [22, 22, 0]
+      367   5/10 [room] && cb.finalize_to(cell) && cb.store_long_bool(6, 3)  // addr_var$11 anycast:(Maybe Anycast)   [22, 22, 0, 22, 22, 0, 0, 22, 0, 0]
+      368    2/3 [room] && cb.store_long_bool(256, 9)                        // addr_len:(## 9)   [22, 22, 0]
+      369    2/3 [room] && cb.store_long_rchk_bool(workchain, 32)            // workchain_id:int32   [22, 22, 0]
+      370    2/3 [room] && cb.store_bits_bool(addr)                          // addr:(bits addr_len)   [22, 22, 0]
+      371    4/9 [room] && cb.finalize_to(cell2))) {   [22, 0, 22, 22, 0, 22, 0, 0, 0]
+  block::Account::recompute_tmp_addr(td::Ref<vm::CellSlice>&, int, td::BitPtrGen<unsigned char const>) const
+      393    5/6 [guard] if (!fixed_prefix_length && my_addr_exact.not_null()) {   [3241, 429, 3241, 0, 3241, 429]
+      397    2/6 [guard] if (fixed_prefix_length == addr_rewrite_length && my_addr.not_null()) {   [0, 429, 0, 0, 0, 429]
+      401    2/4 [guard] if (fixed_prefix_length < 0 || fixed_prefix_length > 30) {   [429, 0, 0, 429]
+      405    3/4 [guard] bool std = (workchain >= -128 && workchain < 128);   [429, 0, 412, 17]
+      406    4/5 [room] if (!cb.store_long_bool(std ? 2 : 3, 2)) {  // addr_std$10 or addr_var$11   [412, 17, 429, 0, 429]
+      409    1/2 [guard] if (!fixed_prefix_length) {   [0, 429]
+      413    3/5 [room] } else if (!(cb.store_bool_bool(true)                                     // just$1   [429, 429, 0, 0, 429]
+      414    2/3 [room] && cb.store_long_bool(fixed_prefix_length, 5)                // depth:(#<= 30)   [429, 429, 0]
+      415    3/4 [room] && cb.store_bits_bool(addr.bits(), fixed_prefix_length))) {  // rewrite_pfx:(bits depth)   [429, 429, 0, 429]
+      419    2/3 [room] if (!cb.store_long_rchk_bool(workchain, 8)) {  // workchain:int8   [412, 0, 412]
+      422    3/5 [room] } else if (!(cb.store_long_bool(256, 9)                // addr_len:(## 9)   [17, 17, 0, 0, 17]
+      423    2/3 [room] && cb.store_long_bool(workchain, 32))) {  // workchain:int32   [17, 0, 17]
+      428   8/14 [room] && cb.store_bits_bool(addr.bits() + fixed_prefix_length, 256 - fixed_prefix_length) && cb.finalize_to(cell) &&   [429, 429, 0, 429, 429, 429, 0, 429, 429, 0, 429, 0,
+  block::Account::init_rewrite_addr(int, td::BitPtrGen<unsigned char const>)
+      441    3/6 [emulator] if (addr_rewrite_length_set || !set_addr_rewrite_length(rewrite_length)) {   [3359, 0, 0, 3359, 0, 3359]
+  block::Account::unpack(td::Ref<vm::CellSlice>, unsigned int, bool)
+      463    1/2 [emulator] if (shard_account.is_null()) {   [0, 157575]
+      467    1/2 [print] if (verbosity > 2) {   [0, 157575]
+  auto block::Account::unpack(td::Ref<vm::CellSlice>, unsigned int, bool)::{lambda(auto:1&)#1}::operator()<td::StringBuilder>(td::StringBuilder&) const
+      468      - [print] FLOG(INFO) {   []
+      474  10/14 [print] if (!(block::tlb::t_ShardAccount.validate_csr(shard_account) && tlb::unpack_exact(shard_account.write(), acc_info))) {   [157575, 157575, 153574, 4001, 153574, 15357
+      484    2/3 [print] if (block::gen::t_Account.get_tag(acc_cs) == block::gen::Account::account_none) {   [153574, 0, 153574]
+      490   8/10 [print] if (!(tlb::unpack_exact(acc_cs, acc) && (my_addr = acc.addr).not_null() && unpack_address(acc.addr.write()) &&   [153574, 153574, 0, 153574, 153574, 0, 153574, 15357
+      491    5/7 [print] compute_my_addr() && unpack_storage_info(acc.storage_stat.write()) &&   [153568, 153568, 0, 153568, 153568, 153568, 0]
+      492    6/9 [print] tlb::csr_unpack(this->storage = std::move(acc.storage), storage) &&   [153568, 153568, 153568, 153568, 0, 475, 153099, 0, 0]
+      493   8/11 [print] std::max(storage.last_trans_lt, 1ULL) > acc_info.last_trans_lt && balance.unpack(std::move(storage.balance)))) {   [153099, 469, 153099, 0, 153099, 153099, 475, 1535
+      498    5/6 [print] switch (block::gen::t_AccountState.get_tag(*storage.state)) {   [153099, 153099, 8225, 10294, 134580, 0]
+      506    2/3 [print] if (!storage.state->have(2 + 256)) {   [10294, 0, 10294]
+      513    3/4 [print] if (storage.state.write().fetch_ulong(1) != 1) {   [134580, 134580, 0, 134580]
+      517    3/4 [print] if (!unpack_state(storage.state.write())) {   [134580, 134580, 0, 134580]
+  block::Account::init_new(unsigned int)
+      540    1/2 [emulator] if (workchain == ton::workchainInvalid) {   [0, 7160]
+      553    1/2 [emulator] if (my_addr_exact.is_null()) {   [7160, 0]
+      566    1/2 [emulator] if (my_addr.is_null()) {   [7160, 0]
+      569    1/2 [emulator] if (total_state.is_null()) {   [7160, 0]
+  block::storage_without_extra_currencies(td::Ref<vm::CellSlice>)
+      592    3/4 [guard] if (!block::gen::csr_unpack(storage_cs, rec)) {   [94319, 94319, 0, 94319]
+      598    3/4 [guard] if (!block::gen::csr_unpack(rec.balance, balance)) {   [26438, 26438, 0, 26438]
+      603    2/3 [room] if (!block::gen::csr_pack(rec.balance, balance)) {   [26438, 0, 26438]
+      609    2/3 [room] if (!block::gen::csr_pack(result, rec)) {   [94319, 0, 94319]
+  never entered [other] block::Account::compute_account_storage_dict() const  623-650
+  never entered [other] block::Account::init_account_storage_stat(td::Ref<vm::Cell>)  663-692
+  block::Account::deactivate()
+      714    1/2 [emulator] if (status == acc_active) {   [0, 18488]
+      731    4/6 [emulator] if (status == acc_nonexist && !balance.is_zero()) {   [2254, 16234, 0, 2254, 0, 18488]
+  never entered [other] block::Account::belongs_to_shard(ton::ShardIdFull) const  744-745
+  block::StoragePrices::compute_storage_fees(unsigned int, std::vector<block::StoragePrices, std::allocator<block::StoragePrices> > const&, block::StorageUsed const&, unsigned int, bool, boo
+      791  11/12 [guard] if (now <= last_paid || !last_paid || is_special || pricing.empty() || now <= pricing[0].valid_since) {   [131740, 13487, 118007, 13733, 113188, 4819, 113188, 0, 6,
+      805    1/2 [guard] if (upto < valid_until) {   [113816, 0]
+      807    3/4 [guard] if (!add_partial_storage_payment(total.unique_write(), valid_until - upto, pricing[i], storage_used,   [113816, 113816, 0, 113816]
+  block::transaction::Transaction::unpack_input_msg(bool, block::ActionPhaseConfig const*)
+      877    3/6 [guard] if (in_msg.is_null() || in_msg_type) {   [149919, 0, 0, 149919, 0, 149919]
+      880    1/2 [print] if (verbosity > 2) {   [0, 149919]
+  auto block::transaction::Transaction::unpack_input_msg(bool, block::ActionPhaseConfig const*)::{lambda(auto:1&)#1}::operator()<td::StringBuilder>(td::StringBuilder&) const
+      881      - [print] FLOG(INFO) {   []
+      891  11/13 [print] if (!(tlb::unpack(cs, in_msg_info) && msg_balance_remaining.unpack(in_msg_info.value))) {   [114033, 111142, 2891, 111142, 111142, 39, 111103, 111142, 2891, 2930, 11
+      894    3/4 [print] if (in_msg_info.ihr_disabled && ihr_delivered) {   [110852, 251, 0, 110852]
+      915    1/2 [print] if (ihr_delivered) {   [0, 111067]
+      999    5/6 [print] if (!(cs.advance(2) && block::gen::t_StateInit.fetch_to(cs, state_init) &&   [658, 658, 0, 658, 556, 102]
+     1000   8/14 [print] cb.append_cellslice_bool(std::move(state_init)) && cb.finalize_to(in_msg_state) &&   [556, 556, 0, 556, 556, 0, 556, 102, 126, 532, 0, 0, 0, 0]
+     1008    5/6 [print] if (!(cs.advance(2) && cs.fetch_ref_to(in_msg_state) &&   [20502, 20502, 0, 20502, 20390, 112]
+  block::transaction::Transaction::prepare_storage_phase(block::StoragePhaseConfig const&, bool, bool)
+     1061   6/12 [guard] if (to_pay.not_null() && sgn(to_pay) < 0) {   [145227, 0, 145227, 145227, 0, 145227, 145227, 0, 0, 145227, 0, 0]
+     1067   8/12 [emulator] if (to_pay.is_null() || sgn(to_pay) == 0) {   [145227, 0, 145227, 145227, 25669, 119558, 145227, 0, 25669, 119558, 0, 0]
+     1076   6/19 [emulator] } else if (acc_status == Account::acc_frozen && !force_collect && to_pay < cfg.delete_due_limit) {   [2141, 12171, 0, 2141, 0, 0, 0, 0, 0, 0, 14312, 0, 14312, 0,
+     1086    2/3 [guard] switch (acc_status) {   [3600, 10698, 0]
+     1089  11/17 [guard] if (total_due > cfg.delete_due_limit && balance.extra.is_null()) {   [3600, 3600, 3600, 2259, 1341, 902, 1357, 3600, 0, 3600, 0, 902, 2698, 0, 0, 0, 0]
+     1097    1/2 [guard] if (balance.extra.not_null()) {   [0, 902]
+     1117  13/17 [guard] if (adjust_msg_value && msg_balance_remaining.grams > balance.grams) {   [56319, 88908, 56319, 56319, 56319, 11312, 45007, 56319, 88908, 56319, 88908, 11312, 133915,
+  block::transaction::Transaction::prepare_credit_phase()
+     1144    1/2 [guard] if (!msg_balance_remaining.is_valid()) {   [0, 108993]
+  block::ComputePhaseConfig::parse_GasLimitsPrices(td::Ref<vm::Cell>, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&)
+     1170    1/2 [guard] return cell.not_null() &&   [159991, 0]
+  block::ComputePhaseConfig::parse_GasLimitsPrices(td::Ref<vm::CellSlice>, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&)
+     1185    1/2 [guard] if (cs.is_null()) {   [0, 159991]
+  block::ComputePhaseConfig::gas_bought_for(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >) const
+     1295   6/12 [guard] if (nanograms.is_null() || sgn(nanograms) < 0) {   [254755, 0, 254755, 254755, 0, 254755, 254755, 0, 0, 254755, 0, 0]
+  block::transaction::Transaction::gas_bought_for(block::ComputePhaseConfig const&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >)
+     1401      - [print] << gas_limit;   []
+     1404   6/12 [guard] if (nanograms.is_null() || sgn(nanograms) < 0) {   [56, 0, 56, 56, 0, 56, 56, 0, 0, 56, 0, 0]
+  block::transaction::Transaction::compute_gas_limits(block::ComputePhase&, block::ComputePhaseConfig const&)
+     1442  10/12 [guard] if (trans_type == tr_ord && !block::tlb::t_Message.is_internal(in_msg)) {   [128945, 7574, 128945, 128945, 26899, 102046, 128945, 7574, 26899, 109620, 0, 0]
+  block::transaction::Transaction::prepare_vm_stack(block::ComputePhase&)
+     1465    2/3 [emulator] switch (trans_type) {   [7169, 105027, 0]
+     1480      - [emulator] default:   []
+     1482      - [guard] return {};   []
+  block::transaction::Transaction::prepare_vm_c7(block::ComputePhaseConfig const&) const
+     1523   7/10 [guard] if (!(prepare_rand_seed(rand_seed, cfg) && rand_seed_int.unique_write().import_bits(rand_seed.cbits(), 256, false))) {   [112196, 112196, 0, 112196, 112196, 112196,
+     1536      - [guard] balance.as_vm_tuple(),                    //   balance_remaining:[Integer (Maybe Cell)]   []
+     1563    4/6 [guard] tuple.push_back(due_payment.not_null() ? due_payment : td::zero_refint());  // due_payment:Integer   [70422, 0, 70422, 0, 70422, 70422]
+     1565   8/10 [guard] ? vm::StackEntry(td::make_refint(compute_phase->precompiled_gas_usage.value()))   [739, 69683, 739, 739, 739, 69683, 739, 69683, 0, 0]
+  block::transaction::Transaction::prepare_in_msg_params_tuple(block::gen::CommonMsgInfo::Record_int_msg_info const*, td::Ref<vm::Cell> const&, block::CurrencyCollection const&)
+     1599   9/11 [guard] in_msg_params[3] = info->fwd_fee.is_null() ? td::zero_refint() : tlb::t_Grams.as_integer(info->fwd_fee);  // fwd_fee   [8539, 27738, 8539, 27738, 27738, 36277, 36277
+     1605    5/7 [guard] in_msg_params[7] = msg_balance_remaining.is_valid() ? msg_balance_remaining.grams : td::zero_refint();  // value   [36277, 36277, 0, 36277, 0, 36277, 36277]
+     1606   5/10 [guard] in_msg_params[8] = msg_balance_remaining.is_valid() ? vm::StackEntry::maybe(msg_balance_remaining.extra)   [36277, 36277, 0, 36277, 36277, 0, 36277, 0, 0, 0]
+  block::transaction::Transaction::unpack_msg_state(block::ComputePhaseConfig const&, bool)
+     1656   6/12 [guard] if (in_msg_state.is_null() || !tlb::unpack_cell(in_msg_state, state)) {   [12837, 0, 12837, 12837, 0, 12837, 12837, 0, 0, 12837, 0, 0]
+     1674    1/2 [guard] if (z < 0) {   [0, 1879]
+  block::transaction::Transaction::check_in_msg_state_hash(block::ComputePhaseConfig const&)
+     1740   2/34 [room] FAIL_UNLESS(new_fixed_prefix_length >= 0 && new_fixed_prefix_length < 32);   [6787, 0, 0, 6787, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+  never entered [other] block::transaction::Transaction::run_precompiled_contract(block::ComputePhaseConfig const&, block::precompiled::PrecompiledSmartContract&)  1764-1798
+  never entered [print] auto block::transaction::Transaction::run_precompiled_contract(block::ComputePhaseConfig const&, block::precompiled::PrecompiledSmartContract&)::{lambda(auto:1&)#1}::
+  block::transaction::Transaction::prepare_compute_phase(block::ComputePhaseConfig const&)
+     1858    2/3 [guard] if (!compute_gas_limits(cp, cfg)) {   [136519, 0, 136519]
+     1901      - [print] << cfg.size_limits.max_acc_fixed_prefix_length << ")";   []
+     1947    2/9 [other] if (impl != nullptr && !cfg.dont_run_precompiled_ && impl->required_version() <= cfg.global_version) {   [0, 937, 0, 0, 0, 0, 0, 0, 937]
+     1961    1/2 [guard] if (stack.is_null()) {   [0, 112196]
+     1971    1/2 [guard] if (cfg.with_vm_log) {   [112196, 0]
+     1973    1/2 [print] if (cfg.vm_log_verbosity > 4) {   [0, 112196]
+     1975    1/2 [print] } else if (cfg.vm_log_verbosity > 0) {   [0, 112196]
+     1981    1/2 [print] if (cfg.vm_log_verbosity > 1) {   [0, 112196]
+     2033      - [print] << ", limit=" << gas.gas_limit << ", credit=" << gas.gas_credit;   []
+     2035      - [print] << ", time=" << time_tvm.real << "s, cpu_time=" << time_tvm.cpu;   []
+     2036    1/2 [print] if (logger != nullptr) {   [112078, 0]
+     2043    1/2 [print] if (verbosity > 2) {   [0, 67693]
+  auto block::transaction::Transaction::prepare_compute_phase(block::ComputePhaseConfig const&)::{lambda(auto:1&)#1}::operator()<td::StringBuilder>(td::StringBuilder&) const
+     2044      - [print] FLOG(INFO) {   []
+     2070      - [print] << cp.gas_used << " /2^16 ; price=" << cfg.gas_price << "; flat rate=[" << cfg.flat_gas_price << " for "   [0, 0, 0, 0, 0, 0]
+  block::transaction::Transaction::prepare_action_phase(block::ActionPhaseConfig const&)
+     2088    3/6 [guard] if (!compute_phase || !compute_phase->success) {   [67693, 0, 0, 67693, 0, 67693]
+  block::transaction::Transaction::prepare_action_phase(block::ActionPhaseConfig const&)::{lambda()#1}::operator()() const
+     2115    2/3 [guard] if (S.code() != AccountStorageStat::errorcode_limits_exceeded) {   [88, 0, 88]
+     2177    1/2 [guard] if (!special) {   [1495, 0]
+     2184    3/4 [guard] } else if ((mode & 16) && cfg.bounce_on_fail_enabled) {   [282, 507, 282, 0]
+     2209    4/5 [guard] switch (tag) {   [2018, 40033, 6352, 2645, 0]
+     2235    3/4 [guard] if (err_code == -1 || err_code == 34) {   [7540, 5551, 0, 7540]
+     2243    2/3 [guard] if (enforce_state_limits() == -1) {   [13091, 0, 13091]
+     2271    1/2 [guard] if (res == -1) {   [0, 52216]
+     2280    1/2 [guard] if (cfg.action_fine_enabled) {   [32, 0]
+     2297   6/37 [room] FAIL_UNLESS(cfg.extra_currency_v2 ? ap.remaining_balance.grams->sgn() == 0 : ap.remaining_balance.is_zero());   [446, 732, 446, 446, 732, 0, 1178, 0, 0, 0, 0, 0, 0, 0
+  block::transaction::Transaction::try_action_set_code(vm::CellSlice&, block::ActionPhase&, block::ActionPhaseConfig const&)
+     2321    2/3 [guard] if (!tlb::unpack_exact(cs, rec)) {   [2018, 0, 2018]
+  block::transaction::Transaction::try_action_change_library(vm::CellSlice&, block::ActionPhase&, block::ActionPhaseConfig const&)
+     2346    2/3 [guard] if (!tlb::unpack_exact(cs, rec)) {   [2645, 0, 2645]
+     2373   7/40 [room] FAIL_UNLESS_ERRCODE(rec.libref.write().fetch_ulong(1) == 0 && rec.libref.write().fetch_bits_to(hash),   [458, 458, 458, 0, 458, 458, 0, 458, 0, 458, 0, 0, 0, 0, 0, 0,
+     2406   6/42 [room] FAIL_UNLESS_ERRCODE(cb.store_bool_bool(rec.mode >> 1) && cb.store_ref_bool(std::move(lib_ref)),   [1523, 1523, 0, 1523, 0, 1523, 1523, 0, 0, 1523, 0, 0, 0, 0, 0, 0, 0
+  never entered [other] block::MsgPrices::get_next_part(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >) const  2507-2508
+  block::transaction::Transaction::check_replace_src_addr(td::Ref<vm::CellSlice>&) const
+     2521    5/6 [guard] if (!t && src_addr->size_ext() == 2) {   [36763, 781, 36763, 0, 36763, 781]
+  block::transaction::Transaction::check_rewrite_dest_addr(td::Ref<vm::CellSlice>&, block::ActionPhaseConfig const&, bool*, bool) const
+     2553    1/2 [guard] if (is_mc) {   [1954, 0]
+     2564    3/4 [guard] if (!tlb::csr_unpack(dest_addr, rec)) {   [2139, 2139, 0, 2139]
+     2573    1/2 [guard] } else if (tag == block::gen::MsgAddressInt::addr_std) {   [59282, 0]
+     2575    3/4 [guard] if (!tlb::csr_unpack(dest_addr, recs)) {   [59282, 59282, 0, 59282]
+     2605      - [print] << rec.workchain_id;   []
+     2619    2/4 [guard] if (d <= 0 || d > 30) {   [687, 0, 0, 687]
+     2634    1/2 [guard] if (is_mc) {   [58271, 0]
+  block::transaction::Transaction::try_action_send_msg(vm::CellSlice const&, block::ActionPhase&, block::ActionPhaseConfig const&, int)
+     2678    2/3 [guard] if (!tlb::unpack_exact(cs, act_rec)) {   [41548, 0, 41548]
+  block::transaction::Transaction::try_action_send_msg(vm::CellSlice const&, block::ActionPhase&, block::ActionPhaseConfig const&, int)::{lambda(int)#1}::operator()(int) const
+     2701    3/4 [guard] if (!tlb::type_unpack_cell(act_rec.out_msg, block::gen::t_MessageRelaxed_Any, msg)) {   [39793, 39793, 0, 39793]
+     2748    3/4 [guard] if (!tlb::csr_unpack(msg.info, erec)) {   [2180, 2180, 0, 2180]
+     2763  11/18 [guard] if (!tlb::csr_unpack(msg.info, info) || !block::tlb::t_CurrencyCollection.validate_csr(info.value)) {   [37408, 37408, 37408, 0, 37408, 37408, 1552, 35856, 37408, 0,
+     2770   5/10 [guard] ihr_fee = cfg.global_version >= 12 ? td::zero_refint() : tlb::t_Grams.as_integer(info.extra_flags);   [0, 16914, 0, 16914, 16914, 16914, 16914, 0, 0, 0]
+     2780  19/27 [guard] if (extra_flags.is_null() || td::cmp(extra_flags & td::make_refint(3), extra_flags) != 0) {   [10615, 28, 10615, 10615, 10615, 10615, 10615, 228, 10387, 10615, 28, 1
+     2807    3/4 [guard] if (!value.unpack(info.value)) {   [11764, 11764, 0, 11764]
+     2830    3/4 [guard] if (!block::tlb::t_CurrencyCollection.validate_csr(info.value)) {   [9002, 9002, 0, 9002]
+     2842    1/2 [emulator] if (compute_phase) {   [3686, 0]
+  block::transaction::Transaction::try_action_send_msg(vm::CellSlice const&, block::ActionPhase&, block::ActionPhaseConfig const&, int)::{lambda()#1}::operator()() const
+     2926    3/4 [guard] if (!block::tlb::t_CurrencyCollection.validate_csr(info.value)) {   [31603, 31603, 0, 31603]
+     2957    1/2 [emulator] if (compute_phase) {   [4874, 0]
+     2978      - [print] << fees_total;   []
+     2994    5/7 [guard] if (cfg.extra_currency_v2 && !req.check_extra_currency_limit(cfg.size_limits.max_msg_extra_currencies)) {   [10274, 17528, 10274, 0, 10274, 0, 27802]
+     3008    5/6 [guard] if (ap.remaining_balance.extra.not_null() || req.extra.not_null()) {   [24439, 2459, 0, 24439, 2459, 24439]
+     3082    1/2 [guard] if (redoing == 2) {   [0, 7]
+  auto block::transaction::Transaction::try_action_send_msg(vm::CellSlice const&, block::ActionPhase&, block::ActionPhaseConfig const&, int)::{lambda(auto:1&)#1}::operator()<td::StringBuilde
+     3115      - [print] block::gen::t_Message_Any.print_ref(sb, new_msg);   []
+     3121    1/2 [print] if (verbosity > 2) {   [0, 27135]
+  auto block::transaction::Transaction::try_action_send_msg(vm::CellSlice const&, block::ActionPhase&, block::ActionPhaseConfig const&, int)::{lambda(auto:1&)#2}::operator()<td::StringBuilde
+     3122      - [print] FLOG(INFO) {   []
+  block::transaction::Transaction::try_action_reserve_currency(vm::CellSlice&, block::ActionPhase&, block::ActionPhaseConfig const&)
+     3165    2/3 [guard] if (!tlb::unpack_exact(cs, rec)) {   [6352, 0, 6352]
+     3206  11/13 [guard] if (!reserve.is_valid() || td::sgn(reserve.grams) < 0) {   [4922, 4717, 205, 4717, 4717, 39, 4678, 4717, 205, 244, 4678, 0, 0]
+     3212    2/3 [guard] if (!reserve.clamp(ap.remaining_balance)) {   [864, 0, 864]
+     3228      - [print] << " available";   []
+  never entered [other] block::transaction::get_public_libraries_diff_count(td::Ref<vm::Cell> const&, td::Ref<vm::Cell> const&)  3279-3283
+  never entered [other] block::transaction::get_public_libraries_diff_count(td::Ref<vm::Cell> const&, td::Ref<vm::Cell> const&)::{lambda(td::BitPtrGen<unsigned char const>, int, td::Ref<vm::
+  block::transaction::Transaction::check_state_limits(block::SizeLimitsConfig const&, int, bool)::{lambda(td::Ref<vm::Cell> const&, td::Ref<vm::Cell> const&)#1}::operator()(td::Ref<vm::Cell>
+     3319    5/7 [emulator] if (is_account_stat && account.account_storage_stat) {   [23649, 9655, 23649, 0, 23649, 0, 33304]
+  block::transaction::Transaction::check_state_limits(block::SizeLimitsConfig const&, int, bool)::{lambda()#1}::operator()() const
+     3325      - [guard] SCOPE_EXIT {   []
+     3331    5/6 [guard] if (is_account_stat && compute_phase) {   [23649, 9655, 23649, 0, 23649, 9655]
+  block::transaction::Transaction::prepare_bounce_phase(block::ActionPhaseConfig const&)
+     3374    3/6 [guard] if (in_msg.is_null() || !bounce_enabled) {   [26421, 0, 0, 26421, 0, 26421]
+     3382   6/10 [guard] if (!(tlb::unpack(cs, info) && gen::t_Maybe_Either_StateInit_Ref_StateInit.skip(cs) && cs.have(1) &&   [26421, 26421, 0, 26421, 26421, 0, 26421, 0, 0, 26421]
+     3453    5/6 [guard] if (compute_phase && compute_phase->gas_fees.not_null()) {   [26292, 0, 13917, 12375, 13917, 12375]
+     3456    5/6 [guard] if (action_phase && action_phase->action_fine.not_null()) {   [692, 25600, 692, 0, 692, 25600]
+     3459   7/10 [guard] if ((msg_balance.grams < 0) ||   [26292, 26292, 26084, 208, 26292, 0, 9647, 16645, 0, 0]
+     3490   5/38 [room] FAIL_UNLESS(cb.store_bool_bool(false) && cb.append_builder_bool(body));   [16222, 16222, 0, 16222, 0, 16222, 0, 16222, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+     3493   5/38 [room] FAIL_UNLESS(cb.store_bool_bool(true) && cb.store_builder_ref_bool(std::move(body)));   [53, 53, 0, 53, 0, 53, 0, 53, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+     3496    1/2 [print] if (verbosity > 2) {   [0, 16275]
+  auto block::transaction::Transaction::prepare_bounce_phase(block::ActionPhaseConfig const&)::{lambda(auto:1&)#1}::operator()<td::StringBuilder>(td::StringBuilder&) const
+     3497      - [print] FLOG(INFO) {   []
+  block::Account::store_acc_status(vm::CellBuilder&, int) const
+     3524    4/5 [emulator] switch (acc_status) {   [7600, 11401, 18494, 208835, 0]
+     3538      - [emulator] default:   []
+  block::transaction::Transaction::compute_state(block::SerializeConfig const&)
+     3553    1/2 [guard] if (new_total_state.not_null()) {   [0, 125600]
+     3582   5/36 [room] FAIL_UNLESS(fixed_prefix_length ? cb2.store_long_bool(fixed_prefix_length + 32, 6)  // _ ... = StateInit   [57, 6266, 57, 6266, 0, 6323, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+     3584   5/36 [room] FAIL_UNLESS(ticktock ? cb2.store_long_bool(ticktock | 4, 3)   [1193, 5130, 1193, 5130, 0, 6323, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+     3586  13/56 [room] FAIL_UNLESS(cb2.store_maybe_ref(new_code) && cb2.store_maybe_ref(new_data) && cb2.store_maybe_ref(new_library));   [6323, 6323, 6323, 0, 6323, 6323, 6323, 0, 6323, 63
+     3590    1/2 [print] if (verbosity >= 3 * 1) {  // !!!DEBUG!!!   [0, 6323]
+  auto block::transaction::Transaction::compute_state(block::SerializeConfig const&)::{lambda(auto:1&)#1}::operator()<td::StringBuilder>(td::StringBuilder&) const
+     3591      - [print] FLOG(INFO) {   []
+     3612   3/36 [print] FAIL_UNLESS(acc_status == Account::acc_active && !was_frozen && !was_deleted);   [105869, 0, 105869, 0, 0, 105869, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+     3614   5/36 [print] FAIL_UNLESS(fixed_prefix_length ? cb.store_long_bool(fixed_prefix_length + 96, 7)  // account_active$1 _:StateInit   [945, 104924, 945, 104924, 0, 105869, 0, 0, 0, 0
+     3616   5/36 [print] FAIL_UNLESS(ticktock ? cb.store_long_bool(ticktock | 4, 3) : cb.store_long_bool(0, 1));  // special:(Maybe TickTock)   [10938, 94931, 10938, 94931, 0, 105869, 0, 0,
+     3617  13/56 [print] FAIL_UNLESS(cb.store_maybe_ref(new_code) && cb.store_maybe_ref(new_data) && cb.store_maybe_ref(new_library));   [105869, 105869, 105869, 0, 105869, 105869, 105869, 0
+     3634    1/2 [print] if (new_storage_for_stat.is_null()) {   [0, 48089]
+     3639    1/2 [print] if (old_storage_for_stat.is_null()) {   [0, 46230]
+     3643    1/2 [print] } else if (cfg.store_storage_dict_hash) {   [0, 74850]
+     3665    6/8 [print] if (!new_account_storage_stat && account.account_storage_stat) {   [47157, 23771, 23386, 23771, 0, 23771, 0, 47157]
+     3681    1/2 [print] if (S.is_error()) {   [0, 47157]
+     3692    1/2 [print] if (r_hash.is_error()) {   [0, 3420]
+     3699    2/3 [print] if (timer.elapsed() > 0.1) {   [47157, 0, 47157]
+     3719   8/12 [print] if (due_payment.not_null() && td::sgn(due_payment) != 0) {   [122889, 0, 122889, 122889, 15976, 106913, 122889, 0, 15976, 106913, 0, 0]
+     3720  16/43 [print] FAIL_UNLESS(cb.store_long_bool(1, 1) && block::tlb::t_Grams.store_integer_ref(cb, due_payment));   [15976, 15976, 0, 15976, 15976, 34, 15942, 15976, 0, 34, 15942, 34
+     3727    1/2 [print] if (verbosity > 2) {   [0, 122795]
+  auto block::transaction::Transaction::compute_state(block::SerializeConfig const&)::{lambda(auto:1&)#2}::operator()<td::StringBuilder>(td::StringBuilder&) const
+     3728      - [print] FLOG(INFO) {   []
+  block::transaction::Transaction::serialize(block::SerializeConfig const&)
+     3747    1/2 [guard] if (root.not_null()) {   [0, 125600]
+     3756    3/4 [room] if (!dict.set_ref(key, out_msgs[i], vm::Dictionary::SetMode::Add)) {   [41430, 41430, 0, 41430]
+     3761    2/3 [room] if (!(cb.store_long_bool(7, 4)                                             // transaction$0111   [123165, 123165, 0]
+     3762    2/3 [room] && cb.store_bits_bool(account.addr)                                  // account_addr:bits256   [123165, 123165, 0]
+     3763    2/3 [room] && cb.store_long_bool(start_lt)                                      // lt:uint64   [123165, 123165, 0]
+     3764    2/3 [room] && cb.store_bits_bool(account.last_trans_hash_)                      // prev_trans_hash:bits256   [123165, 123165, 0]
+     3765    2/3 [room] && cb.store_long_bool(account.last_trans_lt_, 64)                    // prev_trans_lt:uint64   [123165, 123165, 0]
+     3766    2/3 [room] && cb.store_long_bool(account.now_, 32)                              // now:uint32   [123165, 123165, 0]
+     3767    2/3 [room] && cb.store_ulong_rchk_bool(out_msgs.size(), 15)                     // outmsg_cnt:uint15   [123165, 123165, 0]
+     3768    2/3 [room] && account.store_acc_status(cb)                                      // orig_status:AccountStatus   [123165, 123165, 0]
+     3769    2/3 [room] && account.store_acc_status(cb, acc_status)                          // end_status:AccountStatus   [123165, 123165, 0]
+     3770    5/8 [room] && cb2.store_maybe_ref(in_msg)                                       // ^[ in_msg:(Maybe ^(Message Any)) ...   [123165, 123165, 123165, 0, 160, 123005, 0, 0]
+     3771    2/3 [room] && std::move(dict).append_dict_to_bool(cb2)                          //    out_msgs:(HashmapE 15 ^(Message Any))   [123165, 123165, 0]
+     3772   6/16 [room] && cb.store_ref_bool(cb2.finalize())                                 // ]   [123165, 123165, 123165, 0, 123165, 0, 123165, 0, 123165, 0, 0, 0, 0, 0, 0, 0]
+     3774    2/3 [room] && cb2.store_long_bool(0x72, 8)                                      //   update_hashes#72   [123005, 123005, 0]
+     3775    5/6 [room] && cb2.store_bits_bool(account.total_state->get_hash().bits(), 256)  //   old_hash:bits256   [123005, 123005, 123005, 123005, 123005, 0]
+     3776    5/6 [room] && cb2.store_bits_bool(new_total_state->get_hash().bits(), 256)      //   new_hash:bits256   [123005, 123005, 123005, 123005, 123005, 0]
+     3777  10/18 [room] && cb.store_ref_bool(cb2.finalize()))) {                             // state_update:^(HASH_UPDATE Account)   [123005, 123005, 0, 123005, 123005, 160, 123005, 160, 12
+     3781    2/3 [emulator] switch (trans_type) {   [8691, 114314, 0]
+     3787  37/96 [room] FAIL_UNLESS(cb2.store_long_bool(trans_type == tr_tick ? 2 : 3, 4)  // trans_tick_tock$000 is_tock:Bool   [4282, 4409, 8691, 8691, 0, 8691, 8691, 0, 8691, 8691, 0, 869
+     3821      - [guard] default:   []
+     3824    1/2 [print] if (verbosity >= 3 * 1) {   [0, 122729]
+  auto block::transaction::Transaction::serialize(block::SerializeConfig const&)::{lambda(auto:1&)#1}::operator()<td::StringBuilder>(td::StringBuilder&) const
+     3825      - [print] FLOG(INFO) {   []
+  auto block::transaction::Transaction::serialize(block::SerializeConfig const&)::{lambda(auto:1&)#2}::operator()<td::StringBuilder>(td::StringBuilder&) const
+     3837      - [print] vm::load_cell_slice(root).print_rec(sb);   []
+  auto block::transaction::Transaction::serialize(block::SerializeConfig const&)::{lambda(auto:1&)#3}::operator()<td::StringBuilder>(td::StringBuilder&) const
+     3846      - [print] vm::load_cell_slice(root).print_rec(sb);   []
+  block::transaction::Transaction::serialize_storage_phase(vm::CellBuilder&)
+     3864    1/2 [guard] if (!storage_phase) {   [0, 123005]
+     3870    1/2 [guard] if (sp.fees_collected.not_null()) {   [123005, 0]
+  block::transaction::Transaction::serialize_credit_phase(vm::CellBuilder&)
+     3894    1/2 [guard] if (!credit_phase) {   [0, 104775]
+     3899   7/11 [room] return block::store_Maybe_Grams_nz(cb, cp.due_fees_collected) && cp.credit.store(cb);   [104775, 104775, 104775, 0, 104775, 104708, 67, 104775, 0, 0, 0]
+  block::transaction::Transaction::serialize_compute_phase(vm::CellBuilder&)
+     3910    1/2 [guard] if (!compute_phase) {   [0, 122899]
+     3914    5/6 [guard] switch (cp.skip_reason) {   [5324, 2080, 20917, 8, 94570, 0]
+     3932    2/3 [room] && cb.store_long_bool(cp.success, 1)                       // success:Bool   [94570, 94570, 0]
+     3933    2/3 [room] && cb.store_long_bool(cp.msg_state_used, 1)                // msg_state_used:Bool   [94570, 94570, 0]
+     3934    2/3 [room] && cb.store_long_bool(cp.account_activated, 1)             // account_activated:Bool   [94570, 94570, 0]
+     3935    3/6 [room] && block::tlb::t_Grams.store_integer_ref(cb, cp.gas_fees)  // gas_fees:Grams   [94570, 94570, 94570, 0, 0, 0]
+     3938    2/3 [room] && cb2.store_long_bool(credit, 1)                          //    gas_credit:(Maybe (VarUInteger 3))   [94452, 94452, 0]
+     3941    2/3 [room] && cb2.store_long_bool(cp.exit_code, 32)  //    exit_code:int32   [94424, 94424, 0]
+     3942    2/3 [room] && cb2.store_long_bool(exarg, 1)          //    exit_arg:(Maybe int32)   [94424, 94424, 0]
+     3943    4/5 [room] && (!exarg || cb2.store_long_bool(cp.exit_arg, 32)) &&   [4942, 89482, 4942, 4942, 0]
+     3945    2/3 [room] && cb2.store_bits_bool(cp.vm_init_state_hash)   //    vm_init_state_hash:bits256   [94424, 94424, 0]
+     3946    2/3 [room] && cb2.store_bits_bool(cp.vm_final_state_hash)  //    vm_final_state_hash:bits256   [94424, 94424, 0]
+     3947  12/21 [room] && cb.store_ref_bool(cb2.finalize());           // ] = TrComputePhase   [94570, 94570, 0, 94424, 94424, 94424, 0, 94424, 146, 94424, 146, 94424, 146, 94570, 0, 0, 0,
+  block::transaction::Transaction::serialize_action_phase(vm::CellBuilder&)
+     3959    1/2 [guard] if (!action_phase) {   [0, 66463]
+     3965    2/3 [room] && cb.store_long_bool(ap.valid, 1)                                            // valid:Bool   [66463, 66463, 0]
+     3966    2/3 [room] && cb.store_long_bool(ap.no_funds, 1)                                         // no_funds:Bool   [66463, 66463, 0]
+     3967    2/3 [room] && cb.store_long_bool(ap.acc_status_change, (ap.acc_status_change >> 1) + 1)  // status_change:AccStatusChange   [66463, 66463, 0]
+     3968    3/6 [room] && block::store_Maybe_Grams_nz(cb, ap.total_fwd_fees)                         // total_fwd_fees:(Maybe Grams)   [66463, 66463, 66463, 0, 0, 0]
+     3969   5/10 [room] && block::store_Maybe_Grams_nz(cb, ap.total_action_fees)                      // total_action_fees:(Maybe Grams)   [66463, 66463, 66463, 0, 66463, 0, 66463, 0, 0, 0]
+     3970    2/3 [room] && cb.store_long_bool(ap.result_code, 32)                                     // result_code:int32   [66463, 66463, 0]
+     3971    2/3 [room] && cb.store_long_bool(arg, 1)                                                 // result_arg:(Maybe   [66463, 66463, 0]
+     3972    4/5 [room] && (!arg || cb.store_long_bool(ap.result_arg, 32))                            //    uint32)   [3256, 63207, 3256, 3256, 0]
+     3973    2/3 [room] && cb.store_ulong_rchk_bool(ap.tot_actions, 16)                               // tot_actions:uint16   [66463, 66463, 0]
+     3974    2/3 [room] && cb.store_ulong_rchk_bool(ap.spec_actions, 16)                              // spec_actions:uint16   [66463, 66463, 0]
+     3975    2/3 [room] && cb.store_ulong_rchk_bool(ap.skipped_actions, 16)                           // skipped_actions:uint16   [66463, 66463, 0]
+     3976    2/3 [room] && cb.store_ulong_rchk_bool(ap.msgs_created, 16)                              // msgs_created:uint16   [66463, 66463, 0]
+     3977    2/3 [room] && cb.store_bits_bool(ap.action_list_hash)                                    // action_list_hash:bits256   [66463, 66463, 0]
+     3978    4/6 [room] && block::store_UInt7(cb, ap.tot_msg_cells, ap.tot_msg_bits);                 // tot_msg_size:StorageUsed   [66463, 66463, 0, 66463, 66463, 0]
+  block::transaction::Transaction::serialize_bounce_phase(vm::CellBuilder&)
+     3990    1/2 [guard] if (!bounce_phase) {   [0, 25367]
+     3994    1/2 [guard] if (!(bp.ok ^ bp.nofunds)) {   [0, 25367]
+     3999    1/2 [room] && block::store_UInt7(cb, bp.msg_cells, bp.msg_bits)  // msg_size:StorageUsed   [9154, 0]
+     4000    2/4 [room] && block::tlb::t_Grams.store_long(cb, bp.fwd_fees);   // req_fwd_fees:Grams   [9154, 0, 9154, 0]
+     4003    1/2 [room] && block::store_UInt7(cb, bp.msg_cells, bp.msg_bits)          // msg_size:StorageUsed   [16213, 0]
+     4005    2/4 [room] && block::tlb::t_Grams.store_long(cb, bp.fwd_fees);           // fwd_fees:Grams   [16213, 0, 16189, 0]
+  never entered [other] block::transaction::Transaction::estimate_block_storage_profile_incr(vm::NewCellStorageStat const&, vm::CellUsageTree const*) const  4018-4026
+  never entered [other] block::transaction::Transaction::update_limits(block::BlockLimitStatus&, bool, bool) const  4037-4054
+  block::transaction::Transaction::commit(block::Account&)
+     4071  10/34 [room] FAIL_UNLESS(account.last_trans_end_lt_ <= start_lt && start_lt < end_lt);   [122547, 0, 51, 122496, 51, 0, 51, 0, 0, 51, 0, 0, 0, 0, 0, 0, 0, 0, 0, 51, 0, 51, 0, 51,
+     4079    5/6 [guard] } else if (orig_addr_rewrite_set && new_addr_rewrite_length >= 0 && acc.status != Account::acc_active &&   [3479, 82471, 3378, 101, 3378, 0]
+     4093    1/2 [emulator] if (acc.account_storage_stat) {   [0, 45586]
+  never entered [other] block::transaction::Transaction::extract_out_msg(unsigned int)  4132-4133
+  never entered [other] block::transaction::Transaction::extract_out_msg_ext(unsigned int)  4143-4144
+  never entered [other] block::transaction::Transaction::extract_out_msgs(std::vector<std::pair<unsigned long, td::Ref<vm::Cell> >, std::allocator<std::pair<unsigned long, td::Ref<vm::Cell>
+  never entered [other] block::Account::create_account_block(vm::CellBuilder&)  4176-4202
+  never entered [other] block::Account::libraries_changed() const  4209-4215
+  never entered [other] block::FetchConfigParams::fetch_config_params(block::ConfigInfo const&, td::Ref<vm::Cell>*, std::vector<block::StoragePrices, std::allocator<block::StoragePrices> >*,
+  block::FetchConfigParams::fetch_config_params(block::Config const&, td::Ref<td::Cnt<std::vector<vm::StackEntry, std::allocator<vm::StackEntry> > > >, td::Ref<vm::Cell>*, std::vector<block:
+     4281    2/3 [emulator] if (rand_seed->is_zero()) {   [160055, 0, 160055]
+     4323   9/11 [guard] if (cell.is_null() || !tlb::unpack_cell(std::move(cell), rec)) {   [159499, 4, 159499, 299, 159200, 159499, 4, 303, 159200, 0, 0]
+     4330   9/11 [guard] if (cell.is_null() || !tlb::unpack_cell(std::move(cell), rec)) {   [159196, 4, 159196, 281, 158915, 159196, 4, 285, 158915, 0, 0]
+     4364    6/8 [guard] if (!(tlb::unpack_cell(cell, create_fees) &&   [158911, 158911, 158608, 303, 303, 158608, 0, 0]
+     4365    4/8 [guard] block::tlb::t_Grams.as_integer_to(create_fees.masterchain_block_fee, *masterchain_create_fee) &&   [158608, 158608, 158608, 0, 158911, 0, 0, 0]
+
+crypto/common/bigint.cpp
+  never entered [arith] td::literals::operator"" _i256(char const*, unsigned long)  27-30
+  never entered [arith] td::literals::operator"" _x256(char const*, unsigned long)  33-36
+
+crypto/common/bigint.hpp
+  never entered [arith] td::AnyIntView<td::BigIntInfo>::enforce_valid() const  200-202
+  td::AnyIntView<td::BigIntInfo>::enforce(bool) const
+      211    1/2 [arith] if (!f) {   [0, 1223153]
+  never entered [arith] td::AnyIntView<td::BigIntInfo>::is_odd_any() const  269-270
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::enforce(bool) const  351-355
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::enforce_valid() const  361-363
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::invalidate_bool()  368-370
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::sgn_un() const  389-390
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::operator=(td::BigIntG<257, td::BigIntInfo> const&)  401-405
+  never entered [arith] bool td::BigIntG<257, td::BigIntInfo>::operator==<257>(td::BigIntG<257, td::BigIntInfo> const&) const  469-470
+  never entered [arith] bool td::BigIntG<257, td::BigIntInfo>::operator!=<257>(td::BigIntG<257, td::BigIntInfo> const&) const  474-475
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::operator==(long long) const  482-483
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::operator!=(long long) const  486-487
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::sub_tiny(long long)  523-525
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::divmod_tiny(int)  547-548
+  never entered [arith] td::BigIntG<514, td::BigIntInfo>::divmod_short(long long)  551-552
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::set_zero()  561-564
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::set_pow2_bool(int)  571-572
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::mod_pow2(int)  575-576
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::add_pow2(int)  583-584
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::sub_pow2(int)  587-588
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::export_bits(td::BitSliceWrite const&, bool) const  636-637
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::import_bits(unsigned char const*, int, unsigned int, bool)  640-641
+  never entered [other] td::BigIntG<257, td::BigIntInfo>::parse_dec(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, int*)  656-657
+  never entered [other] td::BigIntG<257, td::BigIntInfo>::parse_dec_slow(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >)  660-661
+  never entered [other] td::BigIntG<257, td::BigIntInfo>::parse_hex(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, int*)  666-667
+  never entered [other] td::BigIntG<257, td::BigIntInfo>::parse_binary(char const*, int, int*)  669-670
+  never entered [other] td::BigIntG<257, td::BigIntInfo>::parse_binary(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, int*)  672-673
+  never entered [other] td::BigIntG<257, td::BigIntInfo>::to_double() const  681-682
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::is_odd() const  687-688
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::is_even() const  690-691
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::mod_pow2_short(int) const  693-694
+  never entered [other] td::BigIntG<257, td::BigIntInfo>::top_double() const  701-702
+  td::AnyIntView<td::BigIntInfo>::normalize_bool_any()
+      728    1/2 [arith] } while (val);   [0, 211085]
+  td::AnyIntView<td::BigIntInfo>::set_pow2_any(int)
+      738    6/7 [arith] if (exponent < 0 || exponent >= max_size() * word_shift) {   [31289, 0, 31289, 159, 31130, 159, 31130]
+      745    6/7 [arith] if (dm.rem == word_shift - 1 && k + 1 < max_size()) {   [56, 31074, 56, 56, 0, 56, 31074]
+  td::AnyIntView<td::BigIntInfo>::add_pow2_any(int, int)
+      771    4/7 [arith] if (exponent < 0 || exponent >= max_size() * word_shift) {   [8573, 0, 8573, 0, 8573, 0, 8573]
+      775    1/2 [arith] if (!is_valid()) {   [0, 8573]
+      780    1/2 [arith] while (size() <= k) {   [0, 8573]
+  td::AnyIntView<td::BigIntInfo>::add_any(td::AnyIntView<td::BigIntInfo> const&)
+      801    1/2 [arith] if (yp.size() > max_size()) {   [0, 70822]
+  td::AnyIntView<td::BigIntInfo>::sub_any(td::AnyIntView<td::BigIntInfo> const&)
+      829    1/2 [arith] if (yp.size() > max_size()) {   [0, 2134]
+      858      - [arith] return invalidate_bool();   []
+      895      - [arith] return invalidate_bool();   []
+      927      - [arith] for (; i < yp.size(); i++) {   []
+  never entered [arith] td::AnyIntView<td::BigIntInfo>::add_mul_trunc_any(td::AnyIntView<td::BigIntInfo> const&, td::AnyIntView<td::BigIntInfo> const&)  994-1013
+  td::AnyIntView<td::BigIntInfo>::sgn_un_any() const
+     1021    1/2 [arith] if (!is_valid()) {   [0, 589246]
+  td::AnyIntView<td::BigIntInfo>::get_bit_any(unsigned int) const
+     1048    1/2 [arith] if (!is_valid()) {   [0, 72205]
+     1051    1/2 [arith] if (bit >= (unsigned)size() * word_shift) {   [0, 72205]
+     1054    1/2 [arith] if (bit < word_shift) {   [72205, 0]
+  td::AnyIntView<td::BigIntInfo>::cmp_any(long long) const
+     1115    1/2 [arith] } else if (!size()) {   [0, 6740]
+     1117    7/8 [arith] } else if (size() == 2 && (y >= Tr::Half || y < -Tr::Half)) {   [1859, 4881, 1859, 0, 24, 1835, 24, 6716]
+     1120    2/8 [arith] return x1 < y1 ? -1 : (x1 > y1 ? 1 : (x0 < y0 ? -1 : (x0 > y0 ? 1 : 0)));   [24, 0, 0, 24, 0, 0, 0, 0]
+  int td::AnyIntView<td::BigIntInfo>::cmp_un_any<td::(anonymous namespace)::TransformNegate<long long> >(td::AnyIntView<td::BigIntInfo> const&) const
+     1131    1/2 [arith] if (yn < xn) {   [0, 64753]
+     1160    1/2 [arith] } else if (w >= v + Tr::MaxDenorm) {   [974, 0]
+  never entered [arith] td::AnyIntView<td::BigIntInfo>::eq_any(td::AnyIntView<td::BigIntInfo> const&) const  1182-1186
+  never entered [arith] td::AnyIntView<td::BigIntInfo>::eq_any(long long) const  1190-1191
+  never entered [arith] td::AnyIntView<td::BigIntInfo>::divmod_tiny_any(int)  1209-1227
+  td::AnyIntView<td::BigIntInfo>::divmod_short_any(long long)
+     1232    3/6 [arith] if (!y || !is_valid()) {   [22324080, 0, 0, 22324080, 0, 22324080]
+  td::AnyIntView<td::BigIntInfo>::mul_add_short_any(long long, long long)
+     1267    1/2 [arith] if (!is_valid()) {   [0, 25621426]
+     1285    2/4 [arith] if (!z || z == -1) {   [109909, 0, 109909, 0]
+  td::AnyIntView<td::BigIntInfo>::mod_div_any(td::AnyIntView<td::BigIntInfo> const&, td::AnyIntView<td::BigIntInfo>&, int)
+     1314    2/3 [arith] if (!normalize_bool_any()) {   [204081, 0, 204081]
+     1317    2/3 [arith] if (size() > quot.max_size()) {   [204081, 0, 204081]
+     1330    1/2 [arith] if (y_top == 0) {   [0, 68672]
+     1339    2/3 [arith] if (k > quot.max_size()) {   [13546, 0, 13546]
+     1345    2/3 [arith] if (k >= quot.max_size()) {   [15981, 0, 15981]
+     1433    5/6 [arith] if (q_adj < 0 ? !add_any(yp) : !sub_any(yp)) {   [4842, 821, 4842, 821, 0, 5663]
+  td::AnyIntView<td::BigIntInfo>::mod_pow2_any(int)
+     1455    1/2 [arith] if (exponent >= max_size() * word_shift) {   [0, 1904]
+     1462    5/6 [arith] if (q == word_shift - 1 && size() < max_size()) {   [33, 1871, 33, 0, 33, 1871]
+     1489    1/2 [arith] if (exponent >= max_size() * word_shift) {   [0, 4082]
+     1492    1/2 [arith] if (q - word_shift >= 0) {  // original top digit was a non-zero multiple of Base, impossible(?)   [0, 4082]
+     1495    5/6 [arith] } else if (q - word_shift == -1 && size() < max_size()) {   [49, 4033, 49, 0, 49, 4033]
+     1502    5/6 [arith] } else if (v >= Tr::Half && size() < max_size()) {   [97, 29848, 97, 0, 97, 29848]
+  td::AnyIntView<td::BigIntInfo>::mod_pow2_any(int, int)
+     1521    1/2 [arith] if (exponent <= 0) {   [0, 41626]
+     1534    1/2 [arith] if (!mod_pow2_any(exponent)) {   [0, 14963]
+  td::AnyIntView<td::BigIntInfo>::rshift_any(int, int)
+     1545    1/2 [arith] if (exponent < 0) {   [0, 487362]
+  td::AnyIntView<td::BigIntInfo>::lshift_any(int)
+     1612    1/2 [arith] if (exponent < 0) {   [0, 189210]
+  td::AnyIntView<td::BigIntInfo>::unsigned_fits_bits_any(int) const
+     1667    1/2 [arith] if (nbits < 0) {   [0, 226239]
+     1681    2/3 [arith] } else if (digits[k] < -Tr::Half) {   [21, 0, 21]
+     1685    1/2 [arith] if (size() <= k) {   [0, 225216]
+  td::AnyIntView<td::BigIntInfo>::signed_fits_bits_any(int) const
+     1722    1/2 [arith] if (size() <= k) {   [0, 1867701]
+     1735    1/2 [arith] } else if (val < -Tr::Half) {   [0, 11]
+  td::AnyIntView<td::BigIntInfo>::export_bytes_any(unsigned char*, unsigned long, bool) const
+     1823    1/2 [arith] if (!buff_size) {   [0, 69691]
+     1830    3/4 [arith] if (s && !sgnd) {   [3501, 66190, 3501, 0]
+     1850    1/2 [arith] if (ptr > buff) {   [1697790, 0]
+     1863    1/2 [arith] if (v != -(s & 1)) {   [0, 66190]
+     1866    1/2 [arith] return !sgnd ? true : !((*ptr ^ s) & 0x80);   [0, 66190]
+  td::AnyIntView<td::BigIntInfo>::export_bytes_lsb_any(unsigned char*, unsigned long, bool) const
+     1871    1/2 [arith] if (!is_valid()) {   [0, 29577]
+     1874    1/2 [arith] if (!buff_size) {   [0, 29577]
+     1881    3/4 [arith] if (s && !sgnd) {   [414, 29163, 0, 414]
+     1903    1/2 [arith] } else if ((unsigned char)(v & 0xff) != s) {   [0, 4223]
+     1914    1/2 [arith] if (v != -(s & 1)) {   [0, 29577]
+  td::AnyIntView<td::BigIntInfo>::export_bits_any(unsigned char*, int, unsigned int, bool) const
+     1954    3/4 [arith] if (s && !sgnd) {   [465, 43112, 0, 465]
+     1991    1/2 [arith] if (((unsigned char)v ^ s) & mask) {   [0, 41341]
+     2009    1/2 [arith] if (((unsigned char)v ^ s) & mask) {   [0, 2236]
+     2015    1/2 [arith] if (v != -(s & 1)) {   [0, 43576]
+  td::AnyIntView<td::BigIntInfo>::import_bytes_any(unsigned char const*, unsigned long, bool)
+     2023    1/2 [arith] if (!buff_size) {   [0, 63070]
+     2027    1/4 [arith] unsigned char s = (sgnd && (buff[0] & 0x80)) ? 0xff : 0;   [0, 63070, 0, 0]
+     2038    1/2 [arith] if (size() < max_size()) {   [250768, 0]
+     2050    1/2 [arith] if (s) {   [0, 63070]
+  td::AnyIntView<td::BigIntInfo>::import_bits_any(unsigned char const*, int, unsigned int, bool)
+     2076    3/4 [arith] if (buff < ptr && !((*buff ^ s) & (0xff >> offs))) {   [2378143, 0, 1593648, 784495]
+     2089    1/2 [arith] if (size() < max_size()) {   [6605894, 0]
+  td::AnyIntView<td::BigIntInfo>::import_bytes_lsb_any(unsigned char const*, unsigned long, bool)
+     2113    1/2 [arith] if (!buff_size) {   [0, 21118]
+     2128    1/2 [arith] if (size() < max_size()) {   [9434, 0]
+  td::AnyIntView<td::BigIntInfo>::parse_hex_any(char const*, int, int*)
+     2152    1/2 [other] int p = (frac ? -1 : 0);   [536994, 0]
+     2153    3/4 [other] while (i < str_len && str[i] == '0') {   [566827, 0, 29833, 536994]
+     2158    1/4 [other] if (c == '.' && p < 0) {   [0, 1223153, 0, 0]
+     2162   7/12 [other] if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'))) {   [1223153, 0, 536994, 686159, 536994, 0, 536994, 0, 536994, 0, 536994, 0]
+     2166    1/2 [other] if (j == sgn + (p > 0)) {   [0, 536994]
+     2169    1/2 [other] if ((j - i - (p > 0)) * 4 > (max_size() - 1) * word_shift + word_bits - 2) {   [0, 536994]
+     2176    1/2 [other] if (j == p) {   [0, 1223153]
+     2180    2/6 [other] if (k >= word_shift && size() < max_size() - 1) {   [0, 1223153, 0, 0, 0, 1223153]
+     2195    1/2 [other] digits[inc_size()] = (sgn ? -v : v);   [0, 536994]
+     2196    1/2 [other] if (!normalize_bool_any()) {   [0, 536994]
+     2200    1/2 [other] if (p) {   [536994, 0]
+     2201    1/2 [other] *frac = (p > 0 ? j_len - p : -1);   [0, 536994]
+  never entered [other] td::AnyIntView<td::BigIntInfo>::parse_binary_any(char const*, int, int*)  2207-2255
+  never entered [other] td::AnyIntView<td::BigIntInfo>::to_dec_string_slow_destroy_any[abi:cxx11]()  2259-2277
+  never entered [other] td::AnyIntView<td::BigIntInfo>::to_hex_string_slow_destroy_any[abi:cxx11]()  2312-2330
+  never entered [other] td::AnyIntView<td::BigIntInfo>::to_hex_string_any[abi:cxx11](bool, int) const  2333-2373
+  never entered [other] td::AnyIntView<td::BigIntInfo>::to_binary_string_any[abi:cxx11]() const  2376-2406
+  never entered [arith] td::BigIntG<257, td::BigIntInfo>::denormalize()  2409-2420
+  never entered [print] td::BigIntG<257, td::BigIntInfo>::dump(std::ostream&, bool) const  2433-2448
+  never entered [print] td::BigIntG<257, td::BigIntInfo>::dump[abi:cxx11]() const  2452-2456
+  never entered [other] td::BigIntG<257, td::BigIntInfo>::parse_dec_slow(char const*, int)  2459-2477
+  td::BigIntG<257, td::BigIntInfo>::parse_dec(char const*, int, int*)
+     2488    1/2 [other] if (str[i] == '.') {   [0, 117541995]
+     2496    1/2 [other] if ((unsigned)digit >= 10) {   [0, 117541995]
+     2501    1/2 [other] if (!mul_add_short_bool(q, a)) {   [0, 2731062]
+     2511    4/8 [other] if (!ok || !mul_add_short_bool(q, a) || !normalize_bool()) {   [22322552, 0, 22322552, 0, 0, 22322552, 0, 22322552]
+     2515    1/2 [other] *frac = (p > 0 ? i - p : -1);   [0, 22321858]
+  never entered [other] td::BigIntG<257, td::BigIntInfo>::to_dec_string_slow[abi:cxx11]() const  2521-2524
+  never entered [other] td::BigIntG<257, td::BigIntInfo>::to_dec_string_destroy[abi:cxx11]()  2536-2538
+  never entered [other] td::BigIntG<257, td::BigIntInfo>::to_hex_string_slow[abi:cxx11]() const  2542-2545
+  never entered [other] td::BigIntG<257, td::BigIntInfo>::to_hex_string[abi:cxx11](bool, int) const  2549-2550
+  never entered [other] td::BigIntG<257, td::BigIntInfo>::to_binary_string[abi:cxx11]() const  2554-2555
+
+crypto/common/refint.cpp
+  never entered [arith] td::operator-(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >, td::BigIntG<257, td::BigIntInfo> const&)  56-58
+  td::operator*(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >)
+       75      - [arith] }   []
+  never entered [arith] td::operator*(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >, td::BigIntG<257, td::BigIntInfo> const&)  82-86
+  td::operator/(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >)
+       93      - [arith] }   []
+  td::div(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >, int)
+      100      - [arith] }   []
+  td::muldiv(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >, int)
+      128      - [arith] }   []
+  never entered [arith] td::muldivmod(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntI
+  never entered [arith] td::operator+=(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&, td::BigIntG<257, td::BigIntInfo> const&)  177-179
+  never entered [arith] td::operator-=(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&, td::BigIntG<257, td::BigIntInfo> const&)  192-194
+  never entered [arith] td::operator*=(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >)  197-201
+  never entered [arith] td::operator*=(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&, td::BigIntG<257, td::BigIntInfo> const&)  208-212
+  never entered [arith] td::operator/=(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >)  214-219
+  never entered [arith] td::operator%=(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >)  221-224
+  never entered [arith] td::operator&=(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >)  227-229
+  never entered [arith] td::operator|=(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >)  232-234
+  never entered [arith] td::operator^=(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >)  237-239
+  never entered [arith] td::operator>>=(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&, int)  247-249
+  td::nan_refint()
+      274      - [arith] }   []
+  never entered [arith] td::bits_to_refint(td::BitPtrGen<unsigned char const>, int, bool)  276-280
+  td::dec_string[abi:cxx11](td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >)
+      283   6/14 [arith] return x.is_null() ? "(null)" : (x.is_unique() ? x.unique_write().to_dec_string_destroy() : x->to_dec_string());   [0, 5047431, 0, 5047431, 0, 5047431, 0, 0, 5047431
+  td::dec_string2[abi:cxx11](td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&&)
+      287   6/14 [arith] return x.is_null() ? "(null)" : (x.is_unique() ? x.unique_write().to_dec_string_destroy() : x->to_dec_string());   [0, 16240310, 0, 16240310, 0, 16240310, 0, 0, 1624
+  never entered [arith] td::hex_string[abi:cxx11](td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >, bool, int)  290-291
+  never entered [arith] td::binary_string[abi:cxx11](td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >)  294-295
+  never entered [print] td::operator<<(std::ostream&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > > const&)  298-300
+  never entered [print] td::operator<<(std::ostream&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&&)  305-307
+  never entered [arith] td::dec_string_to_int256(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)  316-317
+  td::dec_string_to_int256(td::Slice)
+      321    2/3 [arith] if (s.size() > 255) {   [694, 0, 694]
+      325    6/7 [arith] if (x.unique_write().parse_dec(s.begin(), (int)s.size()) == (int)s.size()) {   [694, 694, 694, 694, 694, 694, 0]
+  never entered [arith] td::hex_string_to_int256(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)  332-333
+  never entered [arith] td::hex_string_to_int256(td::Slice)  336-346
+  never entered [arith] td::string_to_int256(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&)  348-349
+  never entered [arith] td::string_to_int256(td::Slice)  352-362
+  never entered [arith] td::literals::operator"" _ri256(char const*, unsigned long)  368-372
+  never entered [arith] td::literals::operator"" _rx256(char const*, unsigned long)  374-378
+
+crypto/vm/Hasher.cpp
+  vm::HasherImplEVP::finish()
+       48      - [guard] }   []
+  never entered [guard] vm::HasherImplEVP::make_copy() const  50-55
+  vm::HasherImplKeccak::finish()
+       81      - [guard] }   []
+  never entered [guard] vm::HasherImplKeccak::make_copy() const  83-87
+  vm::Hasher::append(td::BitPtrGen<unsigned char const>, unsigned int)
+      121    1/2 [guard] if (!impl_) {   [0, 88722]
+  vm::Hasher::finish()
+      138    1/2 [guard] if (!impl_) {   [0, 33969]
+
+crypto/vm/arithops.cpp
+  never entered [print] vm::dump_push_tinyint4[abi:cxx11](vm::CellSlice&, unsigned int)  40-45
+  never entered [print] vm::dump_op_tinyint8[abi:cxx11](char const*, vm::CellSlice&, unsigned int)  55-60
+  never entered [print] vm::dump_push_smallint[abi:cxx11](vm::CellSlice&, unsigned int)  70-75
+  never entered [print] vm::dump_push_int[abi:cxx11](vm::CellSlice&, unsigned int, int)  90-100
+  never entered [print] vm::compute_len_push_int(vm::CellSlice const&, unsigned int, int)  102-107
+  vm::exec_divmod(vm::VmState*, unsigned int, int)
+      295    3/4 [guard] switch (d) {   [11841, 11574, 10877, 0]
+  never entered [print] vm::dump_divmod[abi:cxx11](vm::CellSlice&, unsigned int, bool)  313-335
+  vm::exec_shrmod(vm::VmState*, unsigned int, int)
+      398    3/4 [guard] switch (d) {   [11604, 13072, 13946, 0]
+  never entered [print] vm::dump_shrmod[abi:cxx11](vm::CellSlice&, unsigned int, int)  414-455
+  vm::exec_muldivmod(vm::VmState*, unsigned int, int)
+      482    3/4 [guard] switch (d) {   [13879, 20924, 10169, 0]
+  never entered [print] vm::dump_muldivmod[abi:cxx11](vm::CellSlice&, unsigned int, bool)  496-518
+  vm::exec_mulshrmod(vm::VmState*, unsigned int, int)
+      568    3/4 [guard] switch (d) {   [18308, 22120, 11313, 0]
+      583      - [guard] default:   []
+  never entered [print] vm::dump_mulshrmod[abi:cxx11](vm::CellSlice&, unsigned int, int)  589-631
+  vm::exec_shldivmod(vm::VmState*, unsigned int, int)
+      678    3/4 [guard] switch (d) {   [13489, 23668, 10806, 0]
+      696      - [guard] default:   []
+  never entered [print] vm::dump_shldivmod[abi:cxx11](vm::CellSlice&, unsigned int, int)  702-741
+  never entered [other] vm::util::check_signed_fits(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > > const&, int)  1185-1189
+  never entered [other] vm::util::check_unsigned_fits(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > > const&, int)  1192-1196
+  never entered [other] vm::util::check_finite(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > > const&)  1199-1200
+
+crypto/vm/bls.cpp
+  vm::bls::aggregate(std::vector<td::BitArray<768u>, std::allocator<td::BitArray<768u> > > const&)
+       44    1/2 [guard] if (sig.empty()) {   [0, 1056]
+
+crypto/vm/box.hpp
+  never entered [guard] vm::Box::Box(vm::StackEntry&&)  38-39
+
+crypto/vm/cellops.cpp
+  never entered [print] vm::dump_push_ref(vm::CellSlice&, unsigned int, int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >)  57-64
+  never entered [print] vm::compute_len_push_ref(vm::CellSlice const&, unsigned int, int)  66-67
+  never entered [print] vm::dump_push_ref2(vm::CellSlice&, unsigned int, int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >)  70-77
+  never entered [print] vm::compute_len_push_ref2(vm::CellSlice const&, unsigned int, int)  79-80
+  never entered [print] vm::dump_push_slice_common[abi:cxx11](vm::CellSlice&, unsigned int, unsigned int, int, char const*)  99-111
+  never entered [print] vm::compute_len_push_slice_common(vm::CellSlice const&, unsigned int, unsigned int, int)  113-115
+  never entered [print] vm::dump_push_slice[abi:cxx11](vm::CellSlice&, unsigned int, int)  122-123
+  never entered [print] vm::compute_len_push_slice(vm::CellSlice const&, unsigned int, int)  126-127
+  never entered [print] vm::dump_push_slice_r[abi:cxx11](vm::CellSlice&, unsigned int, int)  136-139
+  never entered [print] vm::compute_len_push_slice_r(vm::CellSlice const&, unsigned int, int)  142-145
+  never entered [print] vm::dump_push_slice_r2[abi:cxx11](vm::CellSlice&, unsigned int, int)  154-157
+  never entered [print] vm::compute_len_push_slice_r2(vm::CellSlice const&, unsigned int, int)  160-163
+  never entered [print] vm::dump_push_cont[abi:cxx11](vm::CellSlice&, unsigned int, int)  185-197
+  never entered [print] vm::compute_len_push_cont(vm::CellSlice const&, unsigned int, int)  199-202
+  never entered [print] vm::dump_push_cont_simple[abi:cxx11](vm::CellSlice&, unsigned int, int)  218-229
+  never entered [print] vm::compute_len_push_cont_simple(vm::CellSlice const&, unsigned int, int)  231-233
+  never entered [print] vm::dump_store_int_var[abi:cxx11](vm::CellSlice&, unsigned int)  609-621
+  never entered [print] vm::dump_store_int_fixed[abi:cxx11](vm::CellSlice&, unsigned int)  633-646
+  never entered [print] vm::dump_store_const_ref[abi:cxx11](vm::CellSlice&, unsigned int, int)  666-673
+  never entered [print] vm::compute_len_store_const_ref(vm::CellSlice const&, unsigned int, int)  676-678
+  never entered [print] vm::dump_store_le_int[abi:cxx11](vm::CellSlice&, unsigned int)  700-702
+  never entered [print] vm::dump_store_const_slice[abi:cxx11](vm::CellSlice&, unsigned int, int)  798-801
+  never entered [print] vm::compute_len_store_const_slice(vm::CellSlice const&, unsigned int, int)  804-807
+  vm::exec_load_special_cell(vm::VmState*, bool)
+      909    1/2 [guard] if (r_loaded_cell.is_error()) {   [0, 2423]
+  vm::exec_load_ref(vm::VmState*, unsigned int)
+     1019    1/2 [guard] if (!(mode & 4)) {   [540, 0]
+     1025    1/2 [guard] if (mode & 2) {   [0, 736185]
+     1031    1/2 [guard] if (mode & 4) {   [0, 736185]
+  vm::exec_load_ref_rev_to_slice(vm::VmState*, unsigned int)
+     1042    1/2 [guard] if (!(mode & 4)) {   [322, 0]
+     1048    1/2 [guard] if (mode & 2) {   [0, 1773]
+     1055    1/2 [guard] if (mode & 4) {   [0, 1289]
+  never entered [print] vm::dump_load_int_var[abi:cxx11](vm::CellSlice&, unsigned int)  1099-1100
+  never entered [print] vm::dump_load_int_fixed2[abi:cxx11](vm::CellSlice&, unsigned int)  1110-1118
+  never entered [print] vm::dump_preload_uint_fixed_0e[abi:cxx11](vm::CellSlice&, unsigned int)  1131-1136
+  never entered [print] vm::dump_load_slice[abi:cxx11](vm::CellSlice&, unsigned int)  1146-1147
+  never entered [print] vm::dump_load_slice_fixed2[abi:cxx11](vm::CellSlice&, unsigned int)  1157-1166
+  never entered [print] vm::dump_slice_begins_with_const[abi:cxx11](vm::CellSlice&, unsigned int, int)  1236-1239
+  never entered [print] vm::compute_len_slice_begins_with_const(vm::CellSlice const&, unsigned int, int)  1242-1244
+  never entered [print] vm::dump_load_le_int[abi:cxx11](vm::CellSlice&, unsigned int)  1366-1369
+  never entered [other] vm::util::load_int256_q(vm::CellSlice&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&, int, bool, bool)  1566-1573
+  never entered [other] vm::util::load_long_q(vm::CellSlice&, long&, int, bool)  1575-1584
+  never entered [other] vm::util::load_ulong_q(vm::CellSlice&, unsigned long&, int, bool)  1586-1595
+  never entered [other] vm::util::load_ref_q(vm::CellSlice&, td::Ref<vm::Cell>&, bool)  1597-1605
+  never entered [other] vm::util::load_maybe_ref_q(vm::CellSlice&, td::Ref<vm::Cell>&, bool)  1607-1614
+  never entered [other] vm::util::skip_bits_q(vm::CellSlice&, int, bool)  1616-1623
+  never entered [other] vm::util::load_int256(vm::CellSlice&, int, bool)  1626-1630
+  never entered [other] vm::util::load_long(vm::CellSlice&, int)  1631-1634
+  never entered [other] vm::util::load_ulong(vm::CellSlice&, int)  1636-1639
+  never entered [other] vm::util::load_ref(vm::CellSlice&)  1641-1645
+  never entered [other] vm::util::load_maybe_ref(vm::CellSlice&)  1646-1650
+  never entered [other] vm::util::check_have_bits(vm::CellSlice const&, int)  1651-1655
+  never entered [other] vm::util::skip_bits(vm::CellSlice&, int)  1656-1658
+  never entered [other] vm::util::end_parse(vm::CellSlice&)  1659-1663
+  never entered [other] vm::util::store_int256(vm::CellBuilder&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > > const&, int, bool, bool)  1665-1679
+  never entered [other] vm::util::store_long(vm::CellBuilder&, long, int, bool)  1681-1700
+  never entered [other] vm::util::store_ulong(vm::CellBuilder&, unsigned long, int, bool)  1702-1721
+  never entered [other] vm::util::store_ref(vm::CellBuilder&, td::Ref<vm::Cell>, bool)  1723-1730
+  never entered [other] vm::util::store_maybe_ref(vm::CellBuilder&, td::Ref<vm::Cell>, bool)  1732-1739
+  never entered [other] vm::util::store_slice(vm::CellBuilder&, vm::CellSlice const&, bool)  1741-1748
+
+crypto/vm/cells/Cell.cpp
+  never entered [guard] vm::Cell::check_equals_unloaded(td::Ref<vm::Cell> const&) const  26-48
+
+crypto/vm/cells/Cell.h
+  never entered [guard] vm::Cell::make_copy() const  51-52
+
+crypto/vm/cells/CellBuilder.cpp
+  vm::CellBuilder::finalize_copy(bool, std::function<bool (unsigned int, vm::detail::LevelMask const&, vm::CellHash&)>) const
+       60    1/2 [guard] if (cell.is_null()) {   [0, 117293]
+  vm::CellBuilder::finalize(bool, std::function<bool (unsigned int, vm::detail::LevelMask const&, vm::CellHash&)>)
+       93    1/2 [guard] if (cell.is_null()) {   [0, 578389]
+  never entered [guard] vm::CellBuilder::create_pruned_branch(td::Ref<vm::Cell>, unsigned int, unsigned int)  100-107
+  never entered [guard] vm::CellBuilder::do_create_pruned_branch(td::Ref<vm::Cell>, unsigned int, unsigned int)  110-130
+  never entered [guard] vm::CellBuilder::create_merkle_proof(td::Ref<vm::Cell>)  132-139
+  never entered [guard] vm::CellBuilder::create_merkle_update(td::Ref<vm::Cell>, td::Ref<vm::Cell>)  141-151
+  vm::CellBuilder::reset()
+      154    1/2 [guard] while (refs_cnt > 0) {   [0, 494]
+  never entered [guard] vm::CellBuilder::operator=(vm::CellBuilder const&)  160-165
+  never entered [guard] vm::CellBuilder::operator=(vm::CellBuilder&&)  168-174
+  vm::CellBuilder::store_bytes(unsigned char const*, unsigned char const*)
+      191    2/4 [guard] ensure_throw(end >= str && end <= str + Cell::max_bytes);   [28041, 0, 28041, 0]
+  never entered [guard] vm::CellBuilder::store_bytes(char const*, unsigned long)  195-196
+  never entered [guard] vm::CellBuilder::store_bytes(char const*, char const*)  199-200
+  never entered [guard] vm::CellBuilder::store_bytes_bool(unsigned char const*, unsigned long)  207-208
+  never entered [guard] vm::CellBuilder::store_bytes_bool(char const*, unsigned long)  211-212
+  never entered [guard] vm::CellBuilder::store_bytes_bool(td::Slice)  215-216
+  vm::CellBuilder::store_bits_bool(unsigned char const*, unsigned long, int)
+      221    1/2 [guard] if (!prepare_reserve(bit_count)) {   [0, 814291]
+  never entered [guard] vm::CellBuilder::store_bits(char const*, unsigned long, int)  239-240
+  vm::CellBuilder::store_bits_same(unsigned long, bool)
+      253    1/2 [guard] if (prepare_reserve(bit_count)) {   [27928, 0]
+  vm::CellBuilder::store_bits_same_bool(unsigned long, bool)
+      261    1/2 [guard] if (!prepare_reserve(bit_count)) {   [0, 286]
+  vm::CellBuilder::prepare_reserve(unsigned long)
+      269    1/2 [guard] if (!can_extend_by(bit_count)) {   [0, 18504172]
+  vm::CellBuilder::reserve_slice(unsigned long)
+      279    1/2 [guard] if (prepare_reserve(bit_count)) {   [4101, 0]
+  never entered [guard] vm::CellBuilder::reserve_slice(unsigned long, td::BitSliceWrite&)  286-293
+  vm::CellBuilder::store_bool_bool(bool)
+      297    1/2 [guard] if (can_extend_by_fast(1)) {   [750437, 0]
+  vm::CellBuilder::store_long_bool(long long, unsigned int)
+      306    5/6 [guard] if (val_bits > 64 || !can_extend_by(val_bits)) {   [7364843, 0, 92, 7364751, 92, 7364751]
+  vm::CellBuilder::store_long_rchk_bool(long long, unsigned int)
+      314    4/8 [guard] if (val_bits == 0 || val_bits > 64 || !can_extend_by(val_bits)) {   [112390, 0, 112390, 0, 0, 112390, 0, 112390]
+      317    3/6 [guard] if (val_bits < 64 && (val < static_cast<long long>(std::numeric_limits<td::uint64>::max() << (val_bits - 1)) ||   [112390, 0, 112390, 0, 0, 112390]
+  vm::CellBuilder::store_ulong_rchk_bool(unsigned long long, unsigned int)
+      326    5/6 [guard] if (val_bits > 64 || !can_extend_by(val_bits)) {   [716246, 0, 19, 716227, 19, 716227]
+      329    3/4 [guard] if (val_bits < 64 && val >= (1ULL << val_bits)) {   [593154, 123073, 0, 593154]
+  never entered [guard] vm::CellBuilder::store_uint_less(unsigned int, unsigned long long)  348-349
+  vm::CellBuilder::store_uint_leq(unsigned int, unsigned long long)
+      353    2/4 [guard] return val <= upper_bound && store_long_bool(val, 32 - td::count_leading_zeroes32(upper_bound));   [2103, 0, 2103, 0]
+  vm::CellBuilder::store_int256_bool(td::BigIntG<257, td::BigIntInfo> const&, unsigned int, bool)
+      358    1/2 [guard] if (!prepare_reserve(val_bits)) {   [0, 2127871]
+      361    1/2 [guard] if (val.export_bits(data, pos, val_bits, sgnd)) {   [2127871, 0]
+  vm::CellBuilder::store_int256_bool(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >, unsigned int, bool)
+      374    2/4 [guard] return val.not_null() && store_int256_bool(*val, val_bits, sgnd);   [933, 0, 933, 0]
+  vm::CellBuilder::store_ref_bool(td::Ref<vm::Cell>)
+      382    5/6 [guard] if (refs_cnt < Cell::max_refs && ref.not_null()) {   [2993178, 36, 2993178, 0, 2993178, 36]
+  never entered [guard] vm::CellBuilder::append_data_cell_bool(vm::DataCell const&)  402-413
+  never entered [guard] vm::CellBuilder::append_data_cell(vm::DataCell const&)  417-418
+  never entered [guard] vm::CellBuilder::append_data_cell_bool(td::Ref<vm::DataCell>)  421-422
+  never entered [guard] vm::CellBuilder::append_data_cell(td::Ref<vm::DataCell>)  425-426
+  never entered [guard] vm::CellBuilder::append_builder(vm::CellBuilder const&)  444-445
+  never entered [guard] vm::CellBuilder::append_cellslice(vm::CellSlice const&)  471-472
+  vm::CellBuilder::append_cellslice_bool(td::Ref<vm::CellSlice>)
+      476    3/4 [guard] return cs_ref.not_null() && append_cellslice_bool(*cs_ref);   [758893, 0, 757298, 1595]
+  never entered [guard] vm::CellBuilder::append_cellslice_chk(vm::CellSlice const&, unsigned int)  483-484
+  never entered [guard] vm::CellBuilder::append_cellslice_chk(td::Ref<vm::CellSlice>, unsigned int)  487-488
+  never entered [guard] vm::CellSlice::clone() const  491-499
+  vm::CellBuilder::append_bitstring(td::Ref<td::BitString>)
+      506    2/4 [guard] return bs_ref.not_null() && append_bitstring(*bs_ref);   [260, 0, 260, 0]
+  vm::CellBuilder::append_bitstring_chk(td::BitString const&, unsigned int)
+      510    2/4 [guard] return bs.size() == size && store_bits_bool(bs.cbits(), size);   [296, 0, 296, 0]
+  vm::CellBuilder::append_bitstring_chk(td::Ref<td::BitString>, unsigned int)
+      514    2/4 [guard] return bs_ref.not_null() && append_bitstring_chk(*bs_ref, size);   [296, 0, 296, 0]
+  vm::CellBuilder::store_maybe_ref(td::Ref<vm::Cell>)
+      525   8/10 [guard] return store_long_bool(1, 1) && store_ref_bool(std::move(cell));   [405975, 405926, 49, 405926, 405890, 36, 405926, 49, 0, 0]
+  vm::CellBuilder::flush(unsigned char*) const
+      530    2/4 [guard] assert(refs_cnt <= Cell::max_refs && bits <= Cell::max_bits);   [151268, 0, 151268, 0]
+  never entered [guard] vm::CellBuilder::compute_hash(unsigned char*) const  543-553
+  vm::CellBuilder::serialize(unsigned char*, int) const
+      558    1/2 [guard] if (len > buff_size) {   [0, 151268]
+  never entered [guard] vm::CellBuilder::as_cellslice() const &  577-578
+  never entered [guard] vm::CellBuilder::as_cellslice() &&  585-586
+  never entered [guard] vm::CellBuilder::as_cellslice_ref() &&  589-590
+  never entered [guard] vm::CellBuilder::contents_equal(vm::CellSlice const&) const  593-605
+  never entered [print] vm::CellBuilder::serialize[abi:cxx11]() const  608-611
+
+crypto/vm/cells/CellBuilder.h
+  vm::CellBuilder::get_ref(unsigned int) const
+       85    1/2 [guard] return idx < refs_cnt ? refs[idx] : Ref<Cell>{};   [11456, 0]
+  never entered [guard] vm::CellBuilder::reset_bool()  91-93
+  never entered [guard] vm::CellBuilder::store_ones(unsigned long)  120-121
+  never entered [guard] vm::CellBuilder::store_ones_bool(unsigned long)  126-127
+  vm::CellBuilder::ensure_throw(bool) const
+      210    1/2 [guard] if (!cond) {   [0, 16728094]
+
+crypto/vm/cells/CellHash.cpp
+  never entered [print] vm::operator<<(td::StringBuilder&, vm::CellHash const&)  24-25
+
+crypto/vm/cells/CellSlice.cpp
+  vm::(anonymous namespace)::load_cell_nothrow(td::Ref<vm::Cell> const&)
+       49    2/3 [guard] if (res.is_ok()) {   [395715, 395715, 0]
+  vm::(anonymous namespace)::load_cell_nothrow(td::Ref<vm::Cell> const&, int)
+       59    2/3 [guard] if (res.is_ok()) {   [27759920, 27759920, 0]
+  never entered [guard] vm::CellSlice::CellSlice(vm::NoVmSpec, td::Ref<vm::Cell>)  75-76
+  never entered [guard] vm::CellSlice::load(vm::LoadedCell)  81-90
+  never entered [guard] vm::CellSlice::load(vm::NoVm, td::Ref<vm::Cell>)  93-94
+  never entered [guard] vm::CellSlice::load(vm::NoVmOrd, td::Ref<vm::Cell>)  96-97
+  never entered [guard] vm::CellSlice::load(vm::NoVmSpec, td::Ref<vm::Cell>)  99-100
+  never entered [guard] vm::CellSlice::load(td::Ref<vm::DataCell>)  102-103
+  never entered [guard] vm::CellSlice::CellSlice(vm::CellSlice const&, unsigned int, unsigned int, unsigned int, unsigned int)  127-142
+  vm::CellSlice::CellSlice(vm::CellSlice const&, unsigned int, unsigned int)
+      154    2/4 [guard] assert(_bits_en <= cs.size() && _refs_en <= cs.size_refs());   [6488232, 0, 6488232, 0]
+  vm::CellSlice::move_as_loaded_cell()
+      164      - [guard] }   []
+  never entered [guard] vm::CellSlice::get_cell_level() const  205-206
+  never entered [guard] vm::CellSlice::get_level() const  209-219
+  never entered [guard] vm::CellSlice::get_base_cell() const  222-231
+  vm::CellSlice::advance_refs(unsigned int)
+      249    1/2 [guard] if (have_refs(refs)) {   [6536570, 0]
+  vm::CellSlice::preload_at_least(unsigned int) const
+      273    3/6 [guard] assert(req_bits <= 64 && have(req_bits) && ptr);   [137991142, 0, 137991142, 0, 137991142, 0]
+      288    3/4 [guard] while (zd < req_bits && remain > 0) {   [37943396, 21659214, 37943396, 0]
+  never entered [guard] vm::CellSlice::prefetch_octet() const  303-308
+  never entered [guard] vm::CellSlice::fetch_octet()  312-320
+  vm::CellSlice::fetch_ulong(unsigned int)
+      325    5/6 [guard] if (!have(bits) || bits > 64) {   [37482667, 5813, 0, 37482667, 5813, 37482667]
+  vm::CellSlice::prefetch_ulong(unsigned int) const
+      346    5/6 [guard] if (!have(bits) || bits > 64) {   [59756324, 10740, 0, 59756324, 10740, 59756324]
+  vm::CellSlice::prefetch_ulong_top(unsigned int&) const
+      360    1/2 [guard] if (!bits) {   [0, 39599077]
+  vm::CellSlice::fetch_long(unsigned int)
+      368    5/6 [guard] if (!have(bits) || bits > 64) {   [1402211, 158, 0, 1402211, 158, 1402211]
+      372    1/2 [guard] } else if (bits <= 56) {   [1401383, 0]
+  vm::CellSlice::prefetch_long(unsigned int) const
+      389    5/6 [guard] if (!have(bits) || bits > 64) {   [20261, 301, 0, 20261, 301, 20261]
+  never entered [guard] vm::CellSlice::fetch_long_bool(unsigned int, long long&)  399-404
+  never entered [guard] vm::CellSlice::prefetch_long_bool(unsigned int, long long&) const  407-412
+  never entered [guard] vm::CellSlice::fetch_ulong_bool(unsigned int, unsigned long long&)  415-420
+  never entered [guard] vm::CellSlice::prefetch_ulong_bool(unsigned int, unsigned long long&) const  423-428
+  vm::CellSlice::fetch_bool_to(bool&)
+      432    1/2 [guard] if (!have(1)) {   [0, 1207368]
+  never entered [guard] vm::CellSlice::fetch_bool_to(int&)  440-445
+  never entered [guard] vm::CellSlice::fetch_bool_to(unsigned int&)  449-454
+  never entered [guard] vm::CellSlice::fetch_bool_to(int&, int)  458-466
+  vm::CellSlice::fetch_uint_to(unsigned int, unsigned long long&)
+      470    5/6 [guard] if (bits > 64 || !have(bits)) {   [5559120, 0, 2451, 5556669, 2451, 5556669]
+  never entered [guard] vm::CellSlice::fetch_uint_to(unsigned int, long long&)  478-483
+  never entered [guard] vm::CellSlice::fetch_uint_to(unsigned int, unsigned long&)  487-492
+  never entered [guard] vm::CellSlice::fetch_uint_to(unsigned int, long&)  496-501
+  vm::CellSlice::fetch_uint_to(unsigned int, unsigned int&)
+      506    5/6 [guard] if (bits > 32 || !have(bits)) {   [3048331, 0, 1973, 3046358, 1973, 3046358]
+  vm::CellSlice::fetch_uint_to(unsigned int, int&)
+      515    5/6 [guard] if (bits > 32 || !have(bits)) {   [1105068, 0, 1351, 1103717, 1351, 1103717]
+  never entered [guard] vm::CellSlice::fetch_int_to(unsigned int, long long&)  523-528
+  vm::CellSlice::fetch_int_to(unsigned int, int&)
+      533    5/6 [guard] if (bits > 32 || !have(bits)) {   [556843, 0, 401, 556442, 401, 556442]
+  never entered [guard] vm::CellSlice::fetch_uint_less(unsigned int, int&)  541-547
+  vm::CellSlice::fetch_uint_less(unsigned int, unsigned int&)
+      553    6/8 [guard] if (!upper_bound || bits > 32 || !have(bits)) {   [5454567, 0, 5454567, 0, 34, 5454533, 34, 5454533]
+  vm::CellSlice::fetch_uint_leq(unsigned int, int&)
+      563    5/6 [guard] if (bits > 31 || !have(bits)) {   [809955, 0, 59, 809896, 59, 809896]
+  vm::CellSlice::fetch_uint_leq(unsigned int, unsigned int&)
+      573    5/6 [guard] if (bits > 32 || !have(bits)) {   [479666, 0, 202, 479464, 202, 479464]
+  vm::CellSlice::bselect(unsigned int, unsigned long long) const
+      582    5/6 [guard] if (bits > 6 || !have(bits)) {   [5318207, 0, 860, 5317347, 860, 5317347]
+  vm::CellSlice::bselect_ext(unsigned int, unsigned long long) const
+      591    1/2 [guard] if (bits > 6) {   [0, 366256]
+      595    1/2 [guard] if (have(bits)) {   [366256, 0]
+  vm::CellSlice::prefetch_int256(unsigned int, bool) const
+      617    1/2 [guard] if (!have(bits)) {   [0, 24147]
+  vm::CellSlice::prefetch_int256_zeroext(unsigned int, bool) const
+      629    1/2 [guard] if (bits > 256u + sgnd) {   [0, 853]
+      634    2/4 [guard] long long val = sgnd ? prefetch_long(ld_bits) : prefetch_ulong(ld_bits);   [0, 140, 0, 140]
+  vm::CellSlice::fetch_bits(unsigned int)
+      647    1/2 [guard] if (!have(bits)) {   [0, 1423796]
+  vm::CellSlice::fetch_bits_to(td::BitPtrGen<unsigned char>, unsigned int)
+      665    1/2 [guard] if (!have(bits)) {   [0, 1415599]
+  vm::CellSlice::prefetch_bits_to(td::BitPtrGen<unsigned char>, unsigned int) const
+      673    1/2 [guard] if (!have(bits)) {   [0, 9094]
+  vm::CellSlice::prefetch_subslice(unsigned int, unsigned int) const
+      692    1/2 [guard] if (!have(bits, refs)) {   [0, 19475]
+  never entered [guard] vm::CellSlice::prefetch_subslice_ext(unsigned int) const  703-704
+  never entered [guard] vm::CellSlice::prefetch_bitstring(unsigned int) const  707-711
+  vm::CellSlice::fetch_bitstring(unsigned int)
+      716    1/2 [guard] if (!have(bits)) {   [0, 2139]
+  never entered [guard] vm::CellSlice::fetch_bytes(td::MutableSlice)  732-733
+  vm::CellSlice::fetch_bytes(unsigned char*, unsigned int)
+      737    1/2 [guard] if (prefetch_bytes(buffer, bytes)) {   [75, 0]
+  vm::CellSlice::prefetch_ref(unsigned int) const
+      753    1/2 [other] if (!tree_node.empty()) {   [0, 39610193]
+  vm::CellSlice::fetch_ref()
+      766    1/2 [other] if (!tree_node.empty()) {   [0, 6125760]
+  never entered [guard] vm::CellSlice::prefetch_maybe_ref(td::Ref<vm::Cell>&) const  775-781
+  vm::CellSlice::prefetch_all_refs() const
+      791      - [other] }   []
+  never entered [guard] vm::CellSlice::fetch_maybe_ref(td::Ref<vm::Cell>&)  793-799
+  never entered [guard] vm::CellSlice::begins_with(unsigned int, unsigned long long) const  811-812
+  never entered [guard] vm::CellSlice::only_ext(unsigned int)  824-825
+  vm::CellSlice::contents_equal(vm::CellSlice const&) const
+      866    5/6 [guard] if (size() != cs2.size() || size_refs() != cs2.size_refs()) {   [1175, 131, 0, 1175, 131, 1175]
+      872    1/2 [guard] for (unsigned i = 0; i < size_refs(); i++) {   [0, 191]
+  never entered [guard] vm::CellSlice::is_prefix_of(td::BitPtrGen<unsigned char const>, unsigned int) const  884-885
+  vm::CellSlice::has_prefix(td::BitPtrGen<unsigned char const>, unsigned int) const
+      906    3/4 [guard] return size() >= len && !td::bitstring::bits_memcmp(data_bits(), bs, len, 0);   [22599500, 0, 22148983, 450517]
+  never entered [guard] vm::CellSlice::has_suffix(vm::CellSlice const&) const  909-911
+  never entered [guard] vm::CellSlice::common_prefix_len(vm::CellSlice const&) const  923-926
+  vm::CellSlice::remove_trailing()
+      950    1/2 [guard] if (bits_st == bits_en) {   [0, 22003]
+  vm::CellSlice::dump(std::ostream&, int, bool) const
+      981    1/2 [print] if (level > 0) {   [405611, 0]
+      986    1/2 [print] if (level > 2) {   [0, 405611]
+      992    1/2 [print] if (endl) {   [0, 405611]
+  vm::CellSlice::dump_hex(std::ostream&, int, bool) const
+      999    5/6 [print] if (have_refs() && (mode & 1)) {   [82823, 196158, 82823, 0, 82823, 196158]
+     1002    1/2 [print] if (endl) {   [0, 278981]
+  never entered [print] vm::CellSlice::print_rec(std::ostream&, int*, int) const  1007-1030
+  never entered [print] vm::CellSlice::print_rec(std::ostream&, int) const  1033-1035
+  never entered [print] vm::CellSlice::print_rec(td::StringBuilder&, int) const  1038-1043
+  never entered [print] vm::CellSlice::print_rec(int, std::ostream&, int) const  1045-1046
+  never entered [print] vm::operator<<(std::ostream&, vm::CellSlice)  1055-1057
+  never entered [print] vm::operator<<(std::ostream&, td::Ref<vm::CellSlice>)  1060-1066
+  vm::load_cell_slice_impl(td::Ref<vm::Cell>, bool*, bool)
+     1085    1/2 [guard] if (r_loaded_cell.is_error()) {   [0, 40512787]
+     1093    3/4 [guard] if (loaded_cell.effective_level < loaded_cell.data_cell->get_level()) {   [4054, 4054, 0, 4054]
+     1104    1/2 [guard] if (quiet) {   [0, 160]
+     1119    1/2 [guard] if (quiet) {   [0, 6396]
+     1124    1/2 [guard] if (quiet) {   [0, 191]
+     1130    1/2 [guard] if (quiet) {   [0, 576]
+     1135    1/2 [guard] if (quiet) {   [0, 544]
+  never entered [guard] vm::load_cell_slice_special(td::Ref<vm::Cell> const&)  1156-1158
+  never entered [guard] vm::load_cell_slice_ref_quiet(td::Ref<vm::Cell> const&)  1165-1171
+  never entered [print] vm::print_load_cell(std::ostream&, td::Ref<vm::Cell>, int)  1177-1180
+  never entered [guard] vm::CellSlice::load(td::Ref<vm::Cell>)  1182-1183
+  never entered [guard] vm::CellSlice::load_ord(td::Ref<vm::Cell>)  1186-1187
+
+crypto/vm/cells/CellSlice.h
+  never entered [guard] vm::CellSlice::is_special() const  77-78
+  never entered [guard] vm::CellSlice::cur_ref() const  124-125
+  vm::CellSlice::bit_at(unsigned int) const
+      170    3/4 [guard] return have(i) ? data_bits()[i] : -1;   [366166, 0, 366166, 366166]
+  never entered [guard] vm::CellSlice::fetch_uint256_to(unsigned int, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&)  178-179
+  never entered [other] vm::CellSlice::prefetch_ref_to(td::Ref<vm::Cell>&, unsigned int) const  186-187
+  never entered [guard] vm::CellSlice::fetch_subslice_ext_to(unsigned int, td::Ref<vm::CellSlice>&)  203-204
+
+crypto/vm/cells/CellTraits.cpp
+  never entered [print] vm::operator<<(td::StringBuilder&, vm::CellTraits::SpecialType)  24-42
+
+crypto/vm/cells/DataCell.cpp
+  vm::(anonymous namespace)::CellChecker::check_and_compute_level_info()
+       95    2/6 [guard] if (hash_hint_ && hash_hint_(i, level_mask_, hash_[i])) {   [0, 226898719, 0, 0, 226898719, 0]
+  never entered [guard] vm::(anonymous namespace)::allocate_in_arena(unsigned long)  330-340
+  vm::DataCell::create(td::Slice, int, td::detail::SpanImpl<td::Ref<vm::Cell>, td::Ref<vm::Cell> const>, bool, std::function<bool (unsigned int, vm::detail::LevelMask const&, vm::CellHash&)>
+      350    1/2 [guard] if (refs.size() > CellTraits::max_refs) {   [0, 226802350]
+      353    1/2 [guard] if (bit_length > CellTraits::max_bits) {   [0, 226802350]
+      363    2/4 [guard] void* storage = use_arena ? allocate_in_arena(cell_size) : ::operator new(cell_size);   [0, 226783549, 0, 226783549]
+  vm::DataCell::serialize(unsigned char*, int, bool) const
+      404    1/2 [guard] if (len > buff_size) {   [0, 8054377]
+      410    1/2 [guard] if (with_hashes) {   [0, 8054377]
+  never entered [print] vm::DataCell::serialize[abi:cxx11]() const  438-441
+
+crypto/vm/cells/DataCell.h
+  never entered [guard] vm::DataCell::store_depth(unsigned char*, unsigned short)  45-47
+  vm::DataCell::operator delete(vm::DataCell*, std::destroying_delete_t)
+       56    1/2 [guard] if (!allocated_in_arena) {   [226682725, 0]
+  never entered [guard] vm::DataCell::set_data_cell(td::Ref<vm::DataCell>&&) const  66-68
+  never entered [guard] vm::DataCell::get_tree_node() const  83-84
+  never entered [guard] vm::DataCell::is_loaded() const  87-88
+  never entered [guard] vm::DataCell::size() const  107-108
+  vm::DataCell::get_ref(unsigned int) const
+      116    1/2 [guard] if (idx >= refs_cnt_) {   [0, 45735953]
+  vm::DataCell::get_serialized_size(bool) const
+      143    1/3 [guard] (with_hashes ? get_level_mask().get_hashes_count() * (hash_bytes + depth_bytes) : 0);   [0, 15703143, 0]
+  never entered [guard] vm::DataCell::get_total_data_cells()  156-157
+
+crypto/vm/cells/LevelMask.cpp
+  never entered [print] vm::detail::operator<<(td::StringBuilder&, vm::detail::LevelMask)  23-29
+
+crypto/vm/cells/LevelMask.h
+  vm::detail::LevelMask::apply(unsigned int) const
+       48    1/2 [guard] if (level >= 32) {   [0, 1142305230]
+  vm::detail::LevelMask::is_significant(unsigned int) const
+       60    1/2 [guard] if (level >= 32) {   [0, 907295194]
+       63    3/4 [guard] bool res = level == 0 || ((mask_ >> (level - 1)) % 2 != 0);   [907295194, 0, 172110, 907123084]
+  never entered [guard] vm::detail::LevelMask::one_level(unsigned int)  75-80
+
+crypto/vm/cells/VirtualCell.h
+  vm::VirtualCell::create(unsigned int, td::Ref<vm::Cell>)
+       29    1/2 [other] if (cell->get_level() <= effective_level) {   [45735953, 0]
+  never entered [other] vm::VirtualCell::VirtualCell(unsigned int, td::Ref<vm::Cell>, vm::VirtualCell::PrivateTag)  35-37
+  never entered [other] vm::VirtualCell::set_data_cell(td::Ref<vm::DataCell>&&) const  40-41
+  never entered [other] vm::VirtualCell::load_cell() const  43-47
+  never entered [other] vm::VirtualCell::virtualize(unsigned int) const  49-53
+  never entered [other] vm::VirtualCell::is_virtualized() const  56-57
+  never entered [other] vm::VirtualCell::get_tree_node() const  60-61
+  never entered [other] vm::VirtualCell::is_loaded() const  64-65
+  never entered [other] vm::VirtualCell::get_level_mask() const  69-70
+  never entered [other] vm::VirtualCell::do_get_hash(unsigned int) const  74-75
+  never entered [other] vm::VirtualCell::do_get_depth(unsigned int) const  77-78
+
+crypto/vm/continuation.cpp
+  never entered [guard] vm::ControlRegs::clear()  39-47
+  vm::ControlRegs::get(unsigned int) const
+       53    3/4 [guard] } else if (idx >= dreg_idx && idx < dreg_idx + dreg_num) {   [84581, 0, 57127, 27454]
+  vm::ControlRegs::set(unsigned int, vm::StackEntry)
+       65    6/9 [guard] return v.not_null() && set_c(idx, std::move(v));   [255638, 17722, 255638, 255638, 0, 255638, 17722, 0, 0]
+       66    3/4 [guard] } else if (idx >= dreg_idx && idx < dreg_idx + dreg_num) {   [41635, 0, 39266, 2369]
+       68    6/9 [guard] return v.not_null() && set_d(idx, std::move(v));   [37190, 2076, 37190, 37190, 0, 37190, 2076, 0, 0]
+       69    1/2 [guard] } else if (idx == 7) {   [2369, 0]
+       71    6/9 [guard] return v.not_null() && set_c7(std::move(v));   [1466, 903, 1466, 1466, 0, 1466, 903, 0, 0]
+  vm::ControlRegs::define(unsigned int, vm::StackEntry, bool)
+       83    6/9 [guard] return define_c(idx, std::move(v)) || silent_if_set;   [25281, 1746, 23535, 659, 1087, 25281, 0, 0, 0]
+       84    3/4 [guard] } else if (idx >= dreg_idx && idx < dreg_idx + dreg_num) {   [10408, 0, 6182, 4226]
+       89    6/9 [guard] return define_d(idx, std::move(v)) || silent_if_set;   [5443, 890, 4553, 131, 759, 5443, 0, 0, 0]
+       90    1/2 [guard] } else if (idx == 7) {   [4226, 0]
+       92    6/9 [guard] return v.not_null() && define_c7(std::move(v));   [3582, 644, 3582, 3582, 0, 3582, 644, 0, 0]
+  never entered [guard] vm::ControlRegs::operator^=(vm::ControlRegs&&)  109-117
+  never entered [other] vm::ControlRegs::serialize(vm::CellBuilder&) const  131-149
+  never entered [other] vm::ControlRegs::deserialize(vm::CellSlice&, int)  151-155
+  never entered [other] vm::ControlRegs::deserialize(td::Ref<vm::Cell>, int)  157-160
+  never entered [other] vm::ControlRegs::deserialize(td::Ref<vm::Cell>, int)::{lambda(td::Ref<vm::CellSlice>, td::BitPtrGen<unsigned char const>, int)#1}::operator()(td::Ref<vm::CellSlice>,
+  never entered [guard] vm::ControlData::clear()  170-174
+  never entered [other] vm::ControlData::serialize(vm::CellBuilder&) const  177-186
+  never entered [other] vm::ControlData::deserialize(vm::CellSlice&, int)  189-198
+  never entered [other] vm::Continuation::serialize_ref(vm::CellBuilder&) const  201-208
+  vm::Continuation::deserialize(vm::CellSlice&, int)
+      211    1/2 [other] if (mode & 0x1002) {   [0, 151980]
+      215    2/6 [other] if (vsi && !vsi->register_op()) {   [0, 151980, 0, 0, 0, 151980]
+      220   1/11 [other] switch (cs.bselect_ext(6, 0x100f011100010001ULL)) {   [0, 0, 151980, 0, 0, 0, 0, 0, 0, 0, 0]
+  never entered [other] vm::Continuation::deserialize_to(td::Ref<vm::Cell>, td::Ref<vm::Continuation>&, int)  256-263
+  never entered [print] vm::operator<<(std::ostream&, vm::Continuation const&)  265-274
+  never entered [other] vm::QuitCont::serialize(vm::CellBuilder&) const  276-278
+  vm::QuitCont::deserialize(vm::CellSlice&, int)
+      284    5/8 [other] if (cs.fetch_ulong(4) == 8 && cs.fetch_int_to(32, exit_code)) {   [151980, 151980, 0, 151980, 151980, 0, 151980, 0]
+  never entered [other] vm::ExcQuitCont::serialize(vm::CellBuilder&) const  311-313
+  never entered [other] vm::ExcQuitCont::deserialize(vm::CellSlice&, int)  316-318
+  never entered [other] vm::PushIntCont::serialize(vm::CellBuilder&) const  337-339
+  never entered [other] vm::PushIntCont::deserialize(vm::CellSlice&, int)  342-353
+  vm::ArgContExt::jump(vm::VmState*, int&) const &
+      357    1/2 [guard] if (data.cp != -1) {   [0, 5571]
+  vm::ArgContExt::jump_w(vm::VmState*, int&) &
+      365    1/2 [guard] if (data.cp != -1) {   [0, 13718]
+  never entered [other] vm::ArgContExt::serialize(vm::CellBuilder&) const  371-373
+  never entered [other] vm::ArgContExt::deserialize(vm::CellSlice&, int)  376-386
+  vm::RepeatCont::jump(vm::VmState*, int&) const &
+      397    1/2 [guard] if (body->has_c0()) {   [0, 1530]
+  never entered [other] vm::RepeatCont::serialize(vm::CellBuilder&) const  420-423
+  never entered [other] vm::RepeatCont::deserialize(vm::CellSlice&, int)  426-438
+  vm::VmState::repeat(td::Ref<vm::Continuation>, td::Ref<vm::Continuation>, long long)
+      445    1/2 [guard] if (count <= 0) {   [0, 30440]
+  vm::AgainCont::jump(vm::VmState*, int&) const &
+      455    1/2 [guard] if (!body->has_c0()) {   [43004, 0]
+  never entered [other] vm::AgainCont::serialize(vm::CellBuilder&) const  471-473
+  never entered [other] vm::AgainCont::deserialize(vm::CellSlice&, int)  476-485
+  never entered [print] vm::AgainCont::type[abi:cxx11]() const  487-488
+  vm::UntilCont::jump(vm::VmState*, int&) const &
+      501    1/2 [guard] if (!body->has_c0()) {   [5361, 0]
+  vm::UntilCont::jump_w(vm::VmState*, int&) &
+      514    1/2 [guard] if (!body->has_c0()) {   [416929, 0]
+  never entered [other] vm::UntilCont::serialize(vm::CellBuilder&) const  523-525
+  never entered [other] vm::UntilCont::deserialize(vm::CellSlice&, int)  528-538
+  vm::WhileCont::jump(vm::VmState*, int&) const &
+      558    1/2 [guard] if (!body->has_c0()) {   [45205, 0]
+      564    1/2 [guard] if (!cond->has_c0()) {   [52239, 0]
+  vm::WhileCont::jump_w(vm::VmState*, int&) &
+      591    1/2 [guard] if (!cond->has_c0()) {   [84014, 0]
+  never entered [other] vm::WhileCont::serialize(vm::CellBuilder&) const  603-607
+  never entered [other] vm::WhileCont::deserialize(vm::CellSlice&, int)  610-624
+  vm::WhileCont::type[abi:cxx11]() const
+      627    2/3 [print] return chkcond ? "vmc_while_cond" : "vmc_while_body";   [21, 0, 21]
+  never entered [other] vm::OrdCont::serialize(vm::CellBuilder&) const  649-651
+  never entered [other] vm::OrdCont::deserialize(vm::CellSlice&, int)  654-663
+
+crypto/vm/continuation.h
+  vm::ControlRegs::get_c(unsigned int) const
+       42    1/2 [guard] return idx < creg_num ? c[idx] : Ref<Continuation>{};   [168252, 0]
+  vm::ControlRegs::get_d(unsigned int) const
+       46    1/2 [guard] return idx < dreg_num ? d[idx] : Ref<Cell>{};   [142470, 0]
+  vm::ControlRegs::valid_idx(unsigned int)
+       53    7/8 [guard] return idx < creg_num || (idx >= dreg_idx && idx < dreg_idx + dreg_num) || idx == 7;   [1694, 996, 1694, 0, 794, 900, 372, 422]
+  vm::ControlRegs::set_c(unsigned int, td::Ref<vm::Continuation>)
+       71    1/2 [guard] if (idx < creg_num) {   [255638, 0]
+  vm::ControlRegs::set_d(unsigned int, td::Ref<vm::Cell>)
+       80    1/2 [guard] if (idx < dreg_num) {   [119979, 0]
+  vm::ControlRegs::define_c2(td::Ref<vm::Continuation>)
+      103    1/2 [guard] if (c[2].is_null()) {   [274648, 0]
+  vm::ControlRegs::define_c(unsigned int, td::Ref<vm::Continuation>)
+      108    5/6 [guard] if (idx < creg_num && c[idx].is_null()) {   [25281, 0, 23535, 1746, 23535, 1746]
+  vm::ControlRegs::define_d(unsigned int, td::Ref<vm::Cell>)
+      117    5/6 [guard] if (idx < dreg_num && d[idx].is_null()) {   [5443, 0, 4553, 890, 4553, 890]
+  never entered [other] vm::Continuation::get_cdata()  166-167
+  never entered [other] vm::Continuation::serialize(vm::CellBuilder&) const  185-186
+  never entered [other] vm::Continuation::deserialize_to(vm::CellSlice&, td::Ref<vm::Continuation>&, int)  190-191
+  never entered [guard] vm::ArgContExt::ArgContExt(td::Ref<vm::Continuation>, vm::ControlData&&)  311-312
+  never entered [guard] vm::OrdCont::OrdCont(td::Ref<vm::CellSlice>, vm::ControlData&&)  349-350
+
+crypto/vm/contops.cpp
+  never entered [print] vm::dump_runvm[abi:cxx11](vm::CellSlice&, unsigned int)  283-284
+  never entered [print] vm::dump_if_bit_jmp[abi:cxx11](vm::CellSlice&, unsigned int)  457-461
+  never entered [print] vm::dump_if_bit_jmpref[abi:cxx11](vm::CellSlice&, unsigned int, int)  482-491
+  auto vm::register_continuation_cond_loop_ops(vm::OpcodeTable&)::{lambda(auto:1, auto:2)#1}::operator()<vm::VmState*, td::Ref<vm::Cell> >(vm::VmState*, td::Ref<vm::Cell>) const
+      575  11/14 [guard] return st->get_stack().pop_bool() ? st->call(st->ref_to_cont(std::move(cell)))   [1064, 1105, 954, 954, 954, 1105, 954, 1105, 0, 110, 0, 110, 110, 0]
+  auto vm::register_continuation_cond_loop_ops(vm::OpcodeTable&)::{lambda(auto:1, auto:2)#3}::operator()<vm::VmState*, td::Ref<vm::Cell> >(vm::VmState*, td::Ref<vm::Cell>) const
+      593  11/14 [guard] return st->get_stack().pop_bool() ? st->jump(st->ref_to_cont(std::move(cell)))   [2911, 5635, 2800, 2800, 2800, 5635, 2800, 5635, 0, 111, 0, 111, 111, 0]
+  never entered [print] vm::dump_setcontargs[abi:cxx11](vm::CellSlice&, unsigned int, char const*)  675-680
+  never entered [other] vm::exec_bless_pop_c3(vm::VmState*)  790-795
+  vm::exec_compos(vm::VmState*, unsigned int, char const*)
+      982    3/4 [guard] switch (mask) {   [1297, 751, 940, 0]
+  never entered [print] vm::dump_throw_any[abi:cxx11](vm::CellSlice&, unsigned int)  1189-1199
+
+crypto/vm/debugops.cpp
+  never entered [print] vm::dump_dummy_debug_str[abi:cxx11](vm::CellSlice&, unsigned int, int)  53-65
+  never entered [print] vm::compute_len_debug_str(vm::CellSlice const&, unsigned int, int)  67-69
+  vm::exec_dump_stack(vm::VmState*)
+       74    1/2 [print] if (!vm_debug_enabled) {   [0, 830]
+       82    1/2 [print] if (d > 255) {   [0, 830]
+  vm::exec_dump_value(vm::VmState*, unsigned int)
+       99    1/2 [print] if (!vm_debug_enabled) {   [0, 951]
+  vm::exec_dump_string(vm::VmState*)
+      117    1/2 [print] if (!vm_debug_enabled) {   [0, 872]
+      129    1/2 [print] if (size % 8 == 0) {   [75, 0]
+
+crypto/vm/dict.cpp
+  vm::DictionaryBase::DictionaryBase(td::Ref<vm::CellSlice>, int, bool)
+       37    1/2 [guard] if (validate) {   [350634, 0]
+  never entered [guard] vm::DictionaryBase::DictionaryBase(vm::CellSlice const&, int, bool)  42-57
+  never entered [guard] vm::DictionaryBase::DictionaryBase(vm::DictAdvance, vm::CellSlice&, int, bool)  59-73
+  vm::DictionaryBase::DictionaryBase(td::Ref<vm::Cell>, int, bool)
+       77    1/2 [guard] if (validate) {   [2214716, 0]
+  vm::DictionaryBase::DictionaryBase(int, bool)
+       83    1/2 [guard] if (validate) {   [619165, 0]
+  never entered [guard] vm::DictionaryBase::DictionaryBase(vm::DictNonEmpty, td::Ref<vm::CellSlice>, int, bool)  88-96
+  never entered [guard] vm::DictionaryBase::DictionaryBase(vm::DictNonEmpty, vm::CellSlice const&, int, bool)  98-106
+  never entered [guard] vm::DictionaryBase::init_root_for_nonempty(vm::CellSlice const&)  108-111
+  never entered [guard] vm::DictionaryBase::construct_root_from(vm::CellSlice const&)  113-120
+  vm::DictionaryBase::force_validate()
+      123    4/6 [guard] if (!is_valid() && !validate()) {   [3184515, 6723678, 0, 3184515, 0, 9908193]
+  vm::DictionaryBase::validate()
+      129    1/2 [guard] if (is_valid()) {   [0, 3184515]
+      132    1/2 [guard] if (flags & f_invalid) {   [0, 3184515]
+      135    2/4 [guard] if (key_bits < 0 || key_bits > max_key_bits) {   [3184515, 0, 0, 3184515]
+      139    3/6 [guard] if (root.is_null() || root->size() != 1) {   [350634, 0, 0, 350634, 0, 350634]
+      143    3/4 [guard] if (root->size_refs() != (non_empty ? 1u : 0u)) {   [350629, 5, 0, 350634]
+      146    1/2 [guard] if (root_cell.not_null()) {   [0, 350634]
+      152    1/2 [guard] } else if (root.not_null()) {   [0, 2833881]
+  never entered [guard] vm::DictionaryBase::get_root() const  159-163
+  never entered [guard] vm::DictionaryBase::extract_root() &&  166-171
+  vm::DictionaryBase::append_dict_to_bool(vm::CellBuilder&) &&
+      175    1/2 [guard] if (!is_valid()) {   [0, 123165]
+  never entered [guard] vm::DictionaryBase::append_dict_to_bool(vm::CellBuilder&) const &  182-183
+  never entered [guard] vm::DictionaryBase::compute_root() const  186-201
+  never entered [guard] vm::DictionaryBase::get_empty_dictionary()  203-205
+  never entered [guard] vm::DictionaryBase::new_empty_dictionary()  208-212
+  never entered [guard] vm::DictionaryFixed::finish_create_leaf(vm::CellBuilder&, vm::CellSlice const&) const  214-218
+  vm::DictionaryFixed::finish_create_fork(vm::CellBuilder&, td::Ref<vm::Cell>, td::Ref<vm::Cell>, int) const
+      223   7/16 [guard] if (!(cb.store_ref_bool(std::move(c1)) && cb.store_ref_bool(std::move(c2)))) {   [144871, 144871, 0, 144871, 0, 144871, 144871, 0, 144871, 0, 0, 144871, 0, 0, 0, 0]
+  never entered [guard] vm::DictionaryFixed::check_fork_raw(td::Ref<vm::CellSlice>, int) const  229-236
+  never entered [guard] vm::dict::LabelParser::LabelParser(td::Ref<vm::CellSlice>, int, int)  246-262
+  vm::dict::LabelParser::LabelParser(td::Ref<vm::Cell>, int, int)
+      272    1/2 [guard] if (auto_validate) {   [28510931, 0]
+      275    1/2 [guard] } else if (auto_validate == 2) {   [0, 166948]
+  vm::dict::LabelParser::parse_label(vm::CellSlice&, int)
+      324    3/4 [guard] if (l_bits < 0 || l_bits > max_label_len) {   [3979041, 0, 5496, 3973545]
+  vm::dict::LabelParser::validate_ext(int) const
+      343    1/2 [guard] if (l_bits > n) {   [0, 28232162]
+  never entered [guard] vm::dict::LabelParser::validate_simple(int) const  350-357
+  vm::dict::LabelParser::is_prefix_of(td::BitPtrGen<unsigned char const>, int) const
+      360    1/2 [guard] if (l_bits > len) {   [0, 25900371]
+  never entered [guard] vm::dict::LabelParser::has_prefix(td::BitPtrGen<unsigned char const>, int) const  371-372
+  never entered [guard] vm::dict::LabelParser::copy_label_prefix_to(td::BitPtrGen<unsigned char>, int) const  395-405
+  vm::DictionaryFixed::integer_key(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >, unsigned int, bool, unsigned char*, bool)
+      419    5/6 [guard] if (x.not_null() && x->fits_bits(n, sgnd)) {   [318449, 0, 282026, 36423, 282026, 36423]
+      420    1/2 [guard] if (buffer) {   [282026, 0]
+      421    1/2 [guard] if (x->export_bits(buffer, 0, n, sgnd)) {   [282026, 0]
+  vm::DictionaryFixed::integer_key_simple(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >, unsigned int, bool, td::BitPtrGen<unsigned char>, bool)
+      438    6/8 [guard] if (x.not_null() && x->fits_bits(n, sgnd) && x->export_bits(buffer, n, sgnd)) {   [106397, 0, 101124, 5273, 101124, 0, 101124, 5273]
+      441    1/2 [guard] if (!quiet) {   [0, 5273]
+  vm::DictionaryFixed::lookup(td::BitPtrGen<unsigned char const>, int)
+      459    6/7 [guard] if (key_len != get_key_bits() || is_empty()) {   [5322726, 0, 5322726, 1875917, 3446809, 1875917, 3446809]
+  never entered [guard] vm::DictionaryFixed::has_common_prefix(td::BitPtrGen<unsigned char const>, int)  489-499
+  never entered [guard] vm::DictionaryFixed::get_common_prefix(td::BitPtrGen<unsigned char>, unsigned int)  501-508
+  never entered [guard] vm::DictionaryFixed::key_exists(td::BitPtrGen<unsigned char const>, int)  510-511
+  never entered [guard] vm::DictionaryFixed::int_key_exists(long long)  514-528
+  never entered [guard] vm::DictionaryFixed::uint_key_exists(unsigned long long)  531-542
+  vm::(anonymous namespace)::append_dict_label_same(vm::CellBuilder&, bool, int, int)
+      549    3/6 [guard] assert(len >= 0 && len <= max_len && max_len <= 1023);   [293295, 0, 293295, 0, 293295, 0]
+      556    1/2 [guard] } else if (k < len) {   [0, 149024]
+  vm::(anonymous namespace)::append_dict_label(vm::CellBuilder&, td::BitPtrGen<unsigned char const>, int, int)
+      566    2/4 [guard] assert(len <= max_len && max_len <= 1023);   [1438037, 0, 1438037, 0]
+  vm::(anonymous namespace)::dict_set(td::Ref<vm::Cell>, td::BitPtrGen<unsigned char const>, int, std::function<bool (vm::CellBuilder&)> const&, vm::DictionaryBase::SetMode)
+      603    3/6 [guard] assert(pfx_len >= 0 && pfx_len <= label.l_bits && label.l_bits <= n);   [208171, 0, 208171, 0, 208171, 0]
+      630    3/4 [guard] if (!cell_builder_add_slice_bool(cb, *cs)) {   [18829, 18829, 0, 18829]
+  vm::(anonymous namespace)::dict_lookup_set(td::Ref<vm::Cell>, td::BitPtrGen<unsigned char const>, int, std::function<bool (vm::CellBuilder&)> const&, vm::DictionaryBase::SetMode)
+      705    3/6 [guard] assert(pfx_len >= 0 && pfx_len <= label.l_bits && label.l_bits <= n);   [162726, 0, 162726, 0, 162726, 0]
+      732    3/4 [guard] if (!cell_builder_add_slice_bool(cb, *cs)) {   [9870, 9870, 0, 9870]
+  vm::(anonymous namespace)::pfx_dict_set(td::Ref<vm::Cell>, td::BitPtrGen<unsigned char const>, int, int, std::function<bool (vm::CellBuilder&)> const&, vm::DictionaryBase::SetMode)
+      797    1/2 [guard] if (m > n) {   [0, 90701]
+      816   5/10 [guard] assert(l >= 0 && l <= label.l_bits && label.l_bits <= n && l <= m && m <= n);   [74428, 0, 74428, 0, 74428, 0, 74428, 0, 74428, 0]
+      844    3/4 [guard] if (!cell_builder_add_slice_bool(cb, *cs)) {   [34926, 34926, 0, 34926]
+  vm::(anonymous namespace)::pfx_dict_lookup_delete(td::Ref<vm::Cell>, td::BitPtrGen<unsigned char const>, int, int)
+      921   5/10 [guard] assert(l >= 0 && l <= label.l_bits && l <= m && m <= n && label.l_bits <= n);   [13767, 0, 13767, 0, 13767, 0, 13767, 0, 13767, 0]
+      983    2/4 [guard] assert(c1.not_null() && c2.is_null());   [1744, 0, 1744, 0]
+      990    2/4 [guard] assert(bw.offs >= 0 && bw.offs <= Dictionary::max_key_bits);   [1698, 0, 1698, 0]
+  never entered [other] vm::(anonymous namespace)::dict_map(td::Ref<vm::Cell>, td::BitPtrGen<unsigned char>, int, int, std::function<bool (vm::CellBuilder&, td::Ref<vm::CellSlice>, td::BitPt
+  vm::Dictionary::set_gen(td::BitPtrGen<unsigned char const>, int, std::function<bool (vm::CellBuilder&)> const&, vm::DictionaryBase::SetMode)
+     1064    1/2 [guard] if (key_len != get_key_bits()) {   [0, 214463]
+  vm::Dictionary::lookup_set_gen(td::BitPtrGen<unsigned char const>, int, std::function<bool (vm::CellBuilder&)> const&, vm::DictionaryBase::SetMode)
+     1093    1/2 [guard] if (key_len != get_key_bits()) {   [0, 181574]
+  vm::DictionaryFixed::dict_lookup_delete(td::Ref<vm::Cell>, td::BitPtrGen<unsigned char const>, int) const
+     1126    3/6 [guard] assert(pfx_len >= 0 && pfx_len <= label.l_bits && label.l_bits <= n);   [152816, 0, 152816, 0, 152816, 0]
+     1172    2/4 [guard] assert(c1.not_null() && c2.is_null());   [26381, 0, 26381, 0]
+     1179    2/4 [guard] assert(bw.offs >= 0 && bw.offs <= Dictionary::max_key_bits);   [23836, 0, 23836, 0]
+  vm::DictionaryFixed::lookup_delete(td::BitPtrGen<unsigned char const>, int)
+     1191    1/2 [guard] if (key_len != get_key_bits()) {   [0, 51525]
+  vm::DictionaryFixed::dict_lookup_minmax(td::Ref<vm::Cell>, td::BitPtrGen<unsigned char>, int, int) const
+     1212    2/4 [guard] assert(l >= 0 && l <= n);   [190127, 0, 190127, 0]
+  vm::DictionaryFixed::dict_lookup_nearest(td::Ref<vm::Cell>, td::BitPtrGen<unsigned char>, int, bool, int) const
+     1236    3/6 [guard] assert(pfx_len >= 0 && pfx_len <= label.l_bits && label.l_bits <= n);   [81394, 0, 81394, 0, 81394, 0]
+  vm::DictionaryFixed::lookup_nearest_key(td::BitPtrGen<unsigned char>, int, bool, bool, bool)
+     1271    1/2 [guard] if (key_len != get_key_bits()) {   [0, 74849]
+  vm::DictionaryFixed::get_minmax_key(td::BitPtrGen<unsigned char>, int, bool, bool)
+     1280    1/2 [guard] if (key_len != get_key_bits()) {   [0, 104499]
+  vm::DictionaryFixed::extract_minmax_key(td::BitPtrGen<unsigned char>, int, bool, bool)
+     1294    1/2 [guard] if (key_len != get_key_bits()) {   [0, 100885]
+  never entered [other] vm::DictIterator::prevalidate(int)  1317-1328
+  never entered [other] vm::DictIterator::bind(vm::DictionaryFixed const&, int)  1332-1338
+  never entered [other] vm::DictIterator::rebind_to(vm::DictionaryFixed const&, int)  1341-1348
+  never entered [other] vm::DictIterator::compare_keys(td::BitPtrGen<unsigned char const>, td::BitPtrGen<unsigned char const>) const  1351-1360
+  never entered [other] vm::DictIterator::dive(int)  1363-1393
+  never entered [other] vm::DictIterator::rewind(bool)  1395-1421
+  never entered [other] vm::DictIterator::next(bool)  1423-1438
+  never entered [other] vm::DictIterator::lookup(td::BitPtrGen<unsigned char const>, int, bool, bool)  1441-1543
+  never entered [other] vm::DictionaryFixed::null_iterator()  1545-1547
+  never entered [other] vm::DictionaryFixed::make_iterator(int)  1550-1555
+  never entered [other] vm::DictionaryFixed::init_iterator(bool, bool)  1557-1558
+  never entered [other] vm::DictionaryFixed::begin()  1561-1562
+  never entered [other] vm::DictionaryFixed::end()  1565-1566
+  never entered [other] vm::DictionaryFixed::cbegin()  1569-1570
+  never entered [other] vm::DictionaryFixed::cend()  1573-1574
+  never entered [other] vm::DictionaryFixed::rbegin()  1577-1578
+  never entered [other] vm::DictionaryFixed::rend()  1581-1582
+  never entered [other] vm::DictionaryFixed::crbegin()  1585-1586
+  never entered [other] vm::DictionaryFixed::crend()  1589-1590
+  vm::DictionaryFixed::extract_prefix_subdict_internal(td::Ref<vm::Cell>, td::BitPtrGen<unsigned char const>, int, bool) const
+     1604    1/2 [guard] if (prefix_len > get_key_bits()) {   [0, 6501]
+  vm::DictionaryFixed::cut_prefix_subdict(td::BitPtrGen<unsigned char const>, int, bool)
+     1650    1/2 [guard] if (prefix_len < 0) {   [0, 9223]
+     1653    1/4 [guard] if (prefix_len > key_bits && remove_prefix) {   [0, 9223, 0, 0]
+  never entered [guard] vm::DictionaryFixed::extract_prefix_subdict_root(td::BitPtrGen<unsigned char const>, int, bool)  1666-1670
+  vm::DictionaryFixed::dict_filter(td::Ref<vm::Cell>, td::BitPtrGen<unsigned char>, int, std::function<int (vm::CellSlice&, td::BitPtrGen<unsigned char const>, int)> const&, int&) const
+     1681    1/2 [guard] if (skip_rest >= 0) {   [0, 56924]
+     1686    2/4 [guard] assert(label.l_bits >= 0 && label.l_bits <= n);   [56924, 0, 56924, 0]
+     1692    1/2 [guard] if (res >= (1 << 30)) {   [0, 29004]
+     1710    1/2 [guard] if ((left_res.second | right_res.second) <= 0) {   [27904, 0]
+  vm::DictionaryFixed::filter(std::function<int (vm::CellSlice&, td::BitPtrGen<unsigned char const>, int)>)
+     1752    1/2 [guard] if (res.second > 0) {   [0, 11764]
+  never entered [other] vm::Dictionary::map(std::function<bool (vm::CellBuilder&, td::Ref<vm::CellSlice>, td::BitPtrGen<unsigned char const>, int)> const&)  1760-1766
+  never entered [other] vm::Dictionary::map(std::function<bool (vm::CellBuilder&, td::Ref<vm::CellSlice>)> const&)  1768-1772
+  vm::Dictionary::multiset(td::detail::SpanImpl<std::pair<td::BitPtrGen<unsigned char const>, td::Ref<vm::CellBuilder> >, std::pair<td::BitPtrGen<unsigned char const>, td::Ref<vm::CellBuilde
+     1784    4/5 [guard] if (td::bitstring::bits_memcmp(new_values[i].first, new_values[i + 1].first, key_bits) == 0) {   [280888, 280888, 280888, 0, 280888]
+  vm::dict_build(td::detail::SpanImpl<std::pair<td::BitPtrGen<unsigned char const>, td::Ref<vm::CellBuilder> >, std::pair<td::BitPtrGen<unsigned char const>, td::Ref<vm::CellBuilder> > const
+     1800    2/3 [guard] if (values.empty()) {   [565022, 0, 565022]
+     1804    2/3 [guard] if (values[0].second.is_null()) {   [284134, 0, 284134]
+     1809    4/5 [guard] if (!cb.append_builder_bool(values[0].second)) {   [284134, 284134, 284134, 0, 284134]
+     1827   7/16 [guard] if (!(cb.store_ref_bool(std::move(left)) && cb.store_ref_bool(std::move(right)))) {   [280888, 280888, 0, 280888, 0, 280888, 280888, 0, 280888, 0, 0, 280888, 0, 0, 0
+  vm::Dictionary::dict_multiset(td::Ref<vm::Cell>, td::detail::SpanImpl<std::pair<td::BitPtrGen<unsigned char const>, td::Ref<vm::CellBuilder> >, std::pair<td::BitPtrGen<unsigned char const>
+     1840    1/2 [guard] if (dict1.is_null()) {   [3246, 0]
+  never entered [guard] vm::Dictionary::dict_multiset(td::Ref<vm::Cell>, td::detail::SpanImpl<std::pair<td::BitPtrGen<unsigned char const>, td::Ref<vm::CellBuilder> >, std::pair<td::BitPtrGe
+  vm::DictionaryFixed::dict_combine_with(td::Ref<vm::Cell>, td::Ref<vm::Cell>, td::BitPtrGen<unsigned char>, int, int, std::function<bool (vm::CellBuilder&, td::Ref<vm::CellSlice>, td::Ref<v
+     2035    1/2 [guard] if (dict1.is_null()) {   [0, 315059]
+     2041    1/2 [guard] } else if (dict2.is_null()) {   [0, 315059]
+     2054    2/4 [guard] assert(l1 >= 0 && l2 >= 0);   [315059, 0, 315059, 0]
+     2055    4/5 [guard] assert(!skip1 || label1.common_prefix_len(key_buffer - skip1, skip1) == skip1);   [1508, 313551, 1508, 0, 1508]
+     2056    4/5 [guard] assert(!skip2 || label2.common_prefix_len(key_buffer - skip2, skip2) == skip2);   [23906, 291153, 23906, 0, 23906]
+     2059    3/6 [guard] assert(c >= 0 && c <= l1 && c <= l2);   [315059, 0, 315059, 0, 315059, 0]
+     2069    3/4 [guard] if (!cell_builder_add_slice_bool(cb, *label1.remainder)) {   [7128, 7128, 0, 7128]
+     2078    3/4 [guard] if (!cell_builder_add_slice_bool(cb, *label2.remainder)) {   [7128, 7128, 0, 7128]
+     2140    3/4 [guard] if (!cell_builder_add_slice_bool(cb, *label3.remainder)) {   [494, 494, 0, 494]
+     2148    1/2 [guard] if ((mode & 2)) {   [0, 23906]
+     2177    2/4 [guard] assert(!c1.is_null() && c2.is_null());   [4068, 0, 4068, 0]
+     2183    3/4 [guard] if (!cell_builder_add_slice_bool(cb, *label3.remainder)) {   [4068, 4068, 0, 4068]
+     2188    2/4 [guard] assert(c == l2 && c < l1);   [1670, 0, 1670, 0]
+     2209    3/6 [guard] if (!c1.is_null() && !c2.is_null()) {   [1235, 0, 1235, 0, 1235, 0]
+  vm::DictionaryFixed::combine_with(vm::DictionaryFixed&, std::function<bool (vm::CellBuilder&, td::Ref<vm::CellSlice>, td::Ref<vm::CellSlice>, td::BitPtrGen<unsigned char const>, int)> cons
+     2236    1/2 [guard] if (key_len != dict2.get_key_bits()) {   [0, 31991]
+  never entered [guard] vm::DictionaryFixed::combine_with(vm::DictionaryFixed&)  2256-2257
+  never entered [guard] vm::DictionaryFixed::combine_with(vm::DictionaryFixed&)::{lambda(vm::CellBuilder&, td::Ref<vm::CellSlice>, td::Ref<vm::CellSlice>, td::BitPtrGen<unsigned char const>,
+  vm::DictionaryFixed::dict_check_for_each(td::Ref<vm::Cell>, td::BitPtrGen<unsigned char>, int, int, std::function<bool (td::Ref<vm::CellSlice>, td::BitPtrGen<unsigned char const>, int)> co
+     2267    1/2 [guard] if (dict.is_null()) {   [0, 539393]
+     2277    2/4 [guard] assert(l >= 0 && l < n);   [52815, 0, 52815, 0]
+     2286    1/3 [guard] bool invert = shuffle ? td::Random::fast(0, 1) == 1 : invert_first;   [0, 52815, 0]
+     2287    1/2 [guard] if (invert) {   [0, 52815]
+  never entered [other] vm::set_bit(td::BitPtrGen<unsigned char>, bool)  2310-2312
+  never entered [other] vm::DictionaryFixed::dict_scan_diff(td::Ref<vm::Cell>, td::Ref<vm::Cell>, td::BitPtrGen<unsigned char>, int, int, std::function<bool (td::BitPtrGen<unsigned char cons
+  never entered [other] vm::DictionaryFixed::scan_diff(vm::DictionaryFixed&, std::function<bool (td::BitPtrGen<unsigned char const>, int, td::Ref<vm::CellSlice>, td::Ref<vm::CellSlice>)> con
+  never entered [other] vm::DictionaryFixed::dict_validate_check(td::Ref<vm::Cell>, td::BitPtrGen<unsigned char>, int, int, std::function<bool (td::Ref<vm::CellSlice>, td::BitPtrGen<unsigned
+  never entered [other] vm::DictionaryFixed::validate_check(std::function<bool (td::Ref<vm::CellSlice>, td::BitPtrGen<unsigned char const>, int)> const&, bool)  2563-2572
+  never entered [other] vm::DictionaryFixed::validate_all()  2575-2575
+  never entered [other] vm::DictionaryFixed::validate_all()::{lambda(td::Ref<vm::CellSlice>, td::BitPtrGen<unsigned char const>, int)#1}::operator()(td::Ref<vm::CellSlice>, td::BitPtrGen<uns
+  never entered [guard] vm::PrefixDictionary::lookup(td::BitPtrGen<unsigned char const>, int)  2630-2637
+  vm::PrefixDictionary::set_gen(td::BitPtrGen<unsigned char const>, int, std::function<bool (vm::CellBuilder&)> const&, vm::DictionaryBase::SetMode)
+     2642    5/6 [guard] if (key_len > get_key_bits() || key_len < 0) {   [70274, 5004, 0, 70274, 5004, 70274]
+  never entered [guard] vm::PrefixDictionary::set_builder(td::BitPtrGen<unsigned char const>, int, td::Ref<vm::CellBuilder>, vm::DictionaryBase::SetMode)  2656-2656
+  never entered [guard] vm::PrefixDictionary::set_builder(td::BitPtrGen<unsigned char const>, int, td::Ref<vm::CellBuilder>, vm::DictionaryBase::SetMode)::{lambda(vm::CellBuilder&)#1}::opera
+  vm::PrefixDictionary::lookup_delete(td::BitPtrGen<unsigned char const>, int)
+     2662    5/6 [guard] if (key_len > get_key_bits() || key_len < 0) {   [9691, 2085, 0, 9691, 2085, 9691]
+  never entered [other] vm::dict::AugmentationData::check_empty(vm::CellSlice&) const  2680-2683
+  never entered [other] vm::dict::AugmentationData::check_leaf(vm::CellSlice&, vm::CellSlice&) const  2685-2688
+  never entered [other] vm::dict::AugmentationData::check_fork(vm::CellSlice&, vm::CellSlice&, vm::CellSlice&) const  2690-2693
+  never entered [other] vm::dict::AugmentationData::extract_extra(vm::CellSlice&) const  2695-2698
+  never entered [other] vm::dict::AugmentationData::extract_extra(td::Ref<vm::CellSlice>) const  2700-2703
+  never entered [other] vm::dict::AugmentationData::extract_extra_to(vm::CellSlice&, vm::CellSlice&) const  2705-2707
+  never entered [other] vm::AugmentedDictionary::AugmentedDictionary(int, vm::dict::AugmentationData const&, bool)  2715-2720
+  never entered [other] vm::AugmentedDictionary::AugmentedDictionary(td::Ref<vm::CellSlice>, int, vm::dict::AugmentationData const&, bool)  2722-2727
+  never entered [other] vm::AugmentedDictionary::AugmentedDictionary(td::Ref<vm::Cell>, int, vm::dict::AugmentationData const&, bool)  2729-2734
+  never entered [other] vm::AugmentedDictionary::AugmentedDictionary(vm::DictNonEmpty, td::Ref<vm::CellSlice>, int, vm::dict::AugmentationData const&, bool)  2736-2742
+  never entered [other] vm::AugmentedDictionary::validate()  2744-2784
+  never entered [other] vm::AugmentedDictionary::get_root() const  2787-2791
+  never entered [other] vm::AugmentedDictionary::get_wrapped_dict_root() const  2794-2798
+  never entered [other] vm::AugmentedDictionary::extract_root() &&  2800-2805
+  never entered [other] vm::AugmentedDictionary::append_dict_to_bool(vm::CellBuilder&) const &  2808-2815
+  never entered [other] vm::AugmentedDictionary::append_dict_to_bool(vm::CellBuilder&) &&  2819-2827
+  never entered [other] vm::AugmentedDictionary::compute_root() const  2831-2848
+  never entered [other] vm::AugmentedDictionary::get_empty_dictionary() const  2850-2854
+  never entered [other] vm::AugmentedDictionary::get_node_extra(td::Ref<vm::Cell>, int) const  2856-2875
+  never entered [other] vm::AugmentedDictionary::extract_leaf_value(td::Ref<vm::CellSlice>) const  2877-2881
+  never entered [other] vm::AugmentedDictionary::get_root_extra() const  2885-2886
+  never entered [other] vm::AugmentedDictionary::extract_value(td::Ref<vm::CellSlice>) const  2889-2893
+  never entered [other] vm::AugmentedDictionary::extract_value_ref(td::Ref<vm::CellSlice>) const  2897-2901
+  never entered [other] vm::AugmentedDictionary::decompose_value_extra(td::Ref<vm::CellSlice>) const  2905-2915
+  never entered [other] vm::AugmentedDictionary::decompose_value_ref_extra(td::Ref<vm::CellSlice>) const  2917-2927
+  never entered [other] vm::AugmentedDictionary::lookup_with_extra(td::BitPtrGen<unsigned char const>, int)  2929-2930
+  never entered [other] vm::AugmentedDictionary::lookup(td::BitPtrGen<unsigned char const>, int)  2933-2934
+  never entered [other] vm::AugmentedDictionary::lookup_ref(td::BitPtrGen<unsigned char const>, int)  2937-2938
+  never entered [other] vm::AugmentedDictionary::lookup_extra(td::BitPtrGen<unsigned char const>, int)  2941-2942
+  never entered [other] vm::AugmentedDictionary::lookup_ref_extra(td::BitPtrGen<unsigned char const>, int)  2945-2946
+  never entered [other] vm::AugmentedDictionary::lookup_delete_with_extra(td::BitPtrGen<unsigned char const>, int)  2949-2950
+  never entered [other] vm::AugmentedDictionary::lookup_delete(td::BitPtrGen<unsigned char const>, int)  2953-2954
+  never entered [other] vm::AugmentedDictionary::lookup_delete_ref(td::BitPtrGen<unsigned char const>, int)  2957-2958
+  never entered [other] vm::AugmentedDictionary::lookup_delete_extra(td::BitPtrGen<unsigned char const>, int)  2961-2962
+  never entered [other] vm::AugmentedDictionary::check_leaf(vm::CellSlice&, td::BitPtrGen<unsigned char const>, int) const  2965-2968
+  never entered [other] vm::AugmentedDictionary::check_fork(vm::CellSlice&, td::Ref<vm::Cell>, td::Ref<vm::Cell>, int) const  2970-2977
+  never entered [other] vm::AugmentedDictionary::finish_create_leaf(vm::CellBuilder&, vm::CellSlice const&) const  2979-2988
+  never entered [other] vm::AugmentedDictionary::finish_create_fork(vm::CellBuilder&, td::Ref<vm::Cell>, td::Ref<vm::Cell>, int) const  2990-3007
+  never entered [other] vm::AugmentedDictionary::dict_set(td::Ref<vm::Cell>, td::BitPtrGen<unsigned char const>, int, vm::CellSlice const&, vm::DictionaryBase::SetMode) const  3009-3098
+  never entered [other] vm::AugmentedDictionary::set(td::BitPtrGen<unsigned char const>, int, td::Ref<vm::CellSlice>, vm::DictionaryBase::SetMode)  3100-3101
+  never entered [other] vm::AugmentedDictionary::set(td::BitPtrGen<unsigned char const>, int, vm::CellSlice const&, vm::DictionaryBase::SetMode)  3104-3117
+  never entered [other] vm::AugmentedDictionary::set_ref(td::BitPtrGen<unsigned char const>, int, td::Ref<vm::Cell>, vm::DictionaryBase::SetMode)  3119-3125
+  never entered [other] vm::AugmentedDictionary::set_builder(td::BitPtrGen<unsigned char const>, int, vm::CellBuilder const&, vm::DictionaryBase::SetMode)  3129-3130
+  never entered [other] vm::AugmentedDictionary::check_for_each_extra(std::function<bool (td::Ref<vm::CellSlice>, td::Ref<vm::CellSlice>, td::BitPtrGen<unsigned char const>, int)> const&, bo
+  never entered [other] vm::AugmentedDictionary::check_for_each_extra(std::function<bool (td::Ref<vm::CellSlice>, td::Ref<vm::CellSlice>, td::BitPtrGen<unsigned char const>, int)> const&, bo
+  never entered [other] vm::AugmentedDictionary::dict_traverse_extra(td::Ref<vm::Cell>, td::BitPtrGen<unsigned char>, int, std::function<int (td::BitPtrGen<unsigned char const>, int, td::Ref
+  never entered [other] vm::AugmentedDictionary::traverse_extra(td::BitPtrGen<unsigned char>, int, std::function<int (td::BitPtrGen<unsigned char const>, int, td::Ref<vm::CellSlice>, td::Ref
+  never entered [other] vm::AugmentedDictionary::validate_check_extra(std::function<bool (td::Ref<vm::CellSlice>, td::Ref<vm::CellSlice>, td::BitPtrGen<unsigned char const>, int)> const&, bo
+  never entered [other] vm::AugmentedDictionary::validate_check_extra(std::function<bool (td::Ref<vm::CellSlice>, td::Ref<vm::CellSlice>, td::BitPtrGen<unsigned char const>, int)> const&, bo
+
+crypto/vm/dict.h
+  never entered [guard] vm::dict::LabelParser::clear()  62-64
+  never entered [other] vm::dict::AugmentationData::check_leaf_key_extra(vm::CellSlice&, vm::CellSlice&, td::BitPtrGen<unsigned char const>, int) const  79-81
+  never entered [guard] vm::DictionaryBase::invalidate()  163-165
+  never entered [guard] vm::DictionaryFixed::DictionaryFixed(vm::DictAdvance, vm::CellSlice&, int, bool)  196-198
+  never entered [guard] vm::DictionaryFixed::DictionaryFixed(vm::DictNonEmpty, td::Ref<vm::CellSlice>, int, bool)  201-203
+  never entered [guard] vm::DictionaryFixed::key_as_integer(td::BitPtrGen<unsigned char const>, bool) const  210-211
+  never entered [guard] bool vm::DictionaryFixed::key_exists<td::BitArray<32u> >(td::BitArray<32u> const&)  247-248
+  never entered [guard] vm::DictionaryFixed::extract_leaf_value(td::Ref<vm::CellSlice>) const  272-273
+  never entered [guard] vm::DictionaryFixed::check_fork(vm::CellSlice&, td::Ref<vm::Cell>, td::Ref<vm::Cell>, int) const  277-278
+  never entered [guard] vm::DictionaryFixed::check_leaf(vm::CellSlice&, td::BitPtrGen<unsigned char const>, int) const  280-281
+  never entered [guard] vm::DictionaryFixed::check_leaf(td::Ref<vm::CellSlice>, td::BitPtrGen<unsigned char const>, int) const  283-284
+  never entered [other] vm::DictIterator::Fork::Fork()  323-324
+  never entered [other] vm::DictIterator::Fork::Fork(td::Ref<vm::Cell>, td::Ref<vm::Cell>, int, bool)  325-327
+  never entered [other] vm::DictIterator::Fork::rotate(td::BitPtrGen<unsigned char>)  328-331
+  never entered [other] vm::DictIterator::key(int)  336-337
+  never entered [other] vm::DictIterator::key(int) const  339-340
+  never entered [other] vm::DictIterator::DictIterator()  347-348
+  never entered [other] vm::DictIterator::DictIterator(td::Ref<vm::Cell>, int, int)  351-354
+  never entered [other] vm::DictIterator::DictIterator(vm::DictionaryFixed const&, int)  355-359
+  never entered [other] vm::DictIterator::is_valid() const  360-361
+  never entered [other] vm::DictIterator::eof() const  363-364
+  never entered [other] vm::DictIterator::reset()  366-371
+  never entered [other] vm::DictIterator::cur_pos() const  373-374
+  never entered [other] vm::DictIterator::is_bound_to(vm::DictionaryFixed const&) const  385-387
+  never entered [other] bool vm::DictIterator::lookup<td::BitSliceGen<td::Ref<td::CntObject>, unsigned char const> >(td::BitSliceGen<td::Ref<td::CntObject>, unsigned char const> const&, bool
+  never entered [other] vm::DictIterator::cur_value() const  401-402
+  never entered [other] vm::DictIterator::operator++()  426-428
+  never entered [guard] vm::Dictionary::Dictionary(vm::DictAdvance, vm::CellSlice&, int, bool)  459-461
+  never entered [guard] vm::Dictionary::check_fork(vm::CellSlice&, td::Ref<vm::Cell>, td::Ref<vm::Cell>, int) const  534-535
+  never entered [guard] vm::PrefixDictionary::PrefixDictionary(int, bool)  544-545
+  never entered [other] td::Ref<vm::CellSlice> vm::AugmentedDictionary::lookup<td::BitArray<32u> >(td::BitArray<32u> const&)  601-602
+  never entered [other] td::Ref<vm::Cell> vm::AugmentedDictionary::lookup_ref<td::BitArray<64u> >(td::BitArray<64u> const&)  605-606
+  never entered [other] bool vm::AugmentedDictionary::set<td::BitArray<256u> >(td::BitArray<256u> const&, td::Ref<vm::CellSlice>, vm::DictionaryBase::SetMode)  609-610
+  never entered [other] bool vm::AugmentedDictionary::set_ref<td::BitArray<64u> >(td::BitArray<64u> const&, td::Ref<vm::Cell>, vm::DictionaryBase::SetMode)  617-618
+  never entered [other] td::Ref<vm::CellSlice> vm::AugmentedDictionary::lookup_delete<td::BitArray<256u> >(td::BitArray<256u> const&)  625-626
+  never entered [other] vm::AugmentedDictionary::label_mode() const  651-652
+
+crypto/vm/dictops.cpp
+  never entered [other] vm::exec_dict_empty(vm::VmState*)  43-52
+  never entered [other] vm::exec_load_optref(vm::VmState*)  93-108
+  never entered [other] vm::exec_preload_optref(vm::VmState*)  110-120
+  vm::exec_load_dict_slice(vm::VmState*, unsigned int)
+      129    1/2 [guard] if (!quiet) {   [405, 0]
+      143    1/2 [guard] if (quiet) {   [0, 2661]
+  never entered [print] vm::dump_dictop[abi:cxx11](unsigned int, char const*)  175-186
+  never entered [print] vm::dump_dictop2[abi:cxx11](unsigned int, char const*)  188-196
+  never entered [print] vm::dump_subdictop2[abi:cxx11](unsigned int, char const*)  198-206
+  vm::exec_dict_delete(vm::VmState*, unsigned int)
+      385    1/2 [guard] if (!key.is_valid()) {   [0, 15984]
+  vm::exec_dict_deleteget(vm::VmState*, unsigned int)
+      412    1/2 [guard] if (!key.is_valid()) {   [0, 29232]
+  never entered [print] vm::dump_dictop_getnear[abi:cxx11](vm::CellSlice&, unsigned int)  514-522
+  vm::exec_dict_get_exec(vm::VmState*, unsigned int)
+      607   8/12 [guard] return (args & 2) ? st->call(std::move(cont)) : st->jump(std::move(cont));   [6070, 65466, 6070, 65466, 65466, 6070, 6070, 65466, 0, 0, 0, 0]
+  never entered [print] vm::dump_dict_get_exec[abi:cxx11](vm::CellSlice&, unsigned int)  617-618
+  vm::exec_push_const_dict(vm::VmState*, vm::CellSlice&, unsigned int, int)
+      622    1/2 [guard] if (!cs.have(pfx_bits)) {   [0, 57554]
+  never entered [print] vm::dump_push_const_dict[abi:cxx11](vm::CellSlice&, int, char const*)  638-650
+  never entered [print] vm::compute_len_push_const_dict(vm::CellSlice const&, unsigned int, int)  652-656
+  vm::exec_pfx_dict_get(vm::VmState*, int, char const*)
+      690   8/12 [guard] return op & 1 ? st->call(std::move(cont)) : st->jump(std::move(cont));   [4533, 4487, 4533, 4487, 4487, 4533, 4533, 4487, 0, 0, 0, 0]
+  vm::exec_const_pfx_dict_switch(vm::VmState*, vm::CellSlice&, unsigned int, int)
+      694    1/2 [guard] if (!cs.have(pfx_bits)) {   [0, 8438]
+  vm::exec_subdict_get(vm::VmState*, unsigned int)
+      741    2/3 [guard] if (!dict.cut_prefix_subdict(key.bits(), k, args & 4)) {   [5832, 0, 5832]
+
+crypto/vm/dispatch.cpp
+  vm::DispatchTable::register_table(vm::Codepage, vm::DispatchTable const&)
+       38    3/6 [guard] if (cp < -0x8000 || cp >= 0x8000 || cp == -1) {   [102557, 0, 102557, 0, 0, 102557]
+  never entered [other] vm::DispatchTable::get_table(vm::Codepage)  50-51
+  never entered [other] vm::DummyDispatchTable::dispatch(vm::VmState*, vm::CellSlice&) const  60-61
+  never entered [print] vm::DummyDispatchTable::dump_instr[abi:cxx11](vm::CellSlice&) const  64-65
+  never entered [print] vm::DummyDispatchTable::instr_len(vm::CellSlice const&) const  68-69
+
+crypto/vm/dispatch.h
+  never entered [other] vm::DummyDispatchTable::finalize()  52-53
+  never entered [other] vm::DummyDispatchTable::is_final() const  55-56
+
+crypto/vm/excno.hpp
+  never entered [guard] vm::VmError::get_arg() const  85-86
+  never entered [guard] vm::VmError::as_status() const  88-89
+  never entered [guard] td::Status vm::VmError::as_status<char const*>(char const*) const  92-93
+  never entered [guard] vm::VmNoGas::get_msg() const  102-103
+  never entered [guard] td::Status vm::VmNoGas::as_status<char const*>(char const*) const  112-113
+  never entered [guard] vm::VmVirtError::VmVirtError(int)  120-121
+  never entered [guard] vm::VmVirtError::get_errno() const  122-123
+  never entered [guard] vm::VmVirtError::get_msg() const  125-126
+  never entered [guard] vm::VmVirtError::as_status() const  131-132
+  never entered [guard] td::Status vm::VmVirtError::as_status<char const*>(char const*) const  135-136
+  never entered [guard] decltype ({parm#1}()) vm::try_f<ton::WalletV4::get_wallet_id() const::{lambda()#1}>(ton::WalletV4::get_wallet_id() const::{lambda()#1}&&)  143-159
+
+crypto/vm/log.h
+  td::LogInterface& vm::get_log_interface<vm::VmState>(vm::VmState*)
+       46    1/2 [print] return st ? *st->get_log().log_interface : *::td::log_interface;   [1607401765, 0]
+  auto vm::get_log_mask<vm::VmState>(vm::VmState*)
+       56    1/2 [print] return st ? st->get_log().log_mask : 1;   [2426192666, 0]
+
+crypto/vm/opctable.cpp
+  vm::OpcodeTable::finalize()
+       35    1/2 [other] if (final) {   [0, 102557]
+       55    1/2 [other] if (upto < top_opcode) {   [0, 102557]
+  auto vm::OpcodeTable::insert(vm::OpcodeInstr const*)::{lambda(auto:1&)#1}::operator()<td::StringBuilder>(td::StringBuilder&) const
+       66      - [print] sb << "cannot insert instruction into table " << name << ": ";   []
+  vm::OpcodeTable::insert_bool(vm::OpcodeInstr const*)
+       81    2/4 [other] if (!instr || final) {   [64349847, 0, 0, 64349847]
+       88    4/6 [other] if (it != instructions.end() && it->first < range.second) {   [6255977, 58093870, 0, 6255977, 0, 64349847]
+       95    1/2 [other] if (prev_range.second > range.first) {   [0, 64247290]
+  never entered [print] vm::OpcodeTable::dump_instr[abi:cxx11](vm::CellSlice&) const  136-140
+  never entered [print] vm::OpcodeTable::instr_len(vm::CellSlice const&) const  143-147
+  vm::OpcodeInstr::OpcodeInstr(unsigned int, unsigned int, bool)
+      152    2/4 [other] assert(_opcode < (1U << _bits) && _bits <= max_opcode_bits);   [56803520, 0, 56803520, 0]
+  never entered [print] vm::OpcodeInstr::dump[abi:cxx11](vm::CellSlice&, unsigned int, unsigned int) const  160-161
+  never entered [print] vm::OpcodeInstr::instr_len(vm::CellSlice const&, unsigned int, unsigned int) const  164-165
+  never entered [other] vm::OpcodeInstrSimple::OpcodeInstrSimple(unsigned int, unsigned int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::function<in
+  never entered [other] vm::OpcodeInstrSimple::dispatch(vm::VmState*, vm::CellSlice&, unsigned int, unsigned int) const  175-181
+  never entered [print] vm::OpcodeInstrSimple::dump[abi:cxx11](vm::CellSlice&, unsigned int, unsigned int) const  184-189
+  never entered [print] vm::OpcodeInstrSimple::instr_len(vm::CellSlice const&, unsigned int, unsigned int) const  192-196
+  never entered [print] vm::OpcodeInstrSimplest::dump[abi:cxx11](vm::CellSlice&, unsigned int, unsigned int) const  217-222
+  never entered [print] vm::OpcodeInstrSimplest::instr_len(vm::CellSlice const&, unsigned int, unsigned int) const  225-229
+  vm::OpcodeInstrFixed::OpcodeInstrFixed(unsigned int, unsigned int, unsigned int, std::function<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > (vm::CellSlic
+      240    3/6 [other] assert(_arg_bits <= max_opcode_bits && _opc_bits <= max_opcode_bits && _arg_bits + _opc_bits <= max_opcode_bits);   [11823888, 0, 11823888, 0, 11823888, 0]
+  vm::OpcodeInstrFixed::OpcodeInstrFixed(unsigned int, unsigned int, unsigned int, unsigned int, std::function<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >
+      250    2/4 [other] assert(_arg_bits <= _tot_bits && _tot_bits <= max_opcode_bits);   [7033542, 0, 7033542, 0]
+      251    2/4 [other] assert(opcode_min < opcode_max && opcode_max <= (1U << _tot_bits));   [7033542, 0, 7033542, 0]
+  never entered [print] vm::OpcodeInstrFixed::dump[abi:cxx11](vm::CellSlice&, unsigned int, unsigned int) const  263-268
+  never entered [print] vm::OpcodeInstrFixed::instr_len(vm::CellSlice const&, unsigned int, unsigned int) const  271-275
+  vm::OpcodeInstrExt::OpcodeInstrExt(unsigned int, unsigned int, unsigned int, std::function<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > (vm::CellSlice&,
+      287    3/6 [other] assert(_arg_bits <= max_opcode_bits && _opc_bits <= max_opcode_bits && _arg_bits + _opc_bits <= max_opcode_bits);   [2153697, 0, 2153697, 0, 2153697, 0]
+  vm::OpcodeInstrExt::OpcodeInstrExt(unsigned int, unsigned int, unsigned int, unsigned int, std::function<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > (vm
+      298    2/4 [other] assert(_arg_bits <= _tot_bits && _tot_bits <= max_opcode_bits);   [512785, 0, 512785, 0]
+      299    2/4 [other] assert(opcode_min < opcode_max && opcode_max <= (1U << _tot_bits));   [512785, 0, 512785, 0]
+  never entered [print] vm::OpcodeInstrExt::dump[abi:cxx11](vm::CellSlice&, unsigned int, unsigned int) const  310-314
+  never entered [print] vm::OpcodeInstrExt::instr_len(vm::CellSlice const&, unsigned int, unsigned int) const  317-321
+  vm::instr::dump_1sr(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >)::{lamb
+      363      - [print] std::ostringstream os;   []
+  vm::instr::dump_1sr_l(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >)::{la
+      371      - [print] std::ostringstream os;   []
+  vm::instr::dump_2sr(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >)::{lamb
+      379      - [print] std::ostringstream os;   []
+  vm::instr::dump_2sr_adj(unsigned int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocat
+      387      - [print] std::ostringstream os;   []
+  vm::instr::dump_3sr(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >)::{lamb
+      396      - [print] std::ostringstream os;   []
+  vm::instr::dump_3sr_adj(unsigned int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocat
+      404      - [print] std::ostringstream os;   []
+  vm::instr::dump_1c(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >)::{lambd
+      413      - [print] std::ostringstream os;   []
+  vm::instr::dump_1c_l_add(int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char>
+      421      - [print] std::ostringstream os;   []
+  vm::instr::dump_1c_and(unsigned int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocato
+      429      - [print] std::ostringstream os;   []
+  vm::instr::dump_2c(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__
+      437      - [print] std::ostringstream os;   []
+  vm::instr::dump_2c_add(unsigned int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocato
+      445      - [print] std::ostringstream os;   []
+  never entered [print] vm::OpcodeInstrWithVersion::dump[abi:cxx11](vm::CellSlice&, unsigned int, unsigned int) const  465-466
+  never entered [print] vm::OpcodeInstrWithVersion::instr_len(vm::CellSlice const&, unsigned int, unsigned int) const  469-470
+
+crypto/vm/opctable.h
+  never entered [other] vm::OpcodeInstr::~OpcodeInstr()  45-45
+  never entered [other] vm::OpcodeTable::~OpcodeTable()  106-106
+  never entered [other] vm::OpcodeInstrDummy::~OpcodeInstrDummy()  127-127
+  never entered [other] vm::OpcodeInstrSimple::~OpcodeInstrSimple()  139-139
+  never entered [other] vm::OpcodeInstrSimplest::~OpcodeInstrSimplest()  153-153
+  never entered [other] vm::OpcodeInstrFixed::~OpcodeInstrFixed()  171-171
+  never entered [other] vm::OpcodeInstrExt::~OpcodeInstrExt()  189-189
+  never entered [other] vm::OpcodeInstrWithVersion::~OpcodeInstrWithVersion()  203-203
+
+crypto/vm/stack.cpp
+  vm::get_exception_msg(vm::Excno)
+       44    2/4 [print] if (exc_no >= Excno::none && exc_no < Excno::total) {   [27052, 0, 27052, 0]
+  never entered [other] vm::StackEntry::is_list(vm::StackEntry const*)  51-61
+  never entered [other] vm::str_to_hex(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocato
+  never entered [other] vm::StackEntry::to_lisp_string[abi:cxx11]() const  80-84
+  never entered [other] vm::cell_to_hex(td::Ref<vm::Cell> const&)  86-92
+  vm::StackEntry::dump(std::ostream&, bool) const
+       95   5/13 [print] switch (tp) {   [0, 4947726, 7037302, 151268, 405617, 0, 0, 0, 0, 0, 0, 93950, 0]
+      104    1/2 [print] if (verbose) {   [0, 5035214]
+      114    1/2 [print] if (ref.not_null()) {   [151268, 0]
+      115    1/2 [print] if (verbose) {   [0, 151268]
+      128    1/2 [print] if (verbose) {   [0, 405611]
+      141      - [print] case t_string:   []
+      178    1/2 [print] if (ref.not_null()) {   [93950, 0]
+      179    1/2 [print] if (verbose) {   [0, 93950]
+  vm::StackEntry::print_list(std::ostream&, bool) const
+      195    2/3 [print] switch (tp) {   [458, 0, 1997]
+  never entered [print] vm::StackEntry::print_list_tail(std::ostream&, vm::StackEntry const*)  232-246
+  never entered [other] vm::StackEntry::make_list(std::vector<vm::StackEntry, std::allocator<vm::StackEntry> >&&)  248-256
+  never entered [other] vm::StackEntry::make_list(std::vector<vm::StackEntry, std::allocator<vm::StackEntry> > const&)  258-266
+  never entered [other] vm::StackEntry::StackEntry(td::Ref<vm::Stack>)  268-269
+  never entered [other] vm::StackEntry::as_box() const &  285-286
+  never entered [other] vm::StackEntry::StackEntry(std::vector<vm::StackEntry, std::allocator<vm::StackEntry> >&&)  300-302
+  vm::StackEntry::as_tuple_range(unsigned int, unsigned int) const &
+      314   9/10 [other] if (t.not_null() && t->size() <= max_len && t->size() >= min_len) {   [4343783, 7698, 4343783, 4339145, 4638, 4339145, 4339145, 0, 4339145, 12336]
+  never entered [other] vm::StackEntry::as_tuple_range(unsigned int, unsigned int) &&  321-328
+  never entered [other] vm::StackEntry::StackEntry(td::Ref<vm::Atom>)  330-331
+  never entered [other] vm::StackEntry::as_atom() const &  333-334
+  never entered [other] vm::StackEntry::as_atom() &&  337-338
+  never entered [other] vm::StackEntry::for_each_scalar(std::function<bool (vm::StackEntry const&)> const&) const  341-353
+  never entered [other] vm::StackEntry::for_each_scalar(std::function<void (vm::StackEntry const&)> const&) const  355-364
+  vm::tuple_extend_set_index(td::Ref<td::Cnt<std::vector<vm::StackEntry, std::allocator<vm::StackEntry> > > >&, unsigned int, vm::StackEntry&&, bool)
+      383    5/6 [other] if (value.empty() && !force) {   [234, 135, 234, 0, 234, 135]
+      391    5/6 [other] if (value.empty() && !force) {   [416, 11781, 416, 0, 416, 11781]
+  never entered [other] vm::Stack::Stack(vm::Stack const&, unsigned int, unsigned int)  404-406
+  never entered [other] vm::Stack::Stack(vm::Stack&&, unsigned int, unsigned int)  408-410
+  never entered [other] vm::Stack::push_from_stack(vm::Stack const&, unsigned int, unsigned int)  412-420
+  never entered [other] vm::Stack::push_from_stack(vm::Stack&&, unsigned int, unsigned int)  422-430
+  vm::Stack::move_from_stack(vm::Stack&, unsigned int)
+      434    1/2 [other] if (copy_elem > n) {   [0, 62294]
+  never entered [other] vm::Stack::pop_null()  444-449
+  vm::Stack::pop_string[abi:cxx11]()
+      531    1/2 [other] if (res.is_null()) {   [0, 1460138356]
+  vm::Stack::pop_bytes[abi:cxx11]()
+      540    1/2 [other] if (res.is_null()) {   [0, 36687765]
+  vm::Stack::pop_box()
+      558    1/2 [other] if (res.is_null()) {   [0, 98687196]
+  never entered [other] vm::Stack::pop_maybe_tuple()  582-593
+  vm::Stack::pop_maybe_tuple_range(unsigned int)
+      602    6/7 [other] if (res.is_null() || res->size() > max_len) {   [4684, 2376, 4684, 0, 4684, 2376, 4684]
+  never entered [other] vm::Stack::pop_atom()  608-615
+  never entered [other] vm::Stack::push_bytes(td::Slice)  652-654
+  never entered [other] vm::Stack::push_tuple(std::vector<vm::StackEntry, std::allocator<vm::StackEntry> > const&)  696-698
+  never entered [other] vm::Stack::push_atom(td::Ref<vm::Atom>)  704-706
+  vm::Stack::split_top(unsigned int, unsigned int)
+      710    2/4 [other] if (top_cnt > n || drop_cnt > n - top_cnt) {   [37630, 0, 0, 37630]
+  never entered [print] vm::Stack::dump(std::ostream&, int) const  723-740
+  never entered [other] vm::Stack::push_maybe_cellslice(td::Ref<vm::CellSlice>)  745-747
+  never entered [other] vm::Stack::for_each_scalar(std::function<bool (vm::StackEntry const&)> const&) const  749-755
+  never entered [other] vm::Stack::for_each_scalar(std::function<void (vm::StackEntry const&)> const&) const  758-762
+  never entered [other] vm::StackEntry::serialize(vm::CellBuilder&, int) const  770-831
+  never entered [other] vm::StackEntry::deserialize(vm::CellSlice&, int)  835-937
+  never entered [other] vm::StackEntry::deserialize(td::Ref<vm::Cell>, int)  941-948
+  never entered [other] vm::Stack::serialize(vm::CellBuilder&, int) const  950-977
+  never entered [other] vm::Stack::deserialize(vm::CellSlice&, int)  980-1023
+  never entered [other] vm::Stack::deserialize_to(vm::CellSlice&, td::Ref<vm::Stack>&, int)  1025-1031
+
+crypto/vm/stack.hpp
+  vm::StackEntry::StackEntry(td::Ref<td::Cnt<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > > >, bool)
+      106    1/2 [other] : ref(std::move(str_ref)), tp(bytes ? t_bytes : t_string) {   [0, 82936]
+  never entered [other] vm::StackEntry::set_int(td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >)  142-143
+  never entered [other] vm::StackEntry::is_list() const  166-167
+  never entered [other] vm::StackEntry::operator==(vm::StackEntry const&) const  176-177
+  never entered [other] vm::StackEntry::set(vm::StackEntry::Type, td::Ref<td::CntObject>)  216-219
+  vm::StackEntry::as_string[abi:cxx11]() const
+      271   6/14 [other] return tp == t_string ? *as_string_ref() : "";   [82936, 0, 82936, 82936, 82936, 0, 0, 82936, 82936, 0, 0, 0, 0, 0]
+  never entered [other] vm::StackEntry::as_bytes[abi:cxx11]() const  273-274
+  never entered [other] vm::Stack::operator[](int) const  377-378
+  never entered [other] vm::Stack::at(int)  380-381
+  never entered [other] vm::Stack::tos()  389-390
+  never entered [other] vm::Stack::set_contents(vm::Stack const&)  433-435
+
+crypto/vm/stackops.cpp
+  never entered [print] vm::dump_xchg[abi:cxx11](vm::CellSlice&, unsigned int)  73-81
+
+crypto/vm/tonops.cpp
+  never entered [other] vm::(anonymous namespace)::debug(char const*)  46-48
+  never entered [other] vm::(anonymous namespace)::debug(int)  52-58
+  vm::exec_set_gas_generic(vm::VmState*, long long)
+       75    1/2 [other] if (st->get_stop_on_accept_message()) {   [0, 254698]
+  vm::exec_set_global_common(vm::VmState*, unsigned int)
+      233    1/2 [guard] if (idx >= 255) {   [0, 13953]
+  never entered [guard] vm::exec_get_extra_currency_balance(vm::VmState*)::LocalVmState::register_cell_create()  420-422
+  vm::generate_randu256(vm::VmState*)
+      553    3/4 [guard] if (!seedv.write().import_bytes(hash, 32, false)) {   [6328, 6328, 0, 6328]
+      557    3/4 [guard] if (!res.write().import_bytes(hash + 32, 32, false)) {   [6328, 6328, 0, 6328]
+  vm::exec_set_rand(vm::VmState*, bool)
+      612    3/4 [guard] if (!x->export_bytes(buffer + 32, 32, false)) {   [1231, 1231, 0, 1231]
+      616    3/4 [guard] if (!x.write().import_bytes(hash, 32, false)) {   [1231, 1231, 0, 1231]
+      624    1/2 [guard] if (tpay > 0) {   [2855, 0]
+  never entered [print] vm::dump_hash_ext[abi:cxx11](vm::CellSlice&, unsigned int)  746-750
+  vm::exec_ed25519_check_signature(vm::VmState*, bool)
+      800    5/6 [emulator] stack.push_bool(res.is_ok() || st->get_chksig_always_succeed());   [16969, 7274, 9695, 0, 7274, 16969]
+  vm::exec_p256_chksign(vm::VmState*, bool)
+      912    5/6 [emulator] stack.push_bool(res.is_ok() || st->get_chksig_always_succeed());   [2697, 1540, 1157, 0, 1540, 2697]
+  vm::slice_to_bls_msg(vm::CellSlice const&)
+     1157      - [guard] }   []
+  vm::exec_load_var_integer(vm::VmState*, int, bool, bool)
+     1575    3/4 [guard] if (util::load_var_integer_q(csr.write(), x, len_bits, sgnd, quiet)) {   [58632, 55056, 55056, 0]
+     1578    1/2 [guard] if (quiet) {   [0, 55056]
+  vm::exec_store_var_integer(vm::VmState*, int, bool, bool)
+     1597    3/4 [room] if (util::store_var_integer(cbr.write(), x, len_bits, sgnd, quiet)) {   [27544, 25396, 25396, 0]
+     1599    1/2 [guard] if (quiet) {   [0, 25396]
+  vm::skip_maybe_anycast(vm::CellSlice&, int)
+     1619    4/5 [guard] && cs.advance(depth);            // rewrite_pfx:(bits depth) = Anycast;   [959, 0, 649, 539, 110]
+  vm::parse_maybe_anycast(vm::CellSlice&, vm::StackEntry&, int)
+     1754    6/7 [guard] && cs.fetch_subslice_to(depth, pfx)) {  // rewrite_pfx:(bits depth) = Anycast;   [1523, 0, 1143, 1064, 79, 1064, 459]
+  vm::do_rewrite_addr(td::Ref<vm::CellSlice>, td::Ref<vm::CellSlice>)
+     1839    6/7 [guard] if (prefix.is_null() || !prefix->size()) {   [246, 360, 246, 0, 246, 360, 246]
+     1849   7/12 [room] if (!(addr.write().advance(prefix->size()) && cb.append_cellslice_bool(std::move(prefix)) &&   [181, 181, 181, 181, 0, 181, 181, 0, 0, 181, 0, 0]
+  vm::is_valid_std_msg_addr(td::Ref<vm::CellSlice> const&, int)
+     1918    1/2 [guard] if (global_version >= 10) {   [3139, 0]
+  vm::exec_send_raw_message(vm::VmState*)
+     2089    4/8 [room] if (!(cb.store_ref_bool(get_actions(st))     // out_list$_ {n:#} prev:^(OutList n)   [50796, 50796, 50796, 0, 0, 50796, 0, 0]
+     2090    2/3 [room] && cb.store_long_bool(0x0ec3c86d, 32)  // action_send_msg#0ec3c86d   [50796, 50796, 0]
+     2091    2/3 [room] && cb.store_long_bool(f, 8)            // mode:(## 8)   [50796, 50796, 0]
+     2092    4/9 [room] && cb.store_ref_bool(std::move(msg_cell)))) {   [50796, 0, 50796, 50796, 0, 50796, 0, 0, 0]
+  vm::exec_send_message(vm::VmState*)
+     2159    3/4 [guard] if (!tlb::csr_unpack(msg.info, info)) {   [32557, 32557, 0, 32557]
+     2185  17/20 [guard] bool is_masterchain = parse_addr_workchain(*my_addr) == -1 || (!ext_msg && parse_addr_workchain(*dest) == -1);   [32662, 32662, 32073, 29861, 2212, 26052, 3809, 2605
+  vm::exec_send_message(vm::VmState*)::{lambda()#3}::operator()() const
+     2350    4/8 [room] if (!(cb.store_ref_bool(get_actions(st))     // out_list$_ {n:#} prev:^(OutList n)   [13310, 13310, 13310, 0, 0, 13310, 0, 0]
+     2351    2/3 [room] && cb.store_long_bool(0x0ec3c86d, 32)  // action_send_msg#0ec3c86d   [13310, 13310, 0]
+     2352    2/3 [room] && cb.store_long_bool(mode, 8)         // mode:(## 8)   [13310, 13310, 0]
+     2353    4/9 [room] && cb.store_ref_bool(std::move(msg_cell)))) {   [13310, 0, 13310, 13310, 0, 13310, 0, 0, 0]
+  vm::store_grams(vm::CellBuilder&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >)
+     2363    4/6 [room] return k <= 15 * 8 && cb.store_long_bool((k + 7) >> 3, 4) && cb.store_int256_bool(*value, (k + 7) & -8, false);   [10392, 317, 10392, 0, 10392, 0]
+  vm::exec_reserve_raw(vm::VmState*, int)
+     2380    5/8 [room] if (!(cb.store_ref_bool(get_actions(st))     // out_list$_ {n:#} prev:^(OutList n)   [10709, 10709, 10709, 0, 317, 10392, 0, 0]
+     2381    2/3 [room] && cb.store_long_bool(0x36e6b809, 32)  // action_reserve_currency#36e6b809   [10709, 10709, 0]
+     2382    2/3 [room] && cb.store_long_bool(f, 8)            // mode:(## 8)   [10709, 10709, 0]
+     2383    4/7 [room] && store_grams(cb, std::move(x))       //   [10709, 10392, 317, 10709, 0, 0, 0]
+     2384    5/9 [room] && cb.store_maybe_ref(std::move(y)))) {   [10392, 0, 10392, 10392, 317, 10709, 0, 0, 0]
+  vm::exec_set_code(vm::VmState*)
+     2394    4/8 [room] if (!(cb.store_ref_bool(get_actions(st))         // out_list$_ {n:#} prev:^(OutList n)   [6116, 6116, 6116, 0, 0, 6116, 0, 0]
+     2395    2/3 [room] && cb.store_long_bool(0xad4de08e, 32)      // action_set_code#ad4de08e   [6116, 6116, 0]
+     2396    4/9 [room] && cb.store_ref_bool(std::move(code)))) {  // new_code:^Cell = OutAction;   [6116, 0, 6116, 6116, 0, 6116, 0, 0, 0]
+  vm::exec_set_lib_code(vm::VmState*)
+     2417    4/8 [room] if (!(cb.store_ref_bool(get_actions(st))         // out_list$_ {n:#} prev:^(OutList n)   [3479, 3479, 3479, 0, 0, 3479, 0, 0]
+     2418    2/3 [room] && cb.store_long_bool(0x26fa1dd4, 32)      // action_change_library#26fa1dd4   [3479, 3479, 0]
+     2419    2/3 [room] && cb.store_long_bool(mode * 2 + 1, 8)     // mode:(## 7)   [3479, 3479, 0]
+     2420    4/9 [room] && cb.store_ref_bool(std::move(code)))) {  // libref:LibRef = OutAction;   [3479, 0, 3479, 3479, 0, 3479, 0, 0, 0]
+  vm::exec_change_lib(vm::VmState*)
+     2444    4/8 [room] if (!(cb.store_ref_bool(get_actions(st))             // out_list$_ {n:#} prev:^(OutList n)   [933, 933, 933, 0, 0, 933, 0, 0]
+     2445    2/3 [room] && cb.store_long_bool(0x26fa1dd4, 32)          // action_change_library#26fa1dd4   [933, 933, 0]
+     2446    2/3 [room] && cb.store_long_bool(mode * 2, 8)             // mode:(## 7) { mode <= 2 }   [933, 933, 0]
+     2447   5/10 [room] && cb.store_int256_bool(hash, 256, false))) {  // libref:LibRef = OutAction;   [933, 933, 0, 933, 933, 0, 933, 0, 0, 0]
+  vm::util::load_var_integer_q(vm::CellSlice&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&, int, bool, bool)
+     2482    1/2 [other] if (quiet) {   [0, 3584]
+  never entered [other] vm::util::load_coins_q(vm::CellSlice&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > >&, bool)  2489-2490
+  never entered [other] vm::util::parse_std_addr_q(vm::CellSlice, int&, td::BitArray<256u>&, int, bool)  2516-2545
+  never entered [other] vm::util::load_var_integer(vm::CellSlice&, int, bool)  2547-2551
+  never entered [other] vm::util::load_coins(vm::CellSlice&)  2552-2553
+  never entered [other] vm::util::load_msg_addr(vm::CellSlice&, int)  2555-2559
+  never entered [other] vm::util::parse_std_addr(vm::CellSlice, int)  2560-2563
+  vm::util::store_var_integer(vm::CellBuilder&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > > const&, int, bool, bool)
+     2572    1/2 [other] if (quiet) {   [0, 514]
+  never entered [other] vm::util::store_coins(vm::CellBuilder&, td::Ref<td::Cnt<td::BigIntG<257, td::BigIntInfo> > > const&, bool)  2580-2581
+
+crypto/vm/tupleops.cpp
+  vm::exec_tuple_quiet_set_index_common(vm::VmState*, unsigned int)
+      240    1/2 [guard] if (idx >= 255) {   [0, 2854]
+  vm::exec_tuple_length_quiet(vm::VmState*)
+      277    7/9 [guard] stack.push_smallint(t.is_tuple() ? (long long)(t.as_tuple()->size()) : -1LL);   [393, 845, 393, 393, 1238, 393, 845, 0, 0]
+  never entered [print] vm::dump_tuple_index2[abi:cxx11](vm::CellSlice&, unsigned int)  333-338
+  never entered [print] vm::dump_tuple_index3[abi:cxx11](vm::CellSlice&, unsigned int)  357-362
+
+crypto/vm/vm.cpp
+  vm::VmState::VmState(td::Ref<vm::CellSlice>, int, td::Ref<vm::Stack>, vm::GasLimits const&, int, td::Ref<vm::Cell>, vm::VmLog, std::vector<td::Ref<vm::Cell>, std::allocator<td::Ref<vm::Cel
+       43      - [other] , quit0(true, 0)   []
+  vm::VmState::init_cregs(bool, bool)
+       71    4/6 [other] if (cr.d[0].is_null() || cr.d[1].is_null()) {   [3468109, 71462, 3468109, 0, 3539571, 0]
+  vm::VmState::set_cp(int)
+      119    3/4 [guard] return new_cp == cp || init_cp(new_cp);   [1918, 847768255, 0, 1918]
+  never entered [guard] vm::VmState::ret_alt(int)  329-333
+  vm::VmState::c1_envelope(td::Ref<vm::Continuation>, bool)
+      336    1/2 [guard] if (save) {   [8970, 0]
+  vm::VmState::c1_save_set(bool)
+      345    1/2 [guard] if (save) {   [2434, 0]
+  vm::VmState::extract_cc(int, int, int)
+      367    1/2 [guard] if (save_cr & 1) {   [331701, 0]
+  never entered [other] vm::GasLimits::set_limits(long long, long long, long long)  407-412
+  vm::VmState::~VmState()
+      423    1/2 [other] while (parent) {   [0, 3585575]
+  never entered [other] vm::VmState::set_gas_limits(long long, long long, long long)  428-430
+  vm::VmState::step()
+      440    1/2 [print] if (log.log_mask & vm::VmLog::DumpStack) {   [0, 874113447]
+      452    1/2 [print] if (stack_trace) {   [0, 874113447]
+  vm::VmState::run_inner()
+      489      - [guard] throw VmError{Excno::cell_ov};   []
+  vm::VmState::run()
+      514    5/6 [guard] if (code.is_null() || stack.is_null()) {   [3447441, 70, 0, 3447441, 70, 3447441]
+      535    1/4 [print] if ((log.log_mask & VmLog::DumpC5) && cstate.committed) {   [0, 3447441, 0, 0]
+  vm::VmState::try_commit()
+      549    3/4 [guard] if (cr.d[0].not_null() && cr.d[1].not_null() && cr.d[0]->get_depth() <= max_data_depth &&   [1445113, 0, 1444967, 146]
+      550   9/10 [guard] cr.d[1]->get_depth() <= max_data_depth && cr.d[0]->get_level() == 0 && cr.d[1]->get_level() == 0) {   [1445113, 0, 1444122, 845, 1443708, 414, 1443561, 147, 1443561,
+  vm::run_vm_code(td::Ref<vm::CellSlice>, td::Ref<vm::Stack>&, int, td::Ref<vm::Cell>*, vm::VmLog, long long*, vm::GasLimits*, std::vector<td::Ref<vm::Cell>, std::allocator<td::Ref<vm::Cell>
+      585    1/2 [other] gas_limits ? *gas_limits : GasLimits{},   [3335315, 0]
+      593    5/6 [other] if (vm.committed() && data_ptr) {   [1340308, 1995007, 1340308, 0, 1340308, 1995007]
+      596    5/6 [other] if (vm.committed() && actions_ptr) {   [1340308, 1995007, 1340308, 0, 1340308, 1995007]
+      599    1/2 [other] if (steps) {   [0, 3335315]
+      602    1/2 [other] if (gas_limits) {   [3335315, 0]
+      608    1/2 [print] if ((vm.get_log().log_mask & vm::VmLog::DumpStack) != 0) {   [0, 3335315]
+  vm::run_vm_code(td::Ref<vm::CellSlice>, vm::Stack&, int, td::Ref<vm::Cell>*, vm::VmLog, long long*, vm::GasLimits*, std::vector<td::Ref<vm::Cell>, std::allocator<td::Ref<vm::Cell> > >, td:
+      628    1/2 [other] if (stk.is_null()) {   [0, 3335315]
+      630    2/3 [other] } else if (&(*stk) != &stack) {   [3335315, 3335315, 0]
+      632    2/3 [other] if (stk->is_unique()) {   [3335315, 3335315, 0]
+  never entered [other] vm::VmState::register_library_collection(td::Ref<vm::Cell>)  670-675
+  vm::lookup_library_in(td::BitPtrGen<unsigned char const>, vm::Dictionary&)
+      712   9/10 [guard] if (root.not_null() && !root->get_hash().bits().compare(key, 256)) {   [11720, 0, 11720, 11720, 11720, 11720, 11529, 191, 11529, 191]
+  vm::lookup_library_in(td::BitPtrGen<unsigned char const>, td::Ref<vm::Cell>)
+      722    1/2 [guard] if (lib_root.is_null()) {   [0, 12592]
+  vm::init_vm(bool)
+      832    2/3 [other] if (!init_op_cp0(enable_debug)) {   [188445, 0, 188445]
+      836    1/2 [other] if (code < 0) {   [0, 188445]
+
+crypto/vm/vm.h
+  vm::VmState::consume_tuple_gas(td::Ref<td::Cnt<std::vector<vm::StackEntry, std::allocator<vm::StackEntry> > > > const&)
+      214    1/2 [guard] if (tup.not_null()) {   [17577, 0]
+  vm::VmState::consume_stack_gas(td::Ref<vm::Stack> const&)
+      222    1/2 [guard] if (stk.not_null()) {   [111045, 0]
+  never entered [guard] vm::VmState::get_c4() const  280-281
+  never entered [guard] vm::VmState::set_c(unsigned int, td::Ref<vm::Continuation>)  310-311
+  vm::VmState::ensure_throw(bool) const
+      333    1/2 [guard] if (!cond) {   [0, 3616046]
+  vm::VmState::c1_envelope_if(bool, td::Ref<vm::Continuation>, bool)
+      380    5/7 [guard] return cond ? c1_envelope(std::move(cont), save) : std::move(cont);   [8970, 54095, 8970, 8970, 54095, 0, 0]
+  never entered [guard] vm::VmState::fatal() const  383-384
+  never entered [guard] vm::VmState::get_missing_library() const  424-425
+
+crypto/vm/vmstate.h
+  never entered [guard] vm::VmStateInterface::load_library(td::BitPtrGen<unsigned char const>)  31-33
+  never entered [guard] vm::VmStateInterface::register_cell_create()  36-36
+  never entered [guard] vm::VmStateInterface::register_op(int)  38-39
+  never entered [guard] vm::VmStateInterface::get_global_version() const  41-42
+

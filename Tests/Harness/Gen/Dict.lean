@@ -132,7 +132,12 @@ def overflowCasesFor (suite : String) : Array OracleCase :=
       sizes 1016 (fun n => onDict suite s!"replace-root-{n}" #[(zeros 8, 0), (zeros n, 0)] #[]) ++
       sizes 1017 (fun n => onDict suite s!"split-{n}" #[(zeros 8, 128), (zeros n, 0)] #[]) ++
       sizes 1017 (fun n => onDict suite s!"replace-depth1-{n}" #[(zeros 8, 128), (zeros 8, 0), (zeros n, 0)] #[])
+  | "DICTUADDGET" =>
+      sizes 1016 (fun n => { onDict suite s!"empty-{n}" #[] #[] with
+        codeCell? := some (Tests.Gen.Control.codeOf #[.dictExt (.mutGet true true false .add)]), initStack := #[zeros n, iv 0, .null, iv 8] })
   | "DICTUSETGET" =>
+      sizes 1016 (fun n => { onDict suite s!"empty-{n}" #[] #[] with
+        codeCell? := some (Tests.Gen.Control.codeOf #[setget]), initStack := #[zeros n, iv 0, .null, iv 8] }) ++
       sizes 1016 (fun n => onDict suite s!"replace-root-{n}" #[(zeros 8, 0)] (withKey (.pushInt (.num 0)) setget) #[zeros n]) ++
       sizes 1017 (fun n => onDict suite s!"split-{n}" #[(zeros 8, 128)] (withKey (.pushInt (.num 0)) setget) #[zeros n])
   | "DICTUSETB" =>

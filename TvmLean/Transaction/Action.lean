@@ -731,11 +731,12 @@ def Tx.bouncePhaseRun (t : Tx) : Except String (Option Tx) := do
   -- no funds (3459-3460): a balance below zero, or one of 64 signed bits below the fee as `long long`
   if msgBalance < 0 || (msgBalance < 2 ^ 63 && msgBalance < int64OfUInt64 fwd) then
     return some { t with bouncePhase := some { ok := false, msgCells := cells, msgBits := bits, fwdFees := fwd } }
+  -- `balance -= msg_balance` (3466), which throws on a malformed dictionary of currencies
+  let some balanceExtra ← liftDict (extraSub t.balanceExtra t.msgExtra) | return none
   -- the message's value `msg_balance - fwd_fees` and its `fwd_fee` (the fee less the part collected,
   -- `t_Grams.store_long` of a `long long`) must store (3478-3484, `FAIL_UNLESS`): else the bounce
   -- phase fails, and so does the transaction
   if msgBalance < fwd || fwd - fwd * prices.firstFrac / 0x10000 ≥ 2 ^ 63 then return none
-  let some balanceExtra ← liftDict (extraSub t.balanceExtra t.msgExtra) | return none
   let t : Tx := { t with balance := t.balance - msgBalance.toNat, balanceExtra }
   let value := msgBalance.toNat - fwd
   let collected := fwd * prices.firstFrac / 0x10000

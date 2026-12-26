@@ -293,8 +293,30 @@ private def feeGrowsMsgs : Array (String × Cell) :=
   (#[353, 354, 357, 358, 365, 366] : Array Nat).map fun b =>
     (s!"init12-body{b}", intMsgWith 0 100 false 0 (some (false, init12, #[])) false (natToBits 0x5a5 b) #[])
 
+/-- Messages with four references in the root (or three), of which the StateInit has up to three (a library) and the body the rest,
+without extra currencies. Below version 10 the modes 64 and 128 add the reference of the extra currencies of the balance (or of the
+incoming value) to the root SENDMSG prices: then there are five, and the StateInit, then the body move into references
+(`msg_root_refs`, tonops.cpp:2314-2347). -/
+private def fourRefsMsgs : Array (String × Cell) :=
+  let init3 : BitString × Array Cell := (#[false, true, true, false, true, true, true], #[leaf 1, leaf 2, leaf 3])
+  let init3' := (false, init3.1, init3.2)
+  #[("init3-bodyref", intMsgWith 0 100 false 0 (some init3') true (natToBits 5 8) #[leaf 4]),
+    ("init3-body1", intMsgWith 0 100 false 0 (some init3') false (natToBits 5 8) #[leaf 4]),
+    ("init3", intMsgWith 0 100 false 0 (some init3') false (natToBits 5 8) #[]),
+    ("init2-body2", intMsgWith 0 100 false 0 (some (false, stateInit.1, stateInit.2)) false (natToBits 5 8) #[leaf 4, leaf 5]),
+    ("initref-body3", intMsgWith 0 100 false 0 (some (true, init3.1, init3.2)) false (natToBits 5 8) #[leaf 4, leaf 5, leaf 6]),
+    ("body4", intMsgWith 0 100 false 0 none false (natToBits 5 8) #[leaf 4, leaf 5, leaf 6, leaf 7]),
+    ("body3-extra", intMsgWith 0 100 true 0 none false (natToBits 5 8) #[leaf 4, leaf 5, leaf 6]),
+    ("init3-extra", intMsgWith 0 100 true 0 (some init3') false (natToBits 5 8) #[])]
+
 private def sendMsgCoverageCases (suite : String) : Array OracleCase := Id.run do
   let mut out : Array OracleCase := #[]
+  for (ml, m) in fourRefsMsgs do
+    for (bl, b, i) in #[("balance", tup #[iv 5000000000, .cell extraDict], bal), ("incoming", bal, tup #[iv 7, .cell extraDict]), ("none", bal, bal)] do
+      for mode in (#[0, 64, 128] : Array Int) do
+        out := out.push
+          { name := s!"oracle/cov/four-refs/{ml}/{bl}/mode{mode}", instr := { name := suite }, program := #[env .sendMsg],
+            initStack := #[.cell m, iv (mode + 1024)], initC7 := sendC7 (balance := b) (incoming := i) }
   for (ml, m) in feeGrowsMsgs do
     out := out.push
       { name := s!"oracle/cov/moves-fee-grows/{ml}", instr := { name := suite }, program := #[env .sendMsg],
