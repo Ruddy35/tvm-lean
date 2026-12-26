@@ -688,6 +688,10 @@ def standard(name: str, code: str, large: bool = False) -> dict:
 
 
 ALL_PROVED = {"ton": "proved", "orders": "proved", "owner": "proved", "code": "proved", "replay": "proved"}
+# a wallet of one key: a signed message makes it send, and one signed for another account of the key is as good (`Rests.elsewhere`, standard_rests.py)
+WALLET = {**ALL_PROVED, "ton": "if", "orders": "if"}
+# path by path nothing is gathered of what would lift the conditions
+WALLET_PATHS = {**WALLET, "owner": "if"}
 
 
 def first_screen(name: str, lang: str = "") -> str:
@@ -708,7 +712,7 @@ def standard_guarded():
             "within": "shown", "once": "shown", "code": "shown"}
     assert {k: s.get(k) for k in want} == want, s
     assert s["r"]["form"], "the form of the data"
-    assert s["answers"] == {**ALL_PROVED, "gas": "open"}, s["answers"]
+    assert s["answers"] == {**dict.fromkeys(ALL_PROVED, "if"), "replay": "proved", "gas": "open"}, s["answers"]
     assert s["gas"] == ["shown", "shown"], s["gas"]
 
 
@@ -730,7 +734,7 @@ def standard_large_guarded():
     want = {"external": "shown", "data": "shown", "field0": "shown", "field1": "shown", "send": "shown", "code": "shown"}
     assert {k: s.get(k) for k in want} == want, s
     # (what it sends back to whoever asks is no more than came, and goes back to him: that is proved)
-    assert s["answers"] == {**ALL_PROVED, "gas": "open"} and s["replay"] == "shown", s["answers"]
+    assert s["answers"] == {**ALL_PROVED, "orders": "if", "gas": "open"} and s["replay"] == "shown", s["answers"]
     assert "By these operations it only answers: `0x10000005`." in first_screen("GuardedLarge"), first_screen("GuardedLarge")
     send = next(x for x in s["r"]["rules"] if x["topic"] == "send")
     assert sorted(k for k, _ in send["who"]) == ["op", "sender"] and send["paths"] == ["op10000005"], send
@@ -781,7 +785,7 @@ def standard_large_loops():
     assert any("a loop whose turns change" in x for x in let_go("LoopDepth")), let_go("LoopDepth")
     # a loop that writes on a builder with an amount in it, met for any amount (loops.tolk): the family has other variables than the state it is found from
     s = standard("LoopBuilder", str(STANDARD / "loops.boc"), large=True)
-    assert not thrown("LoopBuilder") and not let_go("LoopBuilder") and lists(s)["send"] == {"sender"} and s["answers"]["ton"] == "proved", (thrown("LoopBuilder"), let_go("LoopBuilder"), lists(s), s["answers"])
+    assert not thrown("LoopBuilder") and not let_go("LoopBuilder") and lists(s)["send"] == {"sender"} and s["answers"]["ton"] == "if", (thrown("LoopBuilder"), let_go("LoopBuilder"), lists(s), s["answers"])
 
 
 @test(full=True)
@@ -800,7 +804,9 @@ def standard_large_general():
     # go of, and nobody is said to set a code
     s = standard("General", str(STANDARD / "general.boc"), large=True)
     assert not thrown("General") and not let_go("General") and "the general state is stopped" in (WORK / "General" / "General.masters.log").read_text(), let_go("General")
-    assert lists(s)["send"] == {"sender"} and not lists(s).get("code") and s["answers"]["code"] == s["answers"]["ton"] == "proved", (lists(s), s["answers"])
+    assert lists(s)["send"] == {"sender"} and not lists(s).get("code") and s["answers"]["code"] == "proved", (lists(s), s["answers"])
+    # (whatever the owner writes is an order: if that is a contract, whoever makes it write gives the order)
+    assert s["answers"]["ton"] == s["answers"]["orders"] == "if", s["answers"]
 
 
 @test(full=True)
@@ -836,11 +842,12 @@ def standard_large_configured():
     s = standard("Configured", str(STANDARD / "configured.boc"), large=True)
     validator = ("signerIn", (("config", (), 34), ((168,), 1), 0, 16, 40, ("bits", 32)))
     assert named(s, "data") == {of_parameter(1, -1), validator} and named(s, "code") == {of_parameter(0, -1)}, (named(s, "data"), named(s, "code"))
-    assert s["answers"]["code"] == s["answers"]["owner"] == "proved", s["answers"]
+    # (that the configuration names the right one is a condition; and a signed message works as often as it is sent)
+    assert s["answers"]["code"] == s["answers"]["owner"] == "if", s["answers"]
     # nothing comes from outside the network, that is proved; but an internal message signed with a key works as often as it is sent: no counter
     assert s["external"] == "shown" and s["inside"] == "NOT shown" and s["answers"]["replay"] == "open", s
     page = first_screen("Configured")
-    assert page.count("whoever controls the configuration (the validators, by their votes) can name another there") == 2 and page.count("so also by whoever controls it") == 2 and (
+    assert page.count("whoever controls the configuration (the validators, by their votes) can name another there") == 2 and page.count("the network's configuration names the right one there") == 4 and (
         "Assumed: the configuration" in page and "a validator of the current set" in page and "the config contract" in page), page
     # the same without a part of each check: nobody is named who is not checked, and a number without its workchain is anybody's who deploys that contract there
     s = standard("ConfiguredFaulty", str(STANDARD / "configured-faulty.boc"), large=True)
@@ -856,9 +863,9 @@ def standard_large_numbers():
     account = lambda wc: ("account", (("data", ()), ((8,), 256), wc))
     signers = ("signerIn", (("data", ()), ((296,), 1), 0, 32, 0, ("bits", 32)))
     assert named(s, "data") == {account(0), signers} and named(s, "code") == {account(None)}, (named(s, "data"), named(s, "code"))
-    assert s["answers"]["owner"] == "proved" and s["answers"]["code"] == "open", s["answers"]
+    assert s["answers"]["owner"] == "if" and s["answers"]["code"] == "open", s["answers"]
     page = first_screen("Numbers")
-    assert "Assumed: the list in the data" in page and "configuration" not in page, page
+    assert "the list in its data is in order" in page and "configuration" not in page, page
 
 
 @test(full=True)
@@ -869,9 +876,9 @@ def standard_large_listed():
     account = lambda wc: ("listedIn", (("data", ()), ((267,), 1), 2, "account", wc))
     within = lambda i, key: ("listedIn", (("data", (i,)), ((), 1), 0, key, None))
     assert named(s, "send") == {account("mine"), within(1, "address")} and named(s, "code") == {within(0, "both")}, (named(s, "send"), named(s, "code"))
-    assert lists(s)["data"] == {"sender"} and {s["answers"][k] for k in ("ton", "orders", "owner", "code")} == {"proved"}, (lists(s), s["answers"])
+    assert lists(s)["data"] == {"sender"} and s["answers"]["owner"] == "proved" and {s["answers"][k] for k in ("ton", "orders", "code")} == {"if"}, (lists(s), s["answers"])
     page = first_screen("Listed")
-    assert "Who may add to the list, or take from it: only a message from the address in" in page and "Assumed: the list in the data" in page and "in its own workchain" in page, page
+    assert "Who may add to the list, or take from it: only a message from the address in" in page and "in its own workchain" in page and "the list in its data is in order" in page, page
     # each check broken: another number than the sender's looked up, what was found not looked at (who is in the list may set the code, and so may everybody), a list
     # anybody adds himself to
     s = standard("ListedFaulty", str(STANDARD / "listed-faulty.boc"), large=True)
@@ -913,7 +920,8 @@ def standard_large_hidden():
     # the same places behind the check of the owner: they are the owner's
     s = standard("HiddenOwner", str(STANDARD / "hidden-owner.boc"), large=True)
     assert let_go("HiddenOwner") and all(w == {"sender"} for k, w in lists(s).items() if k in ("data", "send", "within", "code")), lists(s)
-    assert {s["answers"][k] for k in ("ton", "owner", "code")} == {"proved"}, s["answers"]
+    # (what the owner's runs do after they were let go of was not looked at: fees, checks that name others, an account deleted)
+    assert s["answers"]["code"] == "proved" and s["answers"]["ton"] == s["answers"]["owner"] == "if", s["answers"]
 
 
 @test(full=True)
@@ -939,7 +947,9 @@ def standard_large_jetton():
     s = standard("JettonLarge", corpus(10)[0], large=True)
     who = {x["topic"]: sorted({k for k, _ in x["who"]}) for x in s["r"]["rules"] if x["status"] == "shown"}
     assert who["send"] == ["sender", "siblingIn"] and "op" not in who["data"] and s["field0"] == "shown", s
-    assert s["answers"]["code"] == s["answers"]["owner"] == "proved", s["answers"]
+    assert s["answers"]["code"] == "proved" and s["answers"]["owner"] == "if", s["answers"]
+    # (other wallets of the jetton, which anybody may deploy, change the balance)
+    assert "the other data, which strangers may change (an amount at the start of the data), do not say who owns it" in first_screen("JettonLarge"), first_screen("JettonLarge")
 
 
 def senders(s: dict) -> list:
@@ -1000,6 +1010,21 @@ def standard_large_children():
 
 
 @test(full=True)
+def standard_a_message_that_came_back_is_no_order():
+    """That a message told by an address did not come back is part of the statement (`Tx.Who.fresh`): shown where the contract asks for the flag or the operation, refused where it does not."""
+    sys.path[:0] = [str(HERE.parent), str(HERE.parent.parent / "contract-map")]
+    import standard_large as large
+    s = standard("FreshOwner", str(STANDARD / "orders-owner.boc"), large=True)
+    send = next(x for x in s["r"]["rules"] if x["topic"] == "send")
+    assert send["lean"] == "Tx.SendsBy [.fresh (.sender ⟨[], .bits 267⟩)]" and send["fresh"] == send["who"] and s["answers"]["ton"] == "proved", send
+    owner = ".sender ⟨[], .bits 267⟩"
+    for name, who, code in (("BouncedTrue", owner, 0), ("BouncedFalse", f".fresh ({owner})", 1)):
+        text = large.INV + f"-- contract-check: rule Tx.Guarded [⟨[], .bits 267⟩] [] [] [{who}, .op 1342177281] [{who}] [] [{who}, .op 1342177281]\n"
+        check(str(STANDARD / "words" / "bounced-owner.boc"), inv(name, text), "--engine-only", "--name", name, "--timeout", "900", code=code,
+              want=("NOT PROVED",) if code else ("PROVED",), never=(r"^PROVED",) if code else ("NOT PROVED",))
+
+
+@test(full=True)
 def standard_large_answers():
     # answers.tolk: only what is proved to change nothing and to send one message back, with no more than came, is a harmless answer
     s = standard("Answers", str(STANDARD / "answers.boc"), large=True)
@@ -1011,10 +1036,11 @@ def standard_large_answers():
     assert "**Operation `0x50000006`**" in places and "**this moves tokens**" in places and "**Operation `0x50000001`**" not in places, places
 
 
-def tokens_moved(name: str, s: dict, proved: str, op: str, to: str) -> None:
+def tokens_moved(name: str, s: dict, proved: str, op: str, to: str, large: bool = True) -> None:
     """Of a contract that sends a TEP-74 `transfer` at anybody's word: what is proved of the rest stays proved, and the page says that tokens move, and that
     the message says how many and to whom."""
-    assert s["answers"]["owner"] == "proved" and s["answers"]["orders"] == "open" and s[proved] == "shown", s
+    # (path by path nothing is gathered of what lifts the conditions)
+    assert s["answers"]["owner"] == ("proved" if large else "if") and s["answers"]["orders"] == "open" and s[proved] == "shown", s
     for lang, words in (("", ("**Not proved**: the tool could not confirm that it is safe. Look by hand at who can make it send `transfer` (moves tokens)",
                               "**this moves tokens**", "how many: out of the message", "to whom: out of the message")),
                         (".ru", ("**Не доказано**: инструмент не смог подтвердить, что это безопасно. Посмотрите руками, кто может заставить его отправить `transfer` (двигает жетоны)",
@@ -1026,7 +1052,7 @@ def tokens_moved(name: str, s: dict, proved: str, op: str, to: str) -> None:
 @test(full=True)
 def standard_orders_of_anybody():
     s = standard("Orders", str(STANDARD / "orders.boc"))
-    tokens_moved("Orders", s, "to", "0x10000006", "transfer, TEP-74")
+    tokens_moved("Orders", s, "to", "0x10000006", "transfer, TEP-74", False)
     # that all goes to its own token wallet says little of its TON: the wallet gives what is left to whom the order names
     assert s["answers"]["ton"] == "open" or s["within"] == s["once"] == "shown", s
 
@@ -1042,7 +1068,7 @@ def standard_orders_of_the_owner():
     # the same with the owner asked first: nobody else makes it send, in both ways
     for name, large in (("OrdersOwner", False), ("OrdersOwnerLarge", True)):
         s = standard(name, str(STANDARD / "orders-owner.boc"), large=large)
-        assert s["send"] == "shown" and s["answers"] == {**ALL_PROVED, "gas": "proved"}, s["answers"]
+        assert s["send"] == "shown" and s["answers"] == {**ALL_PROVED, "gas": "proved"} | ({} if large else {"ton": "if", "owner": "if"}), s["answers"]
 
 
 @test(full=True)
@@ -1052,8 +1078,9 @@ def standard_orders_back_to_a_token_wallet():
     for name, large, proved, words in (("OrdersBack", False, "back", "a stranger can write through another contract"),
                                        ("OrdersBackLarge", True, "send", "anybody could tell it of tokens that never came")):
         s = standard(name, str(STANDARD / "orders-back.boc"), large=large)
-        assert s["answers"]["ton"] == "proved" and "Can a stranger take its TON? | **No, proved**" in first_screen(name), s["answers"]
-        tokens_moved(name, s, proved, "0x7362d09c", words)
+        ton, words_ = ("proved", "**No, proved**") if large else ("if", "**Proved, but only if** fees are not counted")
+        assert s["answers"]["ton"] == ton and f"Can a stranger take its TON? | {words_}" in first_screen(name), s["answers"]
+        tokens_moved(name, s, proved, "0x7362d09c", words, large)
 
 
 @test(full=True)
@@ -1061,7 +1088,7 @@ def standard_orders_of_a_named_wallet():
     # only a wallet the data name makes it send, that is proved; and the wallet writes when anybody sends the contract tokens
     for name, large in (("OrdersNotice", False), ("OrdersNoticeLarge", True)):
         s = standard(name, str(STANDARD / "orders-notice.boc"), large=large)
-        tokens_moved(name, s, "send", "0x7362d09c", "whoever sent them")
+        tokens_moved(name, s, "send", "0x7362d09c", "whoever sent them", large)
 
 
 @test()
@@ -1113,12 +1140,16 @@ def standard_answers_say_no_more_than_the_rules():
     order = {"op": 0x0f8a7ea5, "to": "sender", "words": ["this moves tokens", ""]}
     tells = {"op": None, "to": "sender", "words": ["TON and nothing else", ""]}
 
-    def result(rules: dict, orders: list, large: bool = False) -> dict:
+    # what the engine would have found that lifts every condition: each sender is asked for the operation, nobody makes it pay
+    sure = {"lost": [], "reads": {}, "unread": {}, "tosender": False, "gas": None, "fees": None, "destroy": None, "account": []}
+
+    def result(rules: dict, orders: list, large: bool = False, seen: bool = True) -> dict:
         rs = {"data": [["sender", owner]], "code": [["sender", owner]], **rules}
-        return {"name": "Made", "fields": [{"place": owner, "kind": "addr"}, {"place": [[267], "coins"], "kind": "coins"}], "probe": {"complete": True, "large": large},
+        asked = [{"who": w, "what": what, "op": True, "n": 0} for who in rs.values() for w in who or [] for what in ("data", "send", "more", "back", "code")]
+        return {"name": "Made", "fields": [{"place": owner, "kind": "addr"}, {"place": [[267], "coins"], "kind": "coins"}], "probe": {"complete": True, "large": large}, **({"evidence": {**sure, "asked": asked}} if seen else {}),
                 "paths": [{"id": "op00000007", "op": 7, "kind": "internal", "quiet": False, "what": ["send"], "orders": orders}], "gas": [],
                 "parts": [{"scope": "all", "proved": True, "codeFixed": False, "rules": [
-                    {"topic": t, "name": t, "status": "NOT shown" if who is None else "shown", "who": who or [], "paths": ["op00000007"] if who is None else []}
+                    {"topic": t, "name": t, "status": "NOT shown" if who is None else "shown", "who": who or [], "fresh": who or [], "paths": ["op00000007"] if who is None else []}
                     for t, who in rs.items()]}]}
 
     def verdicts(*a, **k) -> dict:
@@ -1126,6 +1157,9 @@ def standard_answers_say_no_more_than_the_rules():
     named, anyone = [["sender", owner]], [["sender", owner], ["op", 7]]
     assert verdicts({"send": named}, [])["orders"] == "proved"
     assert verdicts({"send": []}, [])["orders"] == "proved"
+    # nothing found that lifts them: every answer that trusts somebody has its conditions, and the one on TON does not count the fees
+    blind = verdicts({"send": named}, [], seen=False)
+    assert {k: blind[k] for k in ("ton", "orders", "code")} == dict.fromkeys(("ton", "orders", "code"), "if") and verdicts({"send": []}, [], seen=False)["orders"] == "proved", blind
     # one message with no more than came: the TON are safe, the tokens are not
     large = verdicts({"send": anyone, "within": named, "once": named}, [order], True)
     assert large["ton"] == "proved" and large["orders"] == "open", large
@@ -1135,7 +1169,7 @@ def standard_answers_say_no_more_than_the_rules():
     # if the answer moves something by a standard, or was not seen
     only = {"send": anyone, "within": named, "once": named, "back": named}
     unseen, number = {"op": "?", "to": "sender", "words": ["?", ""]}, {"op": 9, "to": "sender", "words": ["an operation of no standard", ""]}
-    assert verdicts(only, [tells], True)["orders"] == "proved"
+    assert verdicts(only, [tells], True)["orders"] == "if"
     for rules, orders in ((only, [order]), (only, [unseen]), (only, [tells, order]), ({**only, "back": anyone}, [tells]), ({**only, "once": anyone}, [tells]), ({**only, "within": anyone}, [tells]), ({**only, "data": anyone}, [tells]),
                           ({**only, "code": anyone}, [tells]), ({**only, "back": None}, [tells]), ({**only, "data": [["anyInternal", None]]}, [tells])):
         a = next(x for x in standard_page.answers(result(rules, orders, True)) if x["topic"] == "orders")
@@ -1148,19 +1182,20 @@ def standard_answers_say_no_more_than_the_rules():
     for others, inside, verdict in (((), None, "proved"), ((1,), None, "unseen"), ((1,), "NOT shown", "unseen"), ((1,), "shown", "proved")):
         r = lone(*others)
         r["parts"][0]["rules"] += [{"topic": "external", "name": "ExternalMessages", "status": "shown", "who": [], "none": True, "paths": []}] + (
-            [{"topic": "inside", "name": "InsideGuard", "status": inside, "who": [], "paths": [], "place": owner}] if inside else [])
+            [{"topic": "inside", "name": "InsideGuard", "status": inside, "who": [], "paths": [], "place": owner, "signed": True}] if inside else [])
         a = next(x for x in standard_page.answers(r) if x["topic"] == "replay")
         assert a["verdict"] == verdict, (others, inside, a)
     # back to the sender, proved: but an order to a token wallet that wrote is one
     back = {"send": None, "back": [], "within": [], "once": []}
-    assert verdicts(back, [tells])["orders"] == "proved" and verdicts(back, [order])["orders"] == "open" and verdicts(back, [])["orders"] == "open"
+    assert verdicts(back, [tells])["orders"] == "if" and verdicts(back, [order])["orders"] == "open" and verdicts(back, [])["orders"] == "open"
     for k in ("self", "bounced", "anyInternal", "anybody"):
         assert verdicts({"send": [["sender", owner], [k, None]] + ([["op", 7]] if k == "self" else [])}, [tells])["orders"] == "open", k
     # another contract of the same code whose data hold a field of these: as safe as the field; one with a free part is whoever deploys it
     twin = lambda *parts: [*named, ["siblingOf", ["code", [["lit", "0000"], *parts], []]]]
     other = [[267], "coins"]
-    kept = {"topic": "field", "field": 1, "name": "Field1", "status": "shown", "who": named, "paths": []}
-    for parts, fields, verdict in (([["field", owner]], [], "proved"), ([["field", other]], [kept], "proved"), ([["field", other]], [{**kept, "who": anyone}], "open"),
+    kept = {"topic": "field", "field": 1, "name": "Field1", "status": "shown", "who": named, "fresh": named, "paths": []}
+    # (with nothing free it is a contract that is known, but what its code lets others ask for is not)
+    for parts, fields, verdict in (([["field", owner]], [], "if"), ([["field", other]], [kept], "if"), ([["field", other]], [{**kept, "who": anyone}], "open"),
                                    ([["field", owner], ["addr"]], [], "open")):
         r = result({"data": anyone if fields else named, "send": twin(*parts)}, [], True)
         r["parts"][0]["rules"] += [*fields, {**kept, "field": 0, "name": "Field0"}]
@@ -1180,10 +1215,98 @@ def standard_answers_say_no_more_than_the_rules():
     a = next(x for x in standard_page.answers(result({"data": None, "send": named}, [])) if x["topic"] == "owner")
     assert a["verdict"] == "open", a
     r = result({"data": None, "send": named}, [])
-    r["parts"][0]["rules"] += [{"topic": "field", "field": 0, "name": "Field0", "status": "shown", "who": named, "paths": []},
+    r["parts"][0]["rules"] += [{"topic": "field", "field": 0, "name": "Field0", "status": "shown", "who": named, "fresh": named, "paths": []},
                                {"topic": "field", "field": 1, "name": "Field1", "status": "NOT shown", "who": [], "paths": ["op00000007"]}]
     a = next(x for x in standard_page.answers(r) if x["topic"] == "owner")
-    assert a["verdict"] == "proved" and any("Who can change the other data, the tool could not confirm" in t and "`field1` (an amount)" in t for t in a["text"]) and a["remark"], a
+    assert a["verdict"] == "if" and "do not say who owns it" in a["remark"] and any("Who can change the other data, the tool could not confirm" in t and "`field1` (an amount)" in t for t in a["text"]) and "`field1` (an amount)" in a["remark"], a
+
+
+@test()
+def standard_an_answer_needs_more_than_its_rule():
+    """What an answer rests on beside its theorem (standard_rests.py): each thing the engine did not find takes the `proved` away, by itself."""
+    sys.path[:0] = [str(HERE.parent), str(HERE.parent.parent / "contract-map")]
+    import standard_page
+    import standard_rests as rests
+    import words
+    words.LANG = "en"
+    owner, key, seqno, number = [[288], 267], [[32], 256], [[], 32], [[555], 32]
+    sender, signer = ["sender", owner], ["signer", [key, ["after", 0]]]
+
+    def answers(who=sender, seen: dict = {}, how: dict = {}, fresh: bool = True, data=None, counter=True, signed: bool | None = True, sig=None) -> dict:
+        """The answers for a contract that obeys `who` alone, with everything found that lifts a condition but for `seen` (of the evidence) and `how` (of the messages of the sender)."""
+        who = ["signer", [key, sig]] if sig else who
+        rules = {"data": data or [who], "send": [who], "within": [who], "once": [who], "back": [who], "code": [who]}
+        rs = [{"topic": t, "name": t, "status": "shown", "who": w, "fresh": w * fresh, "paths": []} for t, w in rules.items()]
+        rs += [{"topic": "field", "field": i, "name": f"Field{i}", "status": "shown", "who": [who], "fresh": [who], "paths": []} for i in (0, 1)] if data else []
+        rs += [{"topic": "external", "name": "external", "status": "shown", "who": [signer], "paths": []}, {"topic": "replay", "name": "replay", "status": "shown", "who": [], "paths": [], "place": seqno, "signed": signed}] if counter else [
+            {"topic": "external", "name": "external", "status": "shown", "who": [], "idle": True, "paths": []}]
+        evidence = {"lost": [], "reads": {"ext": []}, "unread": {}, "tosender": False, "gas": None, "fees": None, "destroy": None, "account": [],
+                    "asked": [{"who": who, "what": w, "op": True, "n": 0, **how} for w in ("data", "send", "more", "back", "code")]} | seen
+        r = {"name": "Made", "fields": [{"place": p, "kind": k} for p, k in ((owner, "addr"), (key, "bits"), (seqno, "int"), (number, "int"))], "probe": {"complete": True, "large": True}, "evidence": evidence,
+             "paths": [{"id": "op00000007", "op": 7, "kind": "internal", "quiet": True, "what": ["data"], "sets": [["a number", ""]]}], "gas": [],
+             "parts": [{"scope": "all", "proved": True, "codeFixed": False, "rules": rs}]}
+        return {a["topic"]: a for a in standard_page.answers(r)}
+
+    def verdicts(**k) -> list[str]:
+        return [answers(**k)[t]["verdict"] for t in ("ton", "orders", "owner", "code", "replay")]
+    all_ = ["proved"] * 5
+    assert verdicts() == all_
+    # an address: a message that bounced; one that is not asked for the operation
+    assert verdicts(fresh=False) == ["open"] * 4 + ["proved"] and verdicts(how={"op": False}) == ["if"] * 4 + ["proved"] and verdicts(seen={"asked": []}) == ["if"] * 4 + ["proved"]
+    assert "write" in answers(how={"op": False})["ton"]["remark"]
+    # a key: the counter is not signed, or not known to be; none; another account of the key; a part that is not signed and is read, or may be
+    assert verdicts(who=signer) == ["if"] * 4 + ["proved"] and "for no other account" in answers(who=signer)["ton"]["remark"]
+    assert "same number in `field3`" in answers(who=signer, seen={"account": [number]})["ton"]["remark"]
+    assert verdicts(who=signer, signed=False)[4] == "open" and verdicts(who=signer, signed=None)[4] == "if" and "twice" in answers(who=signer, signed=False)["code"]["remark"]
+    read = lambda path, at, n: {"reads": {"ext": [{"path": path, "from": at, "exact": True, "n": n}]}}
+    for sig, x, want in ((["ref", 0, 0], read([0], 0, 32), "if"), (["ref", 0, 0], read([], 0, 512), "if"), (["ref", 0, 0], read([], 512, 32), "open"), (["ref", 0, 0], read([1], 0, 32), "open"),
+                         (["after", 0], read([1], 0, 32), "if"), (["after", 32], read([], 0, 32), "open"), (["last"], read([], 0, 32), "if"), (["ref", 0, 0], read([], 0, None), "open"),
+                         (["ref", 0, 0], {"lost": ["ext"]}, "if")):
+        assert verdicts(sig=sig, seen=x)[:4] == [want] * 4, (sig, x, verdicts(sig=sig, seen=x))
+    assert not rests.unsigned(("bits", 0), read([], 512, 32)["reads"]["ext"][0]) and rests.unsigned(("bits", 0), read([0], 0, 32)["reads"]["ext"][0])
+    # data that strangers change: whom it pays; the rent
+    moved = answers(data=[sender, ["op", 7]])
+    assert all(moved[t]["verdict"] == "if" and "strangers may change" in moved[t]["remark"] for t in ("ton", "orders", "owner", "code")) and "rent" in moved["ton"]["remark"], moved
+    # gas and fees that a stranger makes it pay, an account he has deleted, a check that was not read
+    by = {"ops": ["0x00000007"], "other": False}
+    assert verdicts(seen={"gas": by}) == ["if"] + all_[1:] == verdicts(seen={"fees": by}) and verdicts(seen={"destroy": by}) == ["proved", "proved", "if", "proved", "proved"]
+    assert verdicts(seen={"unread": {"int": ["a condition"]}}) == ["proved", "proved", "if", "proved", "proved"]
+    # the count of the page
+    one = lambda **k: standard_page.counted(list(answers(**k).values()))[0]
+    assert one() == "**Proved: 5 of 6 answers.**" and one(how={"op": False}) == "**Proved: 1 of 6 answers.**"
+
+
+@test()
+def standard_says_proved_of_theorems_alone():
+    """Every sentence the page may print as proved is in the table of tools/README.md with its theorem and what it does not say (standard_claims.py), as it is there; and no other sentence of the
+    answers has the word but the labels and those that say what is not proved."""
+    import ast
+    sys.path[:0] = [str(HERE.parent), str(HERE.parent.parent / "contract-map")]
+    import standard_claims
+    readme = (HERE.parent.parent / "README.md").read_text()
+    assert standard_claims.table() in readme and standard_claims.HEAD in readme, "the table of tools/README.md is not that of standard_claims.py"
+    assert all(all(x) for x in standard_claims.CLAIMS.values()) and len({x[0] for x in standard_claims.CLAIMS.values()}) == len(standard_claims.CLAIMS)
+
+    def text(e) -> str:
+        """The English of a string of the source, its holes as `...`."""
+        if isinstance(e, ast.Constant):
+            return e.value if isinstance(e.value, str) else "..."
+        if isinstance(e, ast.JoinedStr):
+            return "".join(text(x) if isinstance(x, ast.Constant) else "..." for x in e.values)
+        if isinstance(e, ast.BinOp):
+            return text(e.left) + text(e.right)
+        return "..."
+    used, loose, inside = set(), [], set()
+    for f in ("standard_answers.py", "standard_rests.py", "standard_names.py", "standard_page.py"):
+        for c in ast.walk(ast.parse((HERE.parent / f).read_text())):
+            name = c.func.id if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) else ""
+            if name in ("claim", "keyed"):
+                used.add(c.args[0].value)
+                inside |= {id(x) for x in ast.walk(c)}
+            elif name == "T" and id(c) not in inside and re.search(r"(?<!ot )(?<!no )\b[Pp]roved\b", x := text(c.args[0])) and not any(x.startswith(w) for w in standard_claims.WORDS):
+                loose.append(f"{f}:{c.lineno}: {x[:160]}")
+    assert used == set(standard_claims.CLAIMS), used ^ set(standard_claims.CLAIMS)
+    assert not loose, "said to be proved, and not in the table: " + "\n".join(loose)
 
 
 @test()
@@ -1197,11 +1320,13 @@ def standard_first_screen_is_for_everybody():
                         "**Операция `0x00000007`**. Инструмент не увидел проверки, кто пишет. Тогда контракт отправляет:"], ["back to the sender", "обратно отправителю"]]}
     rules = {"data": [["sender", owner]], "code": [["sender", owner]], "send": [["sender", owner], ["op", 7]], "within": [["sender", owner]], "once": [["sender", owner]]}
     r = {"name": "Made", "code": "b64:te6ccgEB", "hash": "ab" * 32, "seconds": 1, "notes": [], "dicts": {}, "invariant": "", "fields": [{"place": owner, "kind": "addr"}], "probe": {"complete": True, "large": True},
+         "evidence": {"lost": [], "reads": {}, "unread": {}, "tosender": False, "gas": None, "fees": None, "destroy": None, "account": [],
+                      "asked": [{"who": ["sender", owner], "what": w, "op": True, "n": 0} for w in ("data", "send", "more", "code")]},
          "paths": [{"id": "op00000007", "op": 7, "kind": "internal", "quiet": False, "what": ["send"], "orders": [{"op": 7, "to": "sender", "words": ["", ""]}], "wordsOf": said}],
          "pathWords": {"op00000007": [f"**Operation `0x00000007`**: sends back to the sender (`{place}`)", f"**Операция `0x00000007`**: отправляет обратно отправителю (`{place}`)"]},
          "gas": [{"topic": "pays", "name": "PaysOnlySigned", "status": "shown", "who": [], "paths": []}],
          "parts": [{"scope": "all", "proved": True, "codeFixed": False, "form": False, "module": "Made.lean", "rules": [
-             *({"topic": t, "name": "Guarded." + t, "status": "shown", "who": who, "paths": ["op00000007"] * (["op", 7] in who)} for t, who in rules.items()),
+             *({"topic": t, "name": "Guarded." + t, "status": "shown", "who": who, "fresh": who, "paths": ["op00000007"] * (["op", 7] in who)} for t, who in rules.items()),
              {"topic": "external", "name": "Guarded.external", "status": "shown", "who": [], "none": True, "idle": True, "paths": []}]}]}
     for lang, count, no_hole, look in (("en", "**Proved: 5 of 6 answers.** Not proved: 1. This does not mean that holes were found", "This does not mean that a hole was found.", "**Look at the code by hand:**"),
                                        ("ru", "**Доказано ответов: 5 из 6.** Не доказано: 1. Это не значит, что найдены дыры", "Это не значит, что найдена дыра.", "**Посмотрите в коде руками:**")):
@@ -1213,6 +1338,11 @@ def standard_first_screen_is_for_everybody():
         assert place in rest and "ab" * 32 in rest and "`Guarded.send`" in rest, rest
         long = [x for l in first.splitlines() for x in re.split(r"(?<=[.?!:]) ", l) if len(x) > 260]
         assert not long, long
+        # with a condition: counted apart, the condition in the line of the table and under a heading of its own, before what is proved without one
+        mine = standard_page.page(r | {"evidence": r["evidence"] | {"fees": {"ops": ["0x00000007"], "other": False}}}, lang).split("\n---\n")[0]
+        few, row, head, rest = (("**Proved: 4 of 6 answers.** Proved under a condition: 1.", "| **Proved, but only if** fees are not counted: ", "## What is proved, but only under a condition", "## What is proved\n") if lang == "en" else
+                                ("**Доказано ответов: 4 из 6.** Доказано с условием: 1.", "| **Доказано, но только если** комиссии не в счёт: ", "## Что доказано, но только с условием", "## Что доказано\n"))
+        assert mine.index(few) < mine.index(row) < mine.index(head) < mine.index(rest), mine
 
 
 @test()
@@ -1224,7 +1354,7 @@ def standard_large_words_of_a_log():
     wallet = {"after": ["coins"], "part": "msgAddr"}
     body = lambda n=None, addr=False: {"n": n, "addr": addr, "of": "body"}
     transfer = {"amount": 0, "mode": 64, "deploys": False, "op": 0x0f8a7ea5, "fields": [body(64), body(4), body(), body(addr=True), body(addr=True), "0" * 6]}
-    line = lambda what, op, who, **x: "[masters] " + json.dumps({"what": what, "kind": "int", "either": [], "facts": x.pop("facts", []), "place": "(code:1)",
+    line = lambda what, op, who, **x: "[masters] " + json.dumps({"what": what, "kind": "int", "either": [], "facts": x.pop("facts", []), "place": "(code:1)", "fresh": True,
                                                                  "who": [{"op": op}, *who], **x})
     log = WORK / "words.masters.log"
     log.parent.mkdir(exist_ok=True)
@@ -1256,7 +1386,7 @@ def standard_wallet3():
     want = {"external": "shown", "replay": "shown", "data": "shown", "field1": "shown", "field2": "shown", "send": "shown"}
     assert {k: s.get(k) for k in want} == want and s["r"]["codeFixed"], s
     # a signed message that fails after `ACCEPT` leaves the seqno: whoever repeats it burns the fees
-    assert s["answers"] == {**ALL_PROVED, "gas": "open"}, s["answers"]
+    assert s["answers"] == {**WALLET_PATHS, "gas": "open"}, s["answers"]
     assert s["gas"] == ["shown", "shown"], s["gas"]
 
 
@@ -1265,14 +1395,14 @@ def standard_wallet3_accept_first():
     # `ACCEPT` before the checks: every rule on what takes effect holds, and anybody makes it pay
     s = standard("AcceptFirst", str(STANDARD / "wallet3-accept-first.boc"))
     assert s["external"] == s["replay"] == s["data"] == s["send"] == "shown" and s["r"]["codeFixed"], s
-    assert s["gas"][0] == s["gas"][1] == "NOT shown" and s["answers"] == {**ALL_PROVED, "gas": "open"}, s
+    assert s["gas"][0] == s["gas"][1] == "NOT shown" and s["answers"] == {**WALLET_PATHS, "gas": "open"}, s
 
 
 @test(full=True)
 def standard_wallet3_without_seqno():
     s = standard("NoSeqno", str(STANDARD / "wallet3-noseqno.boc"))
     assert s["external"] == s["data"] == s["send"] == "shown" and s["replay"] == "NOT shown", s
-    assert s["answers"] == {**ALL_PROVED, "replay": "open", "gas": "open"} and s["gas"] == ["shown"], s
+    assert s["answers"] == {**WALLET_PATHS, "replay": "open", "gas": "open"} and s["gas"] == ["shown"], s
 
 
 @test(full=True)
@@ -1281,14 +1411,14 @@ def standard_large_wallet3():
     want = {"external": "shown", "replay": "shown", "data": "shown", "send": "shown"}
     s = standard("Wallet3Large", WALLET3, large=True)
     assert {k: s.get(k) for k in want} == want and s["r"]["codeFixed"], s
-    assert s["answers"] == {**ALL_PROVED, "gas": "open"} and s["gas"] == ["shown", "shown"], s
+    assert s["answers"] == {**WALLET, "gas": "open"} and s["gas"] == ["shown", "shown"], s
     assert "theorem no_replay" in (WORK / "Wallet3Large" / "Wallet3Large.lean").read_text()
     # `ACCEPT` before the checks: what takes effect carries the counter, and anybody makes it pay
     s = standard("AcceptFirstLarge", str(STANDARD / "wallet3-accept-first.boc"), large=True)
-    assert s["replay"] == "shown" and s["gas"] == ["NOT shown", "NOT shown"] and s["answers"] == {**ALL_PROVED, "gas": "open"}, s
+    assert s["replay"] == "shown" and s["gas"] == ["NOT shown", "NOT shown"] and s["answers"] == {**WALLET, "gas": "open"}, s
     # no counter
     s = standard("NoSeqnoLarge", str(STANDARD / "wallet3-noseqno.boc"), large=True)
-    assert s["replay"] == "NOT shown" and s["answers"] == {**ALL_PROVED, "replay": "open", "gas": "open"} and s["gas"] == ["shown"], s
+    assert s["replay"] == "NOT shown" and s["answers"] == {**WALLET, "replay": "open", "gas": "open"} and s["gas"] == ["shown"], s
 
 
 @test(full=True)
@@ -1309,7 +1439,7 @@ def standard_engine_first():
     """Nothing said of the way (`STANDARD_LARGE`), the engine is first whatever the size, and is enough where it follows every kind of transaction; a small code it does not is followed path
     by path."""
     code = str(STANDARD / "wallet3-noseqno.boc")
-    want = {**ALL_PROVED, "replay": "open", "gas": "open"}
+    want = {**WALLET, "replay": "open", "gas": "open"}
     check(code, "--standard", "--name", "First", "--out", str(WORK / "First" / "First.lean"), code=0, want=("PROVED",), never=("path by path",))
     r = json.loads((WORK / "First" / "First.standard.json").read_text())
     assert r["probe"].get("large") and r["answers"] == want, (r["probe"], r["answers"])
@@ -1326,7 +1456,7 @@ def standard_engine_first():
     finally:
         large.explore = real
     r = json.loads((WORK / "Second" / "Second.standard.json").read_text())
-    assert len(asked) == 1 and not r["probe"].get("large") and r["answers"] == want, (r["probe"], r["answers"])
+    assert len(asked) == 1 and not r["probe"].get("large") and r["answers"] == want | {"owner": "if"}, (r["probe"], r["answers"])
 
 
 @test(full=True)
@@ -1345,10 +1475,13 @@ def standard_large_counter():
 
 @test(full=True)
 def standard_large_wallets():
-    """The two codes most used in the network, wallets v5r1 and v4r2: all but the fees of a signed message that fails after the contract has agreed to pay."""
-    for n, name in ((1, "WalletV5"), (2, "WalletV4")):
+    """The two codes most used in the network, wallets v5r1 and v4r2: what they do rests on a signature, and so on the key signing for this account alone; and the fees of a signed
+    message that fails after the contract has agreed to pay."""
+    # (the same key at another account; the list of extensions or plugins, which is said if it is in order; v5r1 can also be told to change its code, and lets its extensions write without a counter)
+    for n, name, want in ((1, "WalletV5", {**WALLET, "owner": "if", "code": "if", "replay": "if"}), (2, "WalletV4", {**WALLET, "owner": "if"})):
         s = standard(name, corpus(n)[0], large=True)
-        assert s["answers"] == {**ALL_PROVED, "gas": "open"} and s["gas"] == ["shown", "shown"], (name, s["answers"], s["gas"])
+        assert s["answers"] == {**want, "gas": "open"} and s["gas"] == ["shown", "shown"], (name, s["answers"], s["gas"])
+        assert "signs for no other account with the same number in" in first_screen(name), first_screen(name)
 
 
 @test()
@@ -1363,9 +1496,9 @@ def standard_counter_of_a_log():
     log = WORK / "ends.masters.log"
     log.parent.mkdir(exist_ok=True)
 
-    def found(*es: dict, inside: list = [], stopped: dict = {}, free: bool = False):
+    def found(*es: dict, inside: list = [], stopped: dict = {}, free: bool = False, signed: bool | None = False):
         log.write_text("\n".join("[ends] " + json.dumps(e) for e in es))
-        who = [large.Record({"what": "inside", "kind": "int", "facts": [], "place": "?", "who": [w]}) for w in inside]
+        who = [large.Record({"what": "inside", "kind": "int", "facts": [], "place": "?", "who": [w]} | ({} if signed is None else {"signed": signed})) for w in inside]
         rs = [large.Record({"what": "send", "kind": "int", "facts": [], "place": "?", "who": [], "free": "why"})] if free else []
         return counter.find(log, who, rs, stopped, large.choose, standard.lean_place, standard.lean_list, standard.lean_who)
     seqno, wallet = C([], 32, 64), C([32], 32, 32, False)
@@ -1382,6 +1515,18 @@ def standard_counter_of_a_log():
     assert found(ext, E("int", [C([], 32, 128)]), E("int", [C([], 32, 96)])).who == [("anyInternal", None)]
     key = {"key": {"after": [64], "part": 256}, "sig": ["last"]}
     assert found(ext, E("int", kept=[[[], 32]]), inside=[key]).who == [("anyInternal", None)]
+    # a run on whose way a signature was checked, whatever its conditions say of it, and one of which the log does not say whether: the relay that brings signed orders needs no counter
+    assert all(found(ext, E("int", kept=[[[], 32]]), inside=[{"op": 7}], signed=x).who == [("anyInternal", None)] for x in (True, None))
+    # is the number in what is signed? The signature before it, over another cell, at the end; of a part of the message nobody named signed nothing is known
+    at = lambda *sig: [large.Record({"what": "send", "kind": "ext", "facts": [], "place": "?", "who": [{"key": {"after": [64], "part": 256}, "sig": list(sig)}] if sig else []})]
+    assert [counter.within(at(*x), "ext", (32, 512)) for x in (("after", 0), ("after", 32), ("ref", 0, 0), ("last",), ())] == [True, False, False, True, None]
+    # by which number of the data, in what is signed, a message says for which account it is; or by the address of this one
+    pair, there = E("ext", [C([], 32, 512), C([32], 32, 544, False)]), lambda path, what: {"read": {"path": path, "from": 0, "exact": True, "n": 32}, "is": what}
+    number = {"path": [], "place": {"after": [32], "part": 32}}
+    assert counter.signed_for([ext], at("after", 0)) == ([], False) and counter.signed_for([pair], at("after", 0)) == ([((32,), 32)], False) == counter.signed_for([pair, E("int") | {"signed": False}], at("after", 0))
+    assert counter.signed_for([pair, E("int") | {"signed": True}], at("after", 0)) == ([], False) == counter.signed_for([pair, E("ext")], at("after", 0))
+    assert [counter.signed_for([E("ext") | {"for": [there(p, w)]}], at("ref", 0, 0)) for p, w in (([0], number), ([1], number), ([], number), ([0], "me"), ([1], "me"))] == [
+        ([((32,), 32)], False), ([], False), ([], False), ([], True), ([], False)]
     # nothing from outside takes effect: the counter of what is signed inside; without one, that nothing from outside does is what is proved; and nothing is asked where nothing is signed
     c = found(E("int", [C([], 32, 128)]))
     assert not c.c and not c.none, "no signature was seen"
@@ -1396,6 +1541,23 @@ def standard_counter_of_a_log():
                                     ([40], 9, [[[32], 16]], False)):
         assert counter.inside(after, width, kept) == yes, (after, width, kept)
     assert counter.follows([65], [33]) and counter.follows([33], [33]) and not counter.follows([32], [33]) and counter.follows(["coins", 8], ["coins"]) and not counter.follows([8], None)
+
+
+def of_the_review(name: str):
+    """A contract that does harm though its theorems hold (tests/words.py): the page does not say `proved` of it, or says beside it what is not covered."""
+    def run():
+        import importlib.util
+        sys.modules.setdefault("run", sys.modules[__name__])
+        spec = importlib.util.spec_from_file_location("words_of_the_review", HERE / "words.py")
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        m.words(name)
+    run.__name__ = f"standard_review_{name.replace('-', '_')}"
+    return run
+
+
+for _name in [*sorted(f.stem for f in (STANDARD / "words").glob("*.boc")), "wallet3"]:
+    test(full=True)(of_the_review(_name))
 
 
 @test()
@@ -1414,12 +1576,12 @@ def corpus_report_of_the_six_questions():
     page = {"questions": [{"topic": t, **q("proved")} for t in topics]}
     (d / "pages" / "one" / f"C{hs[0][:8]}.standard.json").write_text(json.dumps(page))
     line = lambda h, **x: "RESULT " + json.dumps({"hash": h, "kind": "int", "tool": "standard", "seconds": 10, "state": "complete", **x}) + "\n"
-    answers = {**{t: ["proved", []] for t in topics}, "replay": ["unseen", []], "ton": ["open", ["what stops it"]]}
+    answers = {**{t: ["proved", []] for t in topics}, "replay": ["unseen", []], "ton": ["open", ["what stops it"]], "code": ["if", ["what it needs"]]}
     (d / "a.log").write_text(line(hs[0]) + line(hs[1], answers=answers) + line(hs[2], state="time", seconds=3600))
     out = subprocess.run([sys.executable, str(REPO / "tools" / "corpus" / "run.py"), "report", "--corpus", str(d), "--tool", "standard", str(d), "--pages", str(d / "pages")],
                          text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert out.returncode == 0, out.stdout
-    for want in ("| takes its TON | 40.0 | 30.0 | 0.0 | 20.0 | 10.0 |", "| uses a signed message twice | 40.0 | 0.0 | 30.0 | 20.0 | 10.0 |", "All six are proved for 40.0 % of these runs",
+    for want in ("| takes its TON | 40.0 | 0.0 | 30.0 | 0.0 | 20.0 | 10.0 |", "| uses a signed message twice | 40.0 | 0.0 | 0.0 | 30.0 | 20.0 | 10.0 |", "| replaces the code | 40.0 | 30.0 | 0.0 | 0.0 |", "All six are proved for 40.0 % of these runs",
                  "| what stops it | 30.0 |", "| kind3 | 20.00 | - | - | - | - | - | - | time, 3600 s |", "| kind4 | 10.00 |  |  |  |  |  |  | not run |"):
         assert want in out.stdout, (want, out.stdout)
 

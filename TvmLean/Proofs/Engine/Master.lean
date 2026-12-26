@@ -5,6 +5,7 @@ import TvmLean.Proofs.Engine.Words
 import TvmLean.Proofs.Engine.Siblings
 import TvmLean.Proofs.Engine.Named
 import TvmLean.Proofs.Engine.Answers
+import TvmLean.Proofs.Engine.Reads
 import TvmLean.Proofs.Check.Rules
 import TvmLean.Proofs.Check.Standard
 
@@ -64,6 +65,8 @@ structure Named where
   body : Expr
   /-- The accounts `REWRITESTDADDR` read of the sender's address. -/
   accounts : Array Expr := #[]
+  /-- The flag of a message that came back, as the environment has it. -/
+  bounced : Expr := mkConst ``Bool.true
 
 mutual
 
@@ -128,6 +131,12 @@ where
     let (``Slice.readBits, #[s, n]) := e.getAppFnArgs | none
     return s!"{(← sliceAt N 100 s).str} {(n.nat?.map toString).getD "?"}"
 
+/-- That a number is no less than 0, or less than a power of 2, as an instruction that stores or cuts it asks: it says nothing of whose it is. -/
+def inRange (ty : Expr) : Bool := match ty.getAppFnArgs with
+  | (``LE.le, #[_, _, a, _]) => a.int? == some 0 || a.nat? == some 0
+  | (``LT.lt, #[_, _, _, b]) => (b.int?.map (·.toNat) <|> b.nat?).any fun n => n != 0 && n &&& (n - 1) == 0
+  | _ => false
+
 /-- What a condition of the path says of whom the message is: of the sender, a signature, the operation (the first 32 bits of the body), whether it
 is a bounced one. -/
 def masterFact? (N : Named) (ty : Expr) : (fuel : Nat := 100) → Option String
@@ -136,6 +145,7 @@ def masterFact? (N : Named) (ty : Expr) : (fuel : Nat := 100) → Option String
     let sender := "addr msg[bits 4]"
     let says (e : Expr) : Bool := (e.find? fun x => N.accounts.contains x || x.isAppOf ``chkSignU || x.isAppOf ``chkSignS || (x.isAppOfArity ``BEq.beq 4 &&
       (bitsAt N (x.getArg! 2) == some sender || bitsAt N (x.getArg! 3) == some sender))).isSome
+    if inRange ty then none else
     if says ty then if let some (ty', _) := bitsForm? ty then return ← masterFact? N ty' fuel
     match ty.getAppFnArgs with
     | (``Not, #[p]) =>
@@ -165,6 +175,9 @@ def masterFact? (N : Named) (ty : Expr) : (fuel : Nat := 100) → Option String
     | (``Ne, #[_, x, y]) =>
       -- the flag of a bounced message, of the four bits before the address
       guard (y.int? == some 0 || y.nat? == some 0)
+      -- (as `INMSG_BOUNCED` gives it)
+      if N.bounced.isFVar then if let (``ite, #[_, c, _, a, b]) := x.getAppFnArgs then if let (``Eq, #[_, f, t]) := c.getAppFnArgs then
+        if f == N.bounced && t.isConstOf ``Bool.true && a.int? == some (-1) && b.int? == some 0 then return "bounced"
       let some v := x.find? fun e => e.isAppOfArity ``bitsToNat 1 | none
       let k := bitsAt N v.appArg!
       guard ((k == some "msg[] 4" && (x.find? (·.isAppOf ``HAnd.hAnd)).isSome) || k == some "msg[bits 3] 1")
@@ -196,22 +209,47 @@ def masterFact? (N : Named) (ty : Expr) : (fuel : Nat := 100) → Option String
       if says ty then return "a condition on the sender or a signature, not read" else none
     | _ => if says ty then return "a condition on the sender or a signature, not read" else none
 
+/-- What the log says of a condition that speaks of the sender or of a signature and is none of the forms above. -/
+def notRead : String := "a condition on the sender or a signature, not read"
+
+/-- Whether a condition asks for more of the sender's address (its bits `src`, an account read of it) than that it is an address, or fits. -/
+partial def asksSender (src : Expr) (accounts : Array Expr) (ty : Expr) : Bool :=
+  if ty == src || accounts.contains ty then true else
+  if inRange ty then false else
+  if (ty.find? fun x => x == src || accounts.contains x).isNone then false else
+  match ty.getAppFnArgs with
+  | (``Room, _) | (``Builder.canExtendBy, _) | (``StdAt, _) | (``isValidStdMsgAddr, _) | (``Fits, _) | (``Array.size, _) | (``Slice.bitsRemaining, _) | (``Slice.refsRemaining, _) | (``Slice.bitPos, _) | (``Slice.refPos, _) => false
+  | _ => match ty with
+    | .app f a => asksSender src accounts f || asksSender src accounts a
+    | .lam _ d b _ | .forallE _ d b _ => asksSender src accounts d || asksSender src accounts b
+    | .letE _ t v b _ => asksSender src accounts t || asksSender src accounts v || asksSender src accounts b
+    | .mdata _ e | .proj _ _ e => asksSender src accounts e
+    | _ => false
+
 /-- Whether a fact says who the message is of, and not only who it is not of: it tells states apart. -/
-def positive (s : String) : Bool := !s.startsWith "not (" && s != "a condition on the sender or a signature, not read"
+def positive (s : String) : Bool := !s.startsWith "not (" && s != notRead
 
 /-- The conditions of the path that speak of the sender or of a signature: the hypotheses, with what they say. -/
 def masterFacts (cache : IO.Ref (Std.HashMap Expr (Option String))) (old : Std.HashSet FVarId) (cells : Array (Expr × String))
     (e src body : Expr) : MetaM (Array (Expr × String)) := do
+  let flag ← whnfR (mkApp (mkConst ``IntMsgInfo.bounced) (e.getArg! 2))
   let mut out := #[]
   let mut loaded := #[]
   let mut cells := cells
   let mut accounts := #[]
+  -- (those of the sender's address alone)
+  let mut senders := #[]
+  let inside := kindStr e == "int"
   for d in ← getLCtx do
     if d.isImplementationDetail || old.contains d.fvarId then continue
     let ty := d.type
+    if !ty.isAppOfArity ``Tx.Who.Is 3 && isOwn ty then continue
     match ty.getAppFnArgs with
     -- (whether the address is the sender's is seen where it is asked whose the message is)
-    | (``IsStd, #[_, _, _, a]) => accounts := accounts.push a; continue
+    | (``IsStd, #[_, v, _, a]) =>
+      accounts := accounts.push a
+      if (v.find? fun x => x == src || some x == (cells.find? (·.2 == "msg")).map (·.1)).isSome then senders := senders.push a
+      continue
     -- (a value found in a dictionary: at a key made of the sender's address?)
     | (``IsValueOf, #[_, _, n, _, k, _]) | (``IsRefOf, #[_, _, n, _, k, _]) =>
       if (k.find? fun x => accounts.contains x || x.isAppOf ``inMsgValue || some x == (cells.find? (·.2 == "msg")).map (·.1) || x == src).isSome then
@@ -229,10 +267,10 @@ def masterFacts (cache : IO.Ref (Std.HashMap Expr (Option String))) (old : Std.H
         -- (most conditions speak of neither the message nor a signature)
         let msg? := (cells.find? (·.2 == "msg")).map (·.1)
         let r ← if ty.isAppOfArity ``Tx.Who.Is 3 then pure ((whoJson ty.appArg!).map fun j => s!"named {j.compress}") else
-          if (ty.find? fun x => x == body || x == src || some x == msg? || accounts.contains x || x.isAppOf ``chkSignU || x.isAppOf ``chkSignS).isNone then pure none else
+          if (ty.find? fun x => x == body || x == src || some x == msg? || (flag.isFVar && x == flag) || accounts.contains x || x.isAppOf ``chkSignU || x.isAppOf ``chkSignS).isNone then pure none else
          match ← opBitsBy { e, old := src, header? := none } d.toExpr ty with
           | some (n, _) => pure (some s!"operation {n}")
-          | none => pure (masterFact? { cells, loaded, src, body, accounts } ty)
+          | none => pure (masterFact? { cells, loaded, src, body, accounts, bounced := flag } ty <|> if inside && asksSender src senders ty then some notRead else none)
         cache.modify (·.insert ty r)
         pure r
     if let some r := r then unless out.any (·.2 == r) do out := out.push (d.toExpr, r)
@@ -285,7 +323,19 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
     if let some w := A.find? (·.isAppOf ``Tx.Guarded) then cells := cells.push (w.getArg! 8, "data")
   let facts : MetaM (Array Expr) := do
     unless ← listMasters do return #[]
-    return ((← masterFacts cache old cells e src body).filterMap fun f => if positive f.2 then some (mkStrLit f.2) else none).qsort Expr.lt
+    -- (and the marks of the way: that a signature was checked on it, that gas was asked for)
+    return ((← masterFacts cache old cells e src body).filterMap fun f => if positive f.2 then some (mkStrLit f.2) else none).qsort Expr.lt ++ (← marks.get).map (mkStrLit s!"mark {·}")
+  -- what a hypothesis says is worked out once: a proof is good where its hypotheses are, and that there is none where there are no more of them than then
+  let known ← IO.mkRef ({} : Std.HashMap Expr (Option Expr × Nat))
+  let once (key : Expr) (x : MetaM (Option Expr)) : MetaM (Option Expr) := do
+    let lctx ← getLCtx
+    if let some (r, n) := (← known.get)[key]? then
+      match r with
+      | some pf => if !(anyFVar pf fun x => !lctx.contains x) then return some pf
+      | none => if lctx.numIndices ≤ n then return none
+    let r ← x
+    known.modify (·.insert key (r, lctx.numIndices))
+    return r
   let old' := cells.findSome? fun (c, n) => if n == "data" then some c else none
   let about : MetaM About := do
     let header? := (← getLCtx).findDecl? fun d =>
@@ -299,24 +349,20 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
       sibling := fun x y hx h => tried "sibling" none (siblingOf A x y hx h)
       account := fun h ty => tried "account" #[] (accountBy A h ty)
       listed := fun h ty => tried "list" #[] (listedBy A h ty)
-      keyed := fun ks key h s => tried "key" #[] (keyBy A ks key h s) }
+      keyed := fun ks key h s => tried "key" #[] (keyBy A ks key h s)
+      fresh := once (mkConst ``Tx.Fresh) do
+        for (h, f) in ← masterFacts cache old cells e src body do
+          let ty ← inferType h
+          if f == "not (bounced)" then if let some pf ← freshBy A h ty then return some pf
+          if f.startsWith "operation" || f.startsWith "named {\"op\"" then
+            for (w, pf) in ← whoseBy A h ty do if let some r ← freshOp A w pf then return some r
+        return none }
   let carried ← IO.mkRef false
   let answered ← IO.mkRef false
   -- the message sent that is asked of, in words
   let sent ← IO.mkRef Json.null
   let described ← IO.mkRef ({} : Std.HashMap Expr Json)
-  -- what a hypothesis says is worked out once: a proof is good where its hypotheses are, and that there is none where there are no more of them than then
-  let known ← IO.mkRef ({} : Std.HashMap Expr (Option Expr × Nat))
   let whos ← IO.mkRef ({} : Std.HashMap Expr (Array Expr × Array (Array Expr) × Nat × Nat))
-  let once (key : Expr) (x : MetaM (Option Expr)) : MetaM (Option Expr) := do
-    let lctx ← getLCtx
-    if let some (r, n) := (← known.get)[key]? then
-      match r with
-      | some pf => if !(anyFVar pf fun x => !lctx.contains x) then return some pf
-      | none => if lctx.numIndices ≤ n then return none
-    let r ← x
-    known.modify (·.insert key (r, lctx.numIndices))
-    return r
   let whoOf (A : About) (h : Expr) : MetaM (Array Expr × Array (Array Expr)) := do
     let ty ← inferType h
     let n := (← getLCtx).numIndices
@@ -329,6 +375,22 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
     let l := if l.size < 2 then #[] else l
     whos.modify (·.insert ty (w, l, n, tries + 1))
     return (w, l)
+  -- the conditions among the facts that speak of the sender or of a signature and name nobody: of what each speaks
+  let unread (A : About) (facts : Array (Expr × String)) : MetaM (Array (String × Expr × String)) := do
+    let mut out := #[]
+    for (h, f) in facts do
+      let ty ← inferType h
+      -- (a condition that names nobody because its other side does: not this one)
+      let named (p : Expr) : MetaM Bool := do return ((← eitherOf A p).getD #[]).any (!·.isEmpty)
+      let other : MetaM Bool := do
+        if ← named (mkNot ty) then return true
+        if let (``Not, #[p]) := ty.getAppFnArgs then named p else return false
+      let what := if (ty.find? fun x => x.isAppOf ``chkSignU || x.isAppOf ``chkSignS).isSome then "signature" else "sender"
+      if f == notRead || f == s!"not ({notRead})" then unless ← other do out := out.push (what, h, notRead)
+      else if positive f && !f.startsWith "operation" && f != "bounced" && !f.startsWith "named" then
+        let (w, l) ← whoOf A h
+        if w.isEmpty && l.isEmpty then unless ← other do out := out.push (what, h, f)
+    return out
   -- the names that rest on what the run has read
   let names ← IO.mkRef ({} : Std.HashMap Expr (Array (Expr × Expr)))
   let named (roots : FVarId → Bool) : MetaM (Array (Expr × Expr)) := do
@@ -377,7 +439,7 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
         if either.isEmpty then either := l
     -- which of the lists `D`, `S`, `K`, `T`, `B` of `Tx.Guarded` it is for: that run is with `[.op 1]`, `[.op 2]`, `[.op 3]`, `[.op 4]`, `[.op 5]`
     let what := match (p.getArg! 0).find? (·.isAppOfArity ``Tx.Who.op 1) with
-      | some w => match w.appArg!.nat? with | some 1 => "data" | some 2 => "send" | some 3 => "code" | some 5 => "back" | some 6 => "inside" | _ => "more"
+      | some w => match w.appArg!.nat? with | some 1 => "data" | some 2 => "send" | some 3 => "code" | some 5 => "back" | some 6 => "inside" | some 7 => "gas" | some 8 => "sign" | _ => "more"
       | none => "?"
     let stays ← staysNow.get
     let carries ← carried.get
@@ -387,7 +449,8 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
     let free ← freeNow.get
     let j := Json.mkObj [("what", what),
       ("kind", kindStr e),
-      ("who", Json.arr (who.filterMap whoJson)), ("either", Json.arr (either.map fun l => Json.arr (l.filterMap whoJson))), ("facts", toJson (facts.map (·.2))), ("place", ← place.get)] |>.mergeObj <|
+      ("who", Json.arr (who.filterMap whoJson)), ("either", Json.arr (either.map fun l => Json.arr (l.filterMap whoJson))), ("facts", toJson (facts.map (·.2))), ("place", ← place.get), ("signed", toJson ((← marks.get).contains "sign")), ("fresh", toJson (← A.fresh).isSome),
+      ("unread", toJson ((← unread A facts).foldl (init := (#[] : Array String)) fun l x => if l.contains x.1 then l else l.push x.1))] |>.mergeObj <|
       Json.mkObj (match free with | some why => (match why with | (w, at') => [("free", Json.str (if at' == "" then w else s!"{w}, at {at'}")), ("stop", Json.str at')]) | none => []) |>.mergeObj <|
       Json.mkObj (if what == "data" then [("stays", if free.isSome then Json.null else stays), ("new", if free.isSome then Json.null else new)] else if what == "send" then [("carries", toJson carries), ("answers", toJson back), ("sent", words)] else [])
     let line := s!"[masters] {j.compress}"
@@ -452,6 +515,41 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
     let some hr := hr? | return none
     let some ha ← told a | return none
     return some (mkApp4 (mkConst ``And.intro) a ab ha (mkApp4 (mkConst ``And.intro) r b hr hb))
+  -- what an answer rests on beside the lists (`Watch`)
+  if ← listMasters then
+    let kind := kindStr e
+    let read ← IO.mkRef ({} : Std.HashMap Expr (Array BodyRead))
+    -- the parts of the body read on the way to the state at hand
+    let onWay ← IO.mkRef (∅ : Std.HashSet BodyRead)
+    let line (s : String) : MetaM Unit := do
+      unless (← said.get).contains s do
+        said.modify (·.insert s)
+        logLine s
+    let signedReads : MetaM Unit := do
+      for r in ← onWay.get do line s!"[read] {(Json.mkObj [("kind", kind), ("read", r.json)]).compress}"
+    marks.set #[]
+    watch.set <| some {
+      -- (the runs from a state met again were followed with what was read on another way: a signature may be checked on them)
+      again := signedReads
+      save := do
+        let (m, r) := (← marks.get, ← onWay.get)
+        return do marks.set m; onWay.set r
+      mark := fun m => do
+        -- who the message is of right before it, of an internal one
+        if kind == "int" then discard <| told (mkApp3 (mkConst ``Tx.Authorised) (toExpr [Tx.Who.op (if m == "gas" then 7 else 8)]) e (old'.getD (mkConst ``Cell.empty)))
+        line s!"[met] {(Json.mkObj [("kind", kind), ("what", m)]).compress}"
+        marks.modify fun l => if l.contains m then l else l.push m
+      state := fun t => do
+        for r in ← bodyReads body old read t do onWay.modify (·.insert r)
+        -- (of those of a way without a signature nothing is asked)
+        if (← marks.get).contains "sign" then signedReads
+        if (← IO.getEnv "ENGINE_MASTERS") == some "4" then
+          for d in ← getLCtx do
+            if !d.isImplementationDetail && !old.contains d.fvarId && (d.type.find? (· == body)).isSome then line s!"    [body] {((← ppExpr d.type).pretty 1000000).take 900}"
+        -- a condition on the sender or a signature that names nobody
+        for (what, h, f) in ← unread (← about) (← masterFacts cache old cells e src body) do
+          line s!"[unread] {(Json.mkObj [("kind", kind), ("what", what), ("fact", f), ("of", Json.str (((← ppExpr (← inferType h)).pretty 1000000 |> fun s => if s.length ≤ 600 then s else s.take 300 ++ " .. " ++ s.takeRight 300)))]).compress}" }
+  else watch.set none
   return (prove, facts, named, about)
 
 end TvmLean.Engine

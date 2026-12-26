@@ -927,6 +927,8 @@ steps as the engine can take. The leaves are what is left. -/
 def segment (cx : Cx) (s : Expr) (good : Bool := false) : EM Expr := do
   place.set (← placeStr s)
   trc s!"seg {← segments.get} heads {cx.heads.length} at {← place.get} ({(← IO.monoMsNow) % 1000000})"
+  if let some W := ← watch.get then if (s.getArg! 8).isAppOfArity ``SCont.code 3 then
+    if let some m ← markAt? ((s.getArg! 8).getArg! 0) then W.mark m
   let (s', re) ← decoded cx s
   segments.modify (· + 1)
   let go (N : Nat) : EM Expr := do
@@ -1780,8 +1782,8 @@ def solve (S : Solver) (cx : Cx) (goal : MVarId) (fuel : Nat) : TacticM Bool := 
     return .no
   match known with
   | .no => pure ()
-  | .failed => S.hits.modify (· + 1); return false
-  | .proof pf => S.hits.modify (· + 1); goal.assign pf; return true
+  | .failed => S.hits.modify (· + 1); if let some W := ← watch.get then W.again; return false
+  | .proof pf => S.hits.modify (· + 1); if let some W := ← watch.get then W.again; goal.assign pf; return true
   let level := engine.general.get (← getOptions)
   if level > 0 && !cx.heads.any (fun h => sameHead h.state s) then
     -- the shape: the state generalized, whatever its data and actions are
@@ -1833,12 +1835,14 @@ def solveGeneral (S : Solver) (cx : Cx) (goal : MVarId) (s : Expr) (wide : Bool)
     | .noRule left =>
       if ← S.settled left then continue
       S.hits.modify (· + 1)
+      if let some W := ← watch.get then W.again
       if wide || S.stop matches .always || S.free && S.level < 2 then return none
       if S.free then S.report left
       return some false
     | .thm thm args =>
       if let some pf ← timed "use" do g.use cx s thm args then
         S.hits.modify (· + 1)
+        if let some W := ← watch.get then W.again
         goal.assign pf
         return some true
   let entries := entries.filter (· matches .thm ..)
@@ -1932,6 +1936,8 @@ def solveAll (S : Solver) (l : List Leaf) (fuel : Nat) : TacticM Bool := do
   | [] => return true
   | l :: ls =>
     if ← S.over then return false
+    if let some W := ← watch.get then l.goal.withContext do W.state (← instantiateMVars (← l.goal.getType))
+    let back ← match ← watch.get with | some W => W.save | none => pure (pure ())
     let ok ← match l.kind with
       | .later => do
         if S.eager then timed "told" (S.tell l.cx l.goal)
@@ -1995,6 +2001,7 @@ def solveAll (S : Solver) (l : List Leaf) (fuel : Nat) : TacticM Bool := do
       | k => match ← timed "end" (S.finish (S.level > 0) k l.goal) with
         | none => pure true
         | some r => S.reports.modify (·.push { msg := r }); pure false
+    back
     return (← solveAll S ls fuel) && ok
 termination_by (fuel, l.length + 1)
 

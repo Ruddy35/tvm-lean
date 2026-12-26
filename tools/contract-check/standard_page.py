@@ -319,18 +319,22 @@ def questions(r: dict) -> list[dict]:
     out: dict = {}
     for w.LANG in ("en", "ru"):
         for a in answers(r):
-            x = out.setdefault(a["topic"], {k: a[k] for k in ("topic", "verdict", "paths", "rules", "answers")})
+            x = out.setdefault(a["topic"], {k: a[k] for k in ("topic", "verdict", "paths", "rules", "answers", "needs")})
+            conditions = {"conditions": a["conditions"]} if a["conditions"] else {}
             x[w.LANG] = {"question": standard_answers.title(a["topic"]), "answer": standard_answers.label(a["verdict"], a["topic"]), "remark": a["remark"],
-                         "text": [*filter(None, [standard_answers.means(a["verdict"])]), *a["text"]], "look": a["look"]}
+                         "text": [*filter(None, [standard_answers.means(a["verdict"])]), *a["text"]], "look": a["look"]} | conditions
     return list(out.values())
 
 
 def counted(all_: list[dict]) -> list[str]:
     """How many of the questions are proved, before the table."""
-    n = {v: sum(a["verdict"] == v for a in all_) for v in ("proved", "open", "unseen")}
+    n = {v: sum(a["verdict"] == v for a in all_) for v in ("proved", "if", "open", "unseen")}
     if n["proved"] == len(all_):
         return [T(f"**All {len(all_)} answers are proved.**", f"**Все ответы доказаны: {n['proved']} из {len(all_)}.**")]
     out = [T(f"**Proved: {n['proved']} of {len(all_)} answers.**", f"**Доказано ответов: {n['proved']} из {len(all_)}.**")]
+    if n["if"]:
+        out.append(T(f"Proved under a condition: {n['if']}. The condition stands beside the answer: whether it holds, the tool did not prove.",
+                     f"Доказано с условием: {n['if']}. Условие стоит рядом с ответом: выполнено ли оно, инструмент не доказал."))
     if n["open"]:
         out.append(T(f"Not proved: {n['open']}. This does not mean that holes were found: the tool could not confirm that it is safe there. Look at these places by hand.",
                      f"Не доказано: {n['open']}. Это не значит, что найдены дыры: инструмент не смог подтвердить, что там безопасно. Эти места надо посмотреть руками."))
@@ -360,6 +364,8 @@ def glossary(r: dict, all_: list[dict]) -> list[str]:
                                             "**Операция** — число, с которого начинается сообщение другого контракта: по нему контракт решает, что от него хотят."),
         "proved" in has and T("**Proved** means: true of every message, in every order, in every state the contract can reach. It is a theorem about the code itself, checked by the program Lean 4.",
                               "**Доказано** значит: верно для любых сообщений, в любом порядке, в любом состоянии, в которое контракт может попасть. Это теорема о самом коде, её проверила программа Lean 4."),
+        "if" in has and T("**Proved, but only if** means: the theorem is there, and the answer follows from it if the condition holds. Whether it does, the tool did not prove.",
+                          "**Доказано, но только если** значит: теорема есть, и ответ из неё следует, если выполнено условие. Выполнено ли оно, инструмент не доказал."),
         "open" in has and T("**Not proved** means: the tool could not confirm that it is safe. It did not find a hole by that, nor does it promise that there is none.",
                             "**Не доказано** значит: инструмент не смог подтвердить, что здесь безопасно. Дыру он этим не нашёл, но и не обещает, что её нет."),
         "unseen" in has and T("**Not looked at** means: nothing follows, neither good nor bad.", "**Не проверено** значит: ничего не следует, ни хорошего, ни плохого.")) if x]
@@ -388,10 +394,10 @@ def first_screen(r: dict, maps: dict) -> list[str]:
     label = lambda a: standard_answers.label(a["verdict"], a["topic"])
     out = [" ".join(counted(all_)), "", T("| Question | Answer |", "| Вопрос | Ответ |"), "|---|---|"]
     out += [f"| {standard_answers.title(a['topic'])} | **{label(a)}**" + (
-        ("; " if a["verdict"] == "proved" else ": ") + a["remark"] if a["remark"] else "") + " |" for a in all_] + [""]
+        {"proved": "; ", "if": " "}.get(a["verdict"], ": ") + a["remark"] if a["remark"] else "") + " |" for a in all_] + [""]
     out += [T(*STRANGER) + (T(" Nor does the network's configuration name them where the contract looks for a name.",
                               " И кого не называет конфигурация сети там, где контракт ищет имя.") if by_configuration(r) else ""), ""]
-    todo, done = [a for a in all_ if a["verdict"] != "proved"], [a for a in all_ if a["verdict"] == "proved"]
+    todo, done = [a for a in all_ if a["verdict"] in ("open", "unseen")], [a for a in all_ if a["verdict"] == "proved"]
     for a in sorted(todo, key=lambda a: a["verdict"] != "open"):
         if a is min(todo, key=lambda a: a["verdict"] != "open"):
             out += ["## " + T("What is not proved, and what to look at", "Что не доказано и что посмотреть"), ""]
@@ -417,10 +423,14 @@ def first_screen(r: dict, maps: dict) -> list[str]:
             for i in a["answers"]:
                 out += path_words(i, "answers") or [f"- {i}"]
             out.append("")
+    for i, a in enumerate(some := [a for a in all_ if a["verdict"] == "if"]):
+        out += ["## " + T("What is proved, but only under a condition", "Что доказано, но только с условием"), ""] if i == 0 else []
+        out += [f"### {standard_answers.title(a['topic'])}", "", f"**{label(a)}** {a['remark']}.", "", standard_answers.Answers.proved(a["text"][0]), ""]
+        out += [f"- {x}" for x in a["text"][1:]] + [""] * bool(a["text"][1:])
     if done:
         out += ["## " + T("What is proved", "Что доказано"), ""]
     for a in done:
-        out += [f"### {standard_answers.title(a['topic'])}", "", f"**{label(a)}.** {a['text'][0]}", ""]
+        out += [f"### {standard_answers.title(a['topic'])}", "", f"**{label(a)}**{': ' + a['remark'] if a['remark'] else ''}. {a['text'][0]}", ""]
         out += [f"- {x}" for x in a["text"][1:]] + ([""] if a["text"][1:] else [])
     out += ["## " + T("What these words mean", "Что значат эти слова"), "", *glossary(r, all_), ""]
     out += ["## " + T("What these answers do not cover", "Чего эти ответы не говорят"), ""] + [f"- {x}" for x in standard_answers.limits()] + [""]
@@ -515,9 +525,11 @@ def page(r: dict, lang: str) -> str:
     if r.get("pathWords"):
         out += ["## " + T("Where in the code to look", "Где это в коде"), "",
                 T("What the contract does when others write than those its data name by an address or a key, as far as the tool saw. " +
-                  ("Whatever is not here only those can make it do: that is proved." if good else "Nothing is proved: this is what the tool saw."),
+                  ("Whatever is not here it does only when told by one of those: that is proved, as far as the rules above say it. (Of what they do not say, a signature on a part of the message, a message that came back, "
+                   "the answers speak.)" if good else "Nothing is proved: this is what the tool saw."),
                   "Что контракт делает, когда ему пишет не тот, чей адрес или ключ лежит в его данных, насколько увидел инструмент. "
-                  + ("Всего, чего здесь нет, добиваются только они: это доказано." if good else "Ничего не доказано: это то, что увидел инструмент.")), "",
+                  + ("Всё, чего здесь нет, он делает только по слову кого-то из них: это доказано в том смысле, какой дан правилам выше. (О том, чего они не говорят, — подпись на части сообщения, вернувшееся сообщение, — "
+                     "сказано в ответах.)" if good else "Ничего не доказано: это то, что увидел инструмент.")), "",
                 T("An operation is the number a message from another contract starts with (its first 32 bits). In brackets the place in the code: the cell by its references, then the bit.",
                   "Операция — число, с которого начинается сообщение другого контракта (первые 32 бита). В скобках место в коде: ячейка по ссылкам, затем бит."), ""]
         out += [f"- {T(*x)}" for x in r["pathWords"].values()] + [""]
