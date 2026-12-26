@@ -10,6 +10,7 @@ import TvmLean.Proofs.Engine.RulesHash
 import TvmLean.Proofs.Engine.RulesDex
 import TvmLean.Proofs.Engine.RulesStd
 import TvmLean.Proofs.Engine.RulesRare
+import TvmLean.Proofs.Engine.SendMsg
 
 /-!
 # The engine: the table of the rules
@@ -51,6 +52,7 @@ def rCellExt (o : CellExtInstr) : RuleOf (.cellExt o) :=
   | .sdataSize q => ⟨_, sdataSize_rule q⟩
   | .ldVarInt g k => ⟨_, ldVarInt_rule g k⟩
   | .stVarInt g k => ⟨_, stVarInt_rule g k⟩
+  | .xload q => match q with | false => ⟨_, xload_rule⟩ | true => none' _
   | _ => none' _
 
 def rStur (u r q : Bool) (k : Nat) : RuleOf (.stIntFixed u r q k) :=
@@ -118,6 +120,7 @@ def rTonEnv (o : TonEnvInstr) : RuleOf (.tonEnvOp o) :=
   | .stGrams => ⟨_, stGrams_rule⟩
   | .setCode => ⟨_, setCode_rule⟩
   | .sendRawMsg => ⟨_, sendRawMsg_rule⟩
+  | .sendMsg => ⟨_, sendMsg_rule⟩
   | .randu256 => ⟨_, randu_rule⟩
   | .rand => ⟨_, rand_rule⟩
   | .setRand m => ⟨_, setRand_rule m⟩
@@ -125,6 +128,11 @@ def rTonEnv (o : TonEnvInstr) : RuleOf (.tonEnvOp o) :=
   | .getGlobVar => ⟨_, getGlobVar_rule⟩
   | .setGasLimit => ⟨_, setGasLimit_rule⟩
   | o => rStd o
+
+def rDebug (o : DebugInstr) : RuleOf (.debugOp o) := match o with
+  | .strDump => ⟨_, strDump_rule⟩
+  | .dump k => ⟨_, dump_rule k⟩
+  | _ => none' _
 
 def rCrypto (o : CryptoInstr) : RuleOf (.cryptoOp o) :=
   match o with
@@ -403,6 +411,7 @@ noncomputable def rules (i : Instr) : RuleOf i :=
   | .stb r q => match q with | false => ⟨_, stb_rule r⟩ | true => none' _
   | .tonEnvOp o => rTonEnv o
   | .cryptoOp o => rCrypto o
+  | .debugOp o => rDebug o
   | .loadIntVar u p q => match q with | false => ⟨_, loadIntVar_rule u p⟩ | true => none' _
   | .stIntVar u r q => match q with | false => ⟨_, stIntVar_rule u r⟩ | true => none' _
   | .lshift => ⟨_, lshift_rule⟩

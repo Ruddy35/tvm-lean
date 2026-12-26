@@ -787,6 +787,15 @@ def standard_large_rare():
 
 
 @test(full=True)
+def standard_large_sendmsg():
+    # `SENDMSG` tells the fee and sends, or only tells it (sendmsg.tolk): who sends is the owner by one operation and anybody by another, and the one that only
+    # asks for the fee is in no list
+    s = standard("Sendmsg", str(STANDARD / "sendmsg.boc"), large=True)
+    assert not thrown("Sendmsg") and not let_go("Sendmsg") and lists(s)["send"] == {"sender", 0x30000003}, (let_go("Sendmsg"), lists(s))
+    assert s["answers"]["code"] == s["answers"]["owner"] == "proved", s["answers"]
+
+
+@test(full=True)
 def standard_large_try():
     # `try` as the compilers write it (try.tolk: SETCONTCTRMANY, PREPAREDICT, CALLXARGS with a number of results): the sender is known behind it
     s = standard("Try", str(STANDARD / "try.boc"), large=True)

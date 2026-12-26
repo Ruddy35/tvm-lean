@@ -81,6 +81,80 @@ theorem ldVarInt_rule (g : Bool) (k : Nat) : Rule (.cellExt (.ldVarInt g k)) (wL
   · exact main 5 hw
   · exact hw.elim
 
+/-! ## `XLOAD` -/
+
+/-- A library looked for (`VM.loadLibrary`): some cell, or none. -/
+theorem Out.loadLibrary {Γ : Ctx} {x₀ : VmState} {R : Array BitString} {s : SState} {x : VmState} (h : Here Γ x₀ R s x) (hash : BitString)
+    {Q : Option Cell → VmState → Prop} (k : ∀ o y, Here Γ x₀ R s y → Q o y) : Out x₀ R (ExceptT.run (VM.loadLibrary hash) x) Q := by
+  unfold VM.loadLibrary
+  rw [run_get_bind]
+  have hF := LoadFrame.admitLibrary x hash
+  have hN := (VmState.admitLibrary_frame x hash).2
+  generalize x.admitLibrary hash = A at hF hN
+  obtain ⟨y, refused⟩ := A
+  simp only at hF hN
+  have hh : Here Γ x₀ R s y := by
+    obtain ⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩, h10, h11, h12, h13, h14⟩ := h
+    have hm : Γ.mll = none → y.librariesMissed = #[] := fun hn => by rw [(hN (h7.trans hn)).1]; exact h14 hn
+    unfold LoadFrame at hF
+    rw [hF]
+    exact ⟨⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩, h10, h11, h12, h13, hm⟩
+  simp only
+  rw [VM.run_bind, VM.run_set, VM.bindRes_ok]
+  exact Out.ite (fun _ => Out.pure (k _ _ hh)) (fun _ => Out.bind (Out.pure (Out.pure (k _ _ hh))))
+
+/-- `XLOAD`: an ordinary cell is itself; what a library cell stands for is any cell. -/
+def wXload : Wp := fun Γ K _ s => popCellK s.stack fun c l =>
+  (match Nat.ble 5 Γ.lo with
+    | true => c.special = false → K (s.setStack (.cell c :: l))
+    | false => c.special = false ∨ Γ.gv < 5 → K (s.setStack (.cell c :: l))) ∧ (c.special = true → 5 ≤ Γ.gv → ∀ c' : Cell, K (s.setStack (.cell c' :: l)))
+theorem xload_rule : Rule (.cellExt (.xload false)) wXload := by
+  rule_start
+  refine Out.bind (Out.checkUnderflow h ?_)
+  pop_next Out.popCell'
+  intro c l y hw hh
+  rw [run_get_bind]
+  have hg : y.globalVersion = Γ.gv := hh.den.gv
+  have hw : (c.special = false ∨ Γ.gv < 5 → K (s.setStack (.cell c :: l))) ∧ (c.special = true → 5 ≤ Γ.gv → ∀ c' : Cell, K (s.setStack (.cell c' :: l))) := by
+    refine ⟨fun h => ?_, hw.2⟩
+    have hw := hw.1
+    split at hw
+    · rename_i hlo
+      exact hw (h.resolve_right (by have := Nat.le_of_ble_eq_true hlo; have := hΓ.ver; omega))
+    · exact hw h
+  refine Out.ite (fun hv => ?_) (fun hv => ?_)
+  · refine Out.bind (Out.push hh (.cell c) fun hh => ?_)
+    exact Out.pure (hh.next (hK _ (by simp only [setStack_setStack, setStack_stack]; exact hw.1 (.inr (hg ▸ hv)))))
+  · have hv : 5 ≤ Γ.gv := by rw [← hg]; omega
+    have hl : ∀ {Q : Unit → VmState → Prop}, (∀ y, Here Γ x₀ R (s.setStack l) y → Q () y) →
+        Out x₀ R (ExceptT.run (VM.registerCellLoadSpecial c) y) Q := by
+      intro Q k
+      unfold VM.registerCellLoadSpecial
+      rw [VM.run_bind, VM.run_modify, VM.bindRes_ok, run_get_bind]
+      exact Out.ite (fun _ => (hh.load c).err' (e := .outOfGas) (by decide)) (fun _ => Out.pure (k _ (hh.load c)))
+    refine Out.bind (Out.pure ?_)
+    refine Out.bind (hl fun y hh => ?_)
+    have err : ∀ {f : Except Excno Cell → VM Unit}, f (.error .cellUnd) = throw .cellUnd → ∀ y, Here Γ x₀ R (s.setStack l) y →
+        Out x₀ R (ExceptT.run (pure (.error .cellUnd) >>= f) y) (fun _ y => Next Γ x₀ R n y) := by
+      intro f hf y hh
+      refine Out.bind (Out.pure ?_)
+      rw [hf]
+      exact Out.throw hh (by decide)
+    refine Out.ite (fun hc => ?_) (fun hc => ?_)
+    · refine Out.bind (Out.pure ?_)
+      exact Out.pushLast (K := K) hK hh (.cell c) rfl (by simp only [setStack_setStack, setStack_stack]; exact hw.1 (.inl (by simpa using hc)))
+    · have hs : c.special = true := by simpa using hc
+      refine Out.ite (fun _ => err rfl _ hh) (fun _ => ?_)
+      split
+      · refine Out.ite (fun _ => err rfl _ hh) (fun _ => ?_)
+        refine Out.bind (Out.loadLibrary hh _ fun o y hh => ?_)
+        cases o with
+        | none => exact err rfl _ hh
+        | some c' =>
+          refine Out.bind (Out.pure ?_)
+          exact Out.pushLast (K := K) hK hh (.cell c') rfl (by simp only [setStack_setStack, setStack_stack]; exact hw.2 hs hv c')
+      · exact err rfl _ hh
+
 /-! ## `CONDSELCHK` -/
 
 theorem condSelChk_rule : Rule (.contExt .condSelChk) wCondSel := by

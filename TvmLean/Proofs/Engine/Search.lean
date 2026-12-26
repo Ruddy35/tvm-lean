@@ -622,6 +622,8 @@ def atPlace (what : String) (s : Expr) : MetaM Unit := do
   if let some p ← IO.getEnv "ENGINE_AT" then
     if (← placeStr s) == p then trc s!"at the place, {what}: {← stateStr s}"
 
+theorem ordinary_no {c : Cell} (h : c.special = false) (h' : c.special = true) : False := by rw [h] at h'; cases h'
+
 /-- A proof of `False` from the hypothesis `x`, if it is refuted at once: a closed condition, the negation of a
 condition of the path; at a fork also by linear arithmetic. -/
 def refuted? (x : Expr) (fork : Bool := false) : MetaM (Option Expr) := do
@@ -631,6 +633,8 @@ def refuted? (x : Expr) (fork : Bool := false) : MetaM (Option Expr) := do
       if d.isImplementationDetail || d.toExpr == x then continue
       if ty.isAppOfArity ``Not 1 && d.type == ty.appArg! then return some (mkApp x d.toExpr)
       if d.type.isAppOfArity ``Not 1 && d.type.appArg! == ty then return some (mkApp d.toExpr x)
+    if let some (_, a, b) := ty.eq? then if a.isAppOfArity ``Cell.special 1 && b.isConstOf ``Bool.true then
+      return (← ordinary? a.appArg!).map fun h => mkApp3 (mkConst ``ordinary_no) a.appArg! h x
     if fork && ty.sizeWithoutSharing < 1000 then
       let t0 ← IO.monoMsNow
       let r ← Check.omegaLinked? (mkConst ``False) #[x]
