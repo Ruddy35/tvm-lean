@@ -275,7 +275,7 @@ and its budget»); случаи на обеих сторонах каждой г
 
 ### 1.17. Открытые расхождения закрыты (2026-12-25)
 
-Находки 19–22 в `docs/audit/reading.md`.
+Находки 19–23 в `docs/audit/reading.md`.
 
 | Файл | Что изменено | Основание в C++ |
 |---|---|---|
@@ -284,8 +284,10 @@ and its budget»); случаи на обеих сторонах каждой г
 | `Transaction/ConfigAborts.lean` (`Reader.accountRecord`, `Config.fetchAborts`) | **ошибка:** счёт, который не распаковывается, — ошибка раньше испорченного параметра 31. Случаи — `special31/*` | emulator-extern.cpp:149, 169, 247, 263 |
 | `Transaction/Config.lean` (`Config.decode`) | **ошибка:** `capabilities` от 2^63 отрицательны, их нет. Случаи — `config/p8-capabilities/*` | `Config::capabilities_`, `has_capability` (mc-config.h:595, 617-628) |
 | `Transaction/Emulate.lean` (`emulate`, `emulateTickTock`) | порядок ошибок: конфигурация разбирается до чтения библиотек, сообщения и счёта из BOC, так что испорченная конфигурация — раньше их уровня. Случаи — `abort/config-first/*` | `transaction_emulator_create`, `transaction_emulator_emulate_transaction` (emulator-extern.cpp:69, 112-122) |
+| `Transaction/Action.lean` (`Tx.bouncePhaseRun`) | порядок: валюты вычитаются из баланса (испорченный словарь обрывает C++) до проверки, что сбор помещается. Случаи — `abort/bounce-extra` | `prepare_bounce_phase` (transaction.cpp:3466, 3478) |
 
-Новая сверка: `tvm-lean-tests --shape` — случайные словари, прочитанные с чужой длиной ключа.
+Новые сверки: `tvm-lean-tests --shape` — случайные словари, прочитанные с чужой длиной ключа, и повреждённые; `--digits` — целые у границ цифр
+`BigInt`. Каких ветвей C++ не берёт ни один вход — `docs/audit/coverage-cpp.md`.
 
 ## 2. Тотальность (поведение не меняется)
 
@@ -419,8 +421,6 @@ VM фазы исполнения строится функциями `computePha
    только потому, что `max_library_loads` уже исчерпан.
 4. Криптография — на Lean (раздел 1.4); внешних функций нет.
 5. Фазы транзакции (раздел 4): split/merge (нет оракула).
-6. Покрытие ветвей C++ при сверке (`gcov`): замер кода исполнения и `transaction.cpp` есть
-   (`docs/coverage/README.md`), непокрытое разобрано; повторить замер `transaction.cpp` со случаями
-   `Tests/Tx/Coverage.lean`.
+6. Покрытие ветвей C++ при сверке (`gcov`): замер всех видов сверки на всех версиях — `docs/audit/coverage-cpp.md`; не взятое разобрано построчно.
 7. Поле `savedC0` обычного продолжения (`Continuation.ordinary`) больше не читается семантикой и
    всегда `quit 0`: удалить (механическая правка ~400 мест).
