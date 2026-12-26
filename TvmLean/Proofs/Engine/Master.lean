@@ -3,6 +3,7 @@ import TvmLean.Proofs.Engine.Whose
 import TvmLean.Proofs.Engine.Money
 import TvmLean.Proofs.Engine.Words
 import TvmLean.Proofs.Engine.Siblings
+import TvmLean.Proofs.Engine.Answers
 import TvmLean.Proofs.Check.Rules
 import TvmLean.Proofs.Check.Standard
 
@@ -252,7 +253,7 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
   let body ← whnfR (e.getArg! 4)
   let mut cells := #[(msg, "msg"), (mkApp (mkConst ``Slice.cell) body, "body")]
   if let (``KeepsActs, #[_, A, _]) := goal.getAppFnArgs then
-    if let some w := A.find? (·.isAppOf ``Tx.Guarded) then cells := cells.push (w.getArg! 7, "data")
+    if let some w := A.find? (·.isAppOf ``Tx.Guarded) then cells := cells.push (w.getArg! 8, "data")
   let facts : MetaM (Array Expr) := do
     unless ← listMasters do return #[]
     return ((← masterFacts cache old cells e src body).filterMap fun f => if positive f.2 then some (mkStrLit f.2) else none).qsort Expr.lt
@@ -267,6 +268,7 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
         if (← IO.getEnv "ENGINE_MASTERS") == some "2" then logLine s!"[sibling] {((← e.toMessageData.toString).take 1500)}"
         return none }
   let carried ← IO.mkRef false
+  let answered ← IO.mkRef false
   -- the message sent that is asked of, in words
   let sent ← IO.mkRef Json.null
   let described ← IO.mkRef ({} : Std.HashMap Expr Json)
@@ -320,12 +322,13 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
         let (w, l) ← Check.timed "whose" (whoOf A h)
         who := who ++ w
         if either.isEmpty then either := l
-    -- which of the lists `D`, `S`, `K`, `T` of `Tx.Guarded` it is for: that run is with `[.op 1]`, `[.op 2]`, `[.op 3]`, `[.op 4]`
+    -- which of the lists `D`, `S`, `K`, `T`, `B` of `Tx.Guarded` it is for: that run is with `[.op 1]`, `[.op 2]`, `[.op 3]`, `[.op 4]`, `[.op 5]`
     let what := match (p.getArg! 0).find? (·.isAppOfArity ``Tx.Who.op 1) with
-      | some w => match w.appArg!.nat? with | some 1 => "data" | some 2 => "send" | some 3 => "code" | _ => "more"
+      | some w => match w.appArg!.nat? with | some 1 => "data" | some 2 => "send" | some 3 => "code" | some 5 => "back" | _ => "more"
       | none => "?"
     let stays ← staysNow.get
     let carries ← carried.get
+    let back ← answered.get
     let words ← sent.get
     let new ← if what == "data" then dataJson A body (← newDataNow.get) else pure Json.null
     let free ← freeNow.get
@@ -333,7 +336,7 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
       ("kind", kindStr e),
       ("who", Json.arr (who.filterMap whoJson)), ("either", Json.arr (either.map fun l => Json.arr (l.filterMap whoJson))), ("facts", toJson (facts.map (·.2))), ("place", ← place.get)] |>.mergeObj <|
       Json.mkObj (match free with | some why => (match why with | (w, at') => [("free", Json.str (if at' == "" then w else s!"{w}, at {at'}")), ("stop", Json.str at')]) | none => []) |>.mergeObj <|
-      Json.mkObj (if what == "data" then [("stays", if free.isSome then Json.null else stays), ("new", if free.isSome then Json.null else new)] else if what == "send" then [("carries", toJson carries), ("sent", words)] else [])
+      Json.mkObj (if what == "data" then [("stays", if free.isSome then Json.null else stays), ("new", if free.isSome then Json.null else new)] else if what == "send" then [("carries", toJson carries), ("answers", toJson back), ("sent", words)] else [])
     let line := s!"[masters] {j.compress}"
     unless (← said.get).contains line do
       said.modify (·.insert line)
@@ -348,11 +351,13 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
           if d.isImplementationDetail || old.contains d.fvarId || !(← isProp d.type) || d.type.sizeWithoutSharing > 400 then continue
           logLine s!"    [hyp] {((← ppExpr d.type).pretty 1000000).take 600}"
     return some (← mkSorry p false)
-  -- of a message sent: told by one of `S`; and by one of `T`, or it carries no more than came
+  -- of a message sent: told by one of `S`; by one of `B`, or it goes back to whoever wrote; by one of `T`, or it carries no more than came
   let value ← whnfR (e.getArg! 5)
   let prove (p : Expr) : MetaM (Option Expr) := do
     let p ← instantiateMVars p
-    let (``And, #[a, b]) := p.getAppFnArgs | reserved? p told
+    let (``And, #[a, ab]) := p.getAppFnArgs | reserved? p told
+    let (``And, #[r, b]) := ab.getAppFnArgs | told p
+    let (``Or, #[u, w]) := r.getAppFnArgs | told p
     let (``Or, #[t, c]) := b.getAppFnArgs | told p
     let (``Or, #[held, c']) := c.getAppFnArgs | told p
     let (``Tx.Carries, #[_, mode, msg]) := c'.getAppFnArgs | told p
@@ -360,6 +365,9 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
       let some (_, l, r) := held.eq? | return none
       if l == r then return some (mkApp3 (mkConst ``Or.inr) t c (mkApp3 (mkConst ``Or.inl) held c' (← mkEqRefl l)))
       return (← once (mkApp2 (mkConst ``Tx.Carries) mode msg) do Check.timed "carries" (carriesBy (← about).header? e value mode msg)).map fun h => mkApp3 (mkConst ``Or.inr) t c (mkApp3 (mkConst ``Or.inr) held c' h)
+    let answers : MetaM (Option Expr) := do
+      return (← once w do Check.timed "answers" (answersBy (← about) mode msg)).map (mkApp3 (mkConst ``Or.inr) u w)
+    let elsewhere : MetaM (Option Expr) := do return (← told u).map (mkApp3 (mkConst ``Or.inl) u w)
     let more : MetaM (Option Expr) := do return (← told t).map (mkApp3 (mkConst ``Or.inl) t c)
     let hb? ← if ← listMasters then do
         let h ← carries
@@ -379,8 +387,17 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
         let h ← more
         if h.isSome then pure h else carries
     let some hb := hb? | return none
+    -- (what is needed of the message itself is asked first where nobody has to be named for it)
+    let hr? ← if ← listMasters then do
+        let h ← answers
+        answered.set h.isSome
+        if h.isSome then pure h else elsewhere
+      else do
+        let h ← elsewhere
+        if h.isSome then pure h else answers
+    let some hr := hr? | return none
     let some ha ← told a | return none
-    return some (mkApp4 (mkConst ``And.intro) a b ha hb)
+    return some (mkApp4 (mkConst ``And.intro) a ab ha (mkApp4 (mkConst ``And.intro) r b hr hb))
   return (prove, facts)
 
 end TvmLean.Engine

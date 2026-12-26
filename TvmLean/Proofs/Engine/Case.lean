@@ -66,7 +66,7 @@ def stackElems (a : Expr) (fuel : Nat := 1000) : MetaM (Array Expr) := do
     if a' != a then return ← stackElems a' fuel
     throwError "engine: the stack is not written out: {a}"
 
-/-- What the rule `Tx.Guarded` a context `Γ` asks for is about: `k`, `F`, `M`, `D`, `S`, `T`, `K`, `e`, the data `old`. -/
+/-- What the rule `Tx.Guarded` a context `Γ` asks for is about: `k`, `F`, `M`, `D`, `S`, `T`, `K`, `B`, `e`, the data `old`. -/
 def guard? (Γ : Expr) : Option (Array Expr) := do
   guard (Γ.isAppOf ``keepsActsCtx)
   let .lam _ _ (.lam _ _ b _) _ := Γ.getArg! 1 | none
@@ -74,8 +74,8 @@ def guard? (Γ : Expr) : Option (Array Expr) := do
   let a := a.headBeta
   let r := r.headBeta
   guard (a.isAppOfArity ``Acts 2 && a.appArg! == .bvar 0 && !a.appFn!.hasLooseBVars)
-  guard (r.isAppOfArity ``Tx.Guarded 10 && r.appArg! == .bvar 0 && r.appFn!.appArg! == .bvar 1 && !r.appFn!.appFn!.hasLooseBVars)
-  return #[a.appFn!.appArg!] ++ r.getAppArgs[0:8].toArray
+  guard (r.isAppOfArity ``Tx.Guarded 11 && r.appArg! == .bvar 0 && r.appFn!.appArg! == .bvar 1 && !r.appFn!.appFn!.hasLooseBVars)
+  return #[a.appFn!.appArg!] ++ r.getAppArgs[0:9].toArray
 
 /-- An amount of the transaction itself (its balance, the value of the message), or a sum of a few: the same on every path. -/
 def envAmount (e : Expr) (fuel : Nat := 2) : Bool :=
@@ -102,12 +102,12 @@ def guardStays (v : Expr) : Bool :=
   | (``SVal.tuple, _) => false
   | _ => true
 
-/-- What the context `Γ` asks of the action list, if that is `SafeActs`, `Acts K` or `GuardActs S K e old` whatever the data are. -/
+/-- What the context `Γ` asks of the action list, if that is `SafeActs`, `Acts K` or `GuardActs S T K B e old` whatever the data are. -/
 def actsPred? (Γ : Expr) : MetaM (Option Expr) := do
   if Γ.isAppOf ``keepsCtx then return some (mkConst ``SafeActs)
   if let some a := guard? Γ then
     -- `GuardActs`, unfolded
-    let some A ← delta? (mkAppN (mkConst ``GuardActs) #[a[4]!, a[5]!, a[6]!, a[7]!, a[8]!]) | return none
+    let some A ← delta? (mkAppN (mkConst ``GuardActs) #[a[4]!, a[5]!, a[6]!, a[7]!, a[8]!, a[9]!]) | return none
     return some A
   unless Γ.isAppOf ``keepsActsCtx do return none
   let .lam _ _ (.lam _ _ b _) _ := Γ.getArg! 1 | return none
@@ -194,7 +194,7 @@ def engineCore (S : Solver) : TacticM Bool := withMainContext do
   let acts? ← actsPred? Γ
   let data? := acts?.map fun _ => match guard? Γ with
     | some a =>
-      let q := .lam `c (mkConst ``Cell) (mkAppN (mkConst ``GuardData) #[mkConst ``Ordinary, a[1]!, a[2]!, a[3]!, a[7]!, a[8]!, .bvar 0]) .default
+      let q := .lam `c (mkConst ``Cell) (mkAppN (mkConst ``GuardData) #[mkConst ``Ordinary, a[1]!, a[2]!, a[3]!, a[8]!, a[9]!, .bvar 0]) .default
       (q, fun _ h => h)
     | none =>
       let q := .lam `c (mkConst ``Cell) (mkApp (Γ.getArg! 0) (mkApp2 (mkConst ``Option.some [0]) (mkConst ``Cell) (.bvar 0))) .default
@@ -213,7 +213,7 @@ def engineCore (S : Solver) : TacticM Bool := withMainContext do
   kindDeadline.set none
   if let some a := guard? Γ then
     if let some d := (← IO.getEnv "CONTRACT_CHECK_DEADLINE").bind (·.toNat?) then
-      unless kindStr a[7]! == "int" do kindDeadline.set (some (now + (d - now) * 30 / 100))
+      unless kindStr a[8]! == "int" do kindDeadline.set (some (now + (d - now) * 30 / 100))
   -- (for the tests: the milliseconds each kind has)
   if let some ms := (← IO.getEnv "ENGINE_KIND_MS").bind (·.toNat?) then kindDeadline.set (some (now + ms))
   let ok ← g1.withContext do solveAll S [{ goal := g1, cx := { cx with n := .fvar x }, kind := .later }] searchFuel
@@ -333,33 +333,34 @@ initialize freeNow : IO.Ref (Option (String × String)) ← IO.mkRef none
 def freeArgs? (prove : Expr → MetaM (Option Expr)) (why at' : String) (P : Expr) (a : Array Expr) : MetaM (Option (Array Expr)) := do
   freeNow.set (some (why, at'))
   try
-    let told (l : Expr) : MetaM (Option Expr) := prove (mkApp3 (mkConst ``Tx.Authorised) l a[7]! a[8]!)
+    let told (l : Expr) : MetaM (Option Expr) := prove (mkApp3 (mkConst ``Tx.Authorised) l a[8]! a[9]!)
     let some hD ← told a[3]! | return none
     let some hS ← told a[4]! | return none
     let some hT ← told a[5]! | return none
     let some hK ← told a[6]! | return none
+    let some hB ← told a[7]! | return none
     let place := mkConst ``Tx.Place
     let member (x : Expr) : MetaM Expr := mkAppM ``Membership.mem #[a[1]!, x]
     let hM ← withLocalDeclD `x place fun x => do withLocalDeclD `hx (← member x) fun hx => do
-      if a[1]!.isAppOf ``List.nil then return some (← mkLambdaFVars #[x, hx] (← mkFalseElim (mkApp3 (mkConst ``Tx.Authorised) a[2]! a[7]! a[8]!)
+      if a[1]!.isAppOf ``List.nil then return some (← mkLambdaFVars #[x, hx] (← mkFalseElim (mkApp3 (mkConst ``Tx.Authorised) a[2]! a[8]! a[9]!)
         (← mkAppM ``List.not_mem_nil #[hx])))
       (← told a[2]!).mapM (mkLambdaFVars #[x, hx] ·)
     let some hM := hM | return none
-    return some #[holds P (mkApp (mkConst ``Option [0]) (mkConst ``Cell)), holds a[0]! (mkConst ``Cell), hM, hD, hS, hT, hK]
+    return some #[holds P (mkApp (mkConst ``Option [0]) (mkConst ``Cell)), holds a[0]! (mkConst ``Cell), hM, hD, hS, hT, hK, hB]
   finally freeNow.set none
 
 /-- What the rule `Tx.Guarded` asks of the data `c4` (`GuardData`): the proof, or what is not shown. -/
 def guardData? (shown? : Expr → MetaM (Option Expr)) (prove : Expr → MetaM (Option Expr)) (a : Array Expr) (c4 : Expr) : TacticM (Except String Expr) := do
   let P := mkConst ``Ordinary
-  let old := a[8]!
-  let guarded := mkAppN (mkConst ``GuardData) #[P, a[1]!, a[2]!, a[3]!, a[7]!, old, c4]
+  let old := a[9]!
+  let guarded := mkAppN (mkConst ``GuardData) #[P, a[1]!, a[2]!, a[3]!, a[8]!, old, c4]
   let some4 := mkApp2 (mkConst ``Option.some [0]) (mkConst ``Cell) c4
   ExceptT.run (m := TacticM) do
     if let some d := (← getLCtx).findDecl? fun d => if !d.isImplementationDetail && d.type == guarded then some d.toExpr else none then return d
     let some hp ← shown? (mkApp P some4) | throwThe String "the data may be no ordinary cell"
     let same ← mkEq c4 old
-    let auth := mkApp3 (mkConst ``Tx.Authorised) a[3]! a[7]! old
-    let some hf ← fieldsKept? prove a[1]! (mkApp3 (mkConst ``Tx.Authorised) a[2]! a[7]! old) old c4 | throwThe String "a field changed without a master"
+    let auth := mkApp3 (mkConst ``Tx.Authorised) a[3]! a[8]! old
+    let some hf ← fieldsKept? prove a[1]! (mkApp3 (mkConst ``Tx.Authorised) a[2]! a[8]! old) old c4 | throwThe String "a field changed without a master"
     let some hd ← if c4 == old then pure (some (mkApp3 (mkConst ``Or.inl) same auth (← mkEqRefl c4)))
         else (← prove auth).mapM fun h => pure (mkApp3 (mkConst ``Or.inr) same auth h) | throwThe String "new data without a master"
     let hr := mkApp4 (mkConst ``And.intro) (← inferType hf) (mkOr same auth) hf hd
@@ -374,7 +375,7 @@ def closeEnd (prove : Expr → MetaM (Option Expr)) (S SH : Check.StepSimp) (all
   if ty.isAppOfArity ``GuardData 7 then
     let a := ty.getAppArgs
     let none' := mkConst ``Tx.Who.anybody
-    match ← guardData? shown? prove #[none', a[1]!, a[2]!, a[3]!, none', none', none', a[4]!, a[5]!] a[6]! with
+    match ← guardData? shown? prove #[none', a[1]!, a[2]!, a[3]!, none', none', none', none', a[4]!, a[5]!] a[6]! with
     | .ok h => g.assign h; return none
     | .error why => return some m!"  path: {Check.notShown}the data at the head of a loop: {why}"
   let commit := ty.isAppOf ``AtCom
@@ -394,7 +395,7 @@ def closeEnd (prove : Expr → MetaM (Option Expr)) (S SH : Check.StepSimp) (all
   -- the rule of the masters: the data as they were, or told by one of them
   if let some a := guard? (ty.getArg! 0) then
     let P := Γargs[0]!
-    let what := s!"{if commit then "a COMMIT" else "a normal exit"} {← didStr (a[8]!) c4 c5}"
+    let what := s!"{if commit then "a COMMIT" else "a normal exit"} {← didStr (a[9]!) c4 c5}"
     let free (why : String) : TacticM (Option MessageData) := do
       let some hs ← freeArgs? prove why "" P a | return some m!"  path: {Check.notShown}{what}: {why}"
       g.assign (mkAppN (mkConst (if commit then ``atCom_free else ``atEnd_free)) (#[P] ++ a ++ targs[2:].toArray ++ hs))
@@ -661,7 +662,7 @@ def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
     let old := (← g₁.withContext getLCtx).getFVarIds.foldl (·.insert ·) ({} : Std.HashSet FVarId)
     let (prove, facts) ← g₁.withContext do prover SH old (← instantiateMVars (← g₁.getType))
     -- the rule for large codes, whose runs may be let go of
-    let guarded? := (← instantiateMVars (← g₁.getType)).find? (·.isAppOfArity ``Tx.Guarded 10)
+    let guarded? := (← instantiateMVars (← g₁.getType)).find? (·.isAppOfArity ``Tx.Guarded 11)
     -- a run told by one who may do anything need not be followed
     let letGo (why : String) (_ : Cx) (g : MVarId) : TacticM Bool := do
       let t ← instantiateMVars (← g.getType)
@@ -679,7 +680,7 @@ def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
       eager := (← IO.getEnv "ENGINE_MASTERS").isSome
       told := ← IO.mkRef {}
       free := guarded?.isSome
-      known := ← knownFree (guarded?.map (·.getArg! 6))
+      known := ← knownFree (guarded?.map (·.getArg! 7))
       finish := fun soon _ g => do
         let t0 ← IO.monoMsNow
         let r ← if soon then boundedTac 2000 (closeEnd prove S SH all old g args.elemsAndSeps) m!"  path: given up" else

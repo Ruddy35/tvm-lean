@@ -129,36 +129,47 @@ end ActsBy
 brought (`Tx.carries_of`, TvmLean/Proofs/Tx/Carries.lean). -/
 def Tx.Carries (e : Env) (mode : Nat) (msg : Cell) : Prop := ∀ o, SentAs e mode msg o → o.value.grams ≤ e.value
 
+/-- `Answers e mode msg`: whatever the action phase makes of the message `msg` sent with the mode `mode`, it goes back to whoever wrote: to the address the internal message
+of `e` came from, as the action phase writes it (`destAs`: the same bits, but for an `addr_var` that fits an `addr_std`, written so, and an anycast, whose prefix
+becomes the account's own). -/
+def Tx.Answers (e : Env) (mode : Nat) (msg : Cell) : Prop := e.kind = .internal ∧ ∀ o, SentAs e mode msg o → o.external = false ∧ o.dest = destAs e.addr e.sender
+
 namespace Tx
+
+/-- **Not told by an authorised message, the contract only answers**: whatever it sends goes back to whoever wrote (`Answers`). -/
+def AnswersBy (who : List Who) (e : Env) (old _new actions : Cell) : Prop :=
+  ∀ o, Sent e actions o → Authorised who e old ∨ (e.kind = .internal ∧ o.external = false ∧ o.dest = destAs e.addr e.sender)
 
 /-- **What a transaction may do without one of its masters**: nothing. The data change only told by one of `D`, a message leaves only told by
 one of `S`, a code comes only from one of `K` (`ActsBy`); and of the data the fields `F` change only told by one of `M`; and told by none of `T` the
 contract sends one message at most, which carries no more than came
-(by what is written in it, or because the contract has reserved the balance it had before).
+(by what is written in it, or because the contract has reserved the balance it had before); and told by none of `B` it only answers whoever wrote.
 
 Of data that are an ordinary cell, and they stay one but told by one of `K` (a new code that runs at once may do anything with them): of a library cell or a
 Merkle proof in their place nothing is said. What `contract-check --standard` proves of a contract too large for its paths to be
 followed one by one. -/
-def Guarded (F : List Place) (M D S T K : List Who) (e : Env) (old new actions : Cell) : Prop :=
+def Guarded (F : List Place) (M D S T K B : List Who) (e : Env) (old new actions : Cell) : Prop :=
   old.special = false → (new.special = false ∨ Authorised K e old) ∧ (∀ s ∈ F, s.Same new old ∨ Authorised M e old) ∧ (new = old ∨ Authorised D e old) ∧
-    ActsBy (fun held mode msg => Authorised S e old ∧ (Authorised T e old ∨ held = true ∨ Carries e mode msg)) (fun _ => Authorised K e old) (Authorised T e old)
+    ActsBy (fun held mode msg => Authorised S e old ∧ (Authorised B e old ∨ Answers e mode msg) ∧ (Authorised T e old ∨ held = true ∨ Carries e mode msg)) (fun _ => Authorised K e old) (Authorised T e old)
       (e.balance ≤ e.value + ·) false true actions
 
-variable {F : List Place} {M D S T K : List Who} {e : Env} {old new actions : Cell}
+variable {F : List Place} {M D S T K B : List Who} {e : Env} {old new actions : Cell}
 
 variable (ho : old.special = false)
 include ho
 
-theorem Guarded.dataKept (h : Guarded F M D S T K e old new actions) : DataKept D e old new actions := (h ho).2.2.1
-theorem Guarded.fieldKept (h : Guarded F M D S T K e old new actions) {s : Place} (hs : s ∈ F) : FieldKept s M e old new actions := (h ho).2.1 s hs
-theorem Guarded.sendsBy (h : Guarded F M D S T K e old new actions) : SendsBy S e old new actions :=
+theorem Guarded.dataKept (h : Guarded F M D S T K B e old new actions) : DataKept D e old new actions := (h ho).2.2.1
+theorem Guarded.fieldKept (h : Guarded F M D S T K B e old new actions) {s : Place} (hs : s ∈ F) : FieldKept s M e old new actions := (h ho).2.1 s hs
+theorem Guarded.sendsBy (h : Guarded F M D S T K B e old new actions) : SendsBy S e old new actions :=
   fun _ ⟨mode, msg, prev, h', _⟩ => ((h ho).2.2.2.of_send mode msg prev h').elim fun _ h => h.1.1
-theorem Guarded.codeBy (h : Guarded F M D S T K e old new actions) : CodeBy K e old new actions :=
+theorem Guarded.codeBy (h : Guarded F M D S T K B e old new actions) : CodeBy K e old new actions :=
   fun ⟨c, hc⟩ => (h ho).2.2.2.of_setCode c hc
-theorem Guarded.sendsWithin (h : Guarded F M D S T K e old new actions) : SendsWithin T e old new actions :=
+theorem Guarded.sendsWithin (h : Guarded F M D S T K B e old new actions) : SendsWithin T e old new actions :=
   fun o ⟨mode, msg, prev, h', hs, hw⟩ => ((h ho).2.2.2.of_send mode msg prev h').elim fun _ h =>
-    h.1.2.imp id fun hc => hc.elim (fun hr => hw.of_holds (h.2 hr)) (· o hs)
-theorem Guarded.sendsOnce (h : Guarded F M D S T K e old new actions) : SendsOnce T e old new actions :=
+    h.1.2.2.imp id fun hc => hc.elim (fun hr => hw.of_holds (h.2 hr)) (· o hs)
+theorem Guarded.answersBy (h : Guarded F M D S T K B e old new actions) : AnswersBy B e old new actions :=
+  fun o ⟨mode, msg, prev, h', hs, _⟩ => ((h ho).2.2.2.of_send mode msg prev h').elim fun _ h => h.1.2.1.imp id fun ha => ⟨ha.1, ha.2 o hs⟩
+theorem Guarded.sendsOnce (h : Guarded F M D S T K B e old new actions) : SendsOnce T e old new actions :=
   (h ho).2.2.2.few.symm.imp (·.2) id
 
 end Tx

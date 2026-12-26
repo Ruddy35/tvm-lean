@@ -84,56 +84,56 @@ def GuardData (P : Option Cell → Prop) (F : List Tx.Place) (M D : List Tx.Who)
   P (some c4) ∧ (∀ s ∈ F, s.Same c4 old ∨ Tx.Authorised M e old) ∧ (c4 = old ∨ Tx.Authorised D e old)
 
 /-- What it asks of the actions. -/
-abbrev GuardActs (S T K : List Tx.Who) (e : Tx.Env) (old : Cell) : Cell → Prop :=
-  ActsBy (fun held mode msg => Tx.Authorised S e old ∧ (Tx.Authorised T e old ∨ held = true ∨ Tx.Carries e mode msg)) (fun _ => Tx.Authorised K e old)
+abbrev GuardActs (S T K B : List Tx.Who) (e : Tx.Env) (old : Cell) : Cell → Prop :=
+  ActsBy (fun held mode msg => Tx.Authorised S e old ∧ (Tx.Authorised B e old ∨ Tx.Answers e mode msg) ∧ (Tx.Authorised T e old ∨ held = true ∨ Tx.Carries e mode msg)) (fun _ => Tx.Authorised K e old)
     (Tx.Authorised T e old) (e.balance ≤ e.value + ·) false true
 
 /-- What a run with the rule has to end with, for codes of which nothing is asked (`k`). -/
-abbrev GuardEnd (k : Cell → Prop) (F : List Tx.Place) (M D S T K : List Tx.Who) (e : Tx.Env) (old : Cell) : Cell → Cell → Prop :=
-  fun c4 c5 => Acts k c5 ∧ Tx.Guarded F M D S T K e old c4 c5
+abbrev GuardEnd (k : Cell → Prop) (F : List Tx.Place) (M D S T K B : List Tx.Who) (e : Tx.Env) (old : Cell) : Cell → Cell → Prop :=
+  fun c4 c5 => Acts k c5 ∧ Tx.Guarded F M D S T K B e old c4 c5
 
 /-- The data are an ordinary cell. -/
 def Ordinary (d : Option Cell) : Prop := (d.getD Cell.empty).special = false
 
 section
-variable {P : Option Cell → Prop} {k : Cell → Prop} {F : List Tx.Place} {M D S T K : List Tx.Who} {e : Tx.Env} {old : Cell} {gv lo : Nat} {libs : Array Cell}
+variable {P : Option Cell → Prop} {k : Cell → Prop} {F : List Tx.Place} {M D S T K B : List Tx.Who} {e : Tx.Env} {old : Cell} {gv lo : Nat} {libs : Array Cell}
   {mll : Option Nat}
 
-theorem guardEnd_of (hk : ∀ c, k c) {c4 c5 : Cell} (h5 : GuardActs S T K e old c5) (h4 : GuardData Ordinary F M D e old c4) :
-    GuardEnd k F M D S T K e old c4 c5 := ⟨.any hk, fun _ => ⟨.inl h4.1, h4.2.1, h4.2.2, h5⟩⟩
+theorem guardEnd_of (hk : ∀ c, k c) {c4 c5 : Cell} (h5 : GuardActs S T K B e old c5) (h4 : GuardData Ordinary F M D e old c4) :
+    GuardEnd k F M D S T K B e old c4 c5 := ⟨.any hk, fun _ => ⟨.inl h4.1, h4.2.1, h4.2.2, h5⟩⟩
 
-theorem atEnd_guard {ec : Int} {c4 c5 : Cell} (hP : ∀ d, P d) (hk : ∀ c, k c) (h5 : GuardActs S T K e old c5) (h4 : GuardData Ordinary F M D e old c4) :
-    AtEnd (keepsActsCtx P (GuardEnd k F M D S T K e old) gv lo libs mll) ec c4 c5 := ⟨hP _, guardEnd_of hk h5 h4⟩
+theorem atEnd_guard {ec : Int} {c4 c5 : Cell} (hP : ∀ d, P d) (hk : ∀ c, k c) (h5 : GuardActs S T K B e old c5) (h4 : GuardData Ordinary F M D e old c4) :
+    AtEnd (keepsActsCtx P (GuardEnd k F M D S T K B e old) gv lo libs mll) ec c4 c5 := ⟨hP _, guardEnd_of hk h5 h4⟩
 
-theorem atCom_guard {c4 c5 : Cell} (hP : ∀ d, P d) (hk : ∀ c, k c) (h5 : GuardActs S T K e old c5) (h4 : GuardData Ordinary F M D e old c4) :
-    AtCom (keepsActsCtx P (GuardEnd k F M D S T K e old) gv lo libs mll) c4 c5 := ⟨hP _, guardEnd_of hk h5 h4⟩
+theorem atCom_guard {c4 c5 : Cell} (hP : ∀ d, P d) (hk : ∀ c, k c) (h5 : GuardActs S T K B e old c5) (h4 : GuardData Ordinary F M D e old c4) :
+    AtCom (keepsActsCtx P (GuardEnd k F M D S T K B e old) gv lo libs mll) c4 c5 := ⟨hP _, guardEnd_of hk h5 h4⟩
 
 /-- **A run that need not be followed**: told by one of each list whatever it does is allowed (a new code that runs at once, an instruction the engine does not
 know). -/
 theorem later_free {n : Nat} {s : SState} (hP : ∀ d, P d) (hk : ∀ c, k c) (hM : ∀ x ∈ F, Tx.Authorised M e old) (hD : Tx.Authorised D e old)
-    (hS : Tx.Authorised S e old) (hT : Tx.Authorised T e old) (hK : Tx.Authorised K e old) :
-    Later (keepsActsCtx P (GuardEnd k F M D S T K e old) gv lo libs mll) n s :=
-  ⟨fun _ _ _ _ _ _ _ => ⟨hP _, .any hk, fun _ => ⟨.inr hK, fun x hx => .inr (hM x hx), .inr hD, .any (fun _ _ _ => ⟨hS, .inl hT⟩) (fun _ => hK) hT⟩⟩⟩
+    (hS : Tx.Authorised S e old) (hT : Tx.Authorised T e old) (hK : Tx.Authorised K e old) (hB : Tx.Authorised B e old) :
+    Later (keepsActsCtx P (GuardEnd k F M D S T K B e old) gv lo libs mll) n s :=
+  ⟨fun _ _ _ _ _ _ _ => ⟨hP _, .any hk, fun _ => ⟨.inr hK, fun x hx => .inr (hM x hx), .inr hD, .any (fun _ _ _ => ⟨hS, .inl hB, .inl hT⟩) (fun _ => hK) hT⟩⟩⟩
 
 /-- As `later_free`, of the end of a run. -/
 theorem atEnd_free {ec : Int} {c4 c5 : Cell} (hP : ∀ d, P d) (hk : ∀ c, k c) (hM : ∀ x ∈ F, Tx.Authorised M e old) (hD : Tx.Authorised D e old)
-    (hS : Tx.Authorised S e old) (hT : Tx.Authorised T e old) (hK : Tx.Authorised K e old) :
-    AtEnd (keepsActsCtx P (GuardEnd k F M D S T K e old) gv lo libs mll) ec c4 c5 :=
-  ⟨hP _, .any hk, fun _ => ⟨.inr hK, fun x hx => .inr (hM x hx), .inr hD, .any (fun _ _ _ => ⟨hS, .inl hT⟩) (fun _ => hK) hT⟩⟩
+    (hS : Tx.Authorised S e old) (hT : Tx.Authorised T e old) (hK : Tx.Authorised K e old) (hB : Tx.Authorised B e old) :
+    AtEnd (keepsActsCtx P (GuardEnd k F M D S T K B e old) gv lo libs mll) ec c4 c5 :=
+  ⟨hP _, .any hk, fun _ => ⟨.inr hK, fun x hx => .inr (hM x hx), .inr hD, .any (fun _ _ _ => ⟨hS, .inl hB, .inl hT⟩) (fun _ => hK) hT⟩⟩
 
 theorem atCom_free {c4 c5 : Cell} (hP : ∀ d, P d) (hk : ∀ c, k c) (hM : ∀ x ∈ F, Tx.Authorised M e old) (hD : Tx.Authorised D e old)
-    (hS : Tx.Authorised S e old) (hT : Tx.Authorised T e old) (hK : Tx.Authorised K e old) :
-    AtCom (keepsActsCtx P (GuardEnd k F M D S T K e old) gv lo libs mll) c4 c5 :=
-  ⟨hP _, .any hk, fun _ => ⟨.inr hK, fun x hx => .inr (hM x hx), .inr hD, .any (fun _ _ _ => ⟨hS, .inl hT⟩) (fun _ => hK) hT⟩⟩
+    (hS : Tx.Authorised S e old) (hT : Tx.Authorised T e old) (hK : Tx.Authorised K e old) (hB : Tx.Authorised B e old) :
+    AtCom (keepsActsCtx P (GuardEnd k F M D S T K B e old) gv lo libs mll) c4 c5 :=
+  ⟨hP _, .any hk, fun _ => ⟨.inr hK, fun x hx => .inr (hM x hx), .inr hD, .any (fun _ _ _ => ⟨hS, .inl hB, .inl hT⟩) (fun _ => hK) hT⟩⟩
 
 /-- As `later_free`, of all the runs of a kind. -/
 theorem keeps_free {r : StepResult} (hP : ∀ d, P d) (hk : ∀ c, k c) (hM : ∀ x ∈ F, Tx.Authorised M e old) (hD : Tx.Authorised D e old)
-    (hS : Tx.Authorised S e old) (hT : Tx.Authorised T e old) (hK : Tx.Authorised K e old) : KeepsActs P (GuardEnd k F M D S T K e old) r :=
-  fun _ => ⟨hP _, .any hk, fun _ => ⟨.inr hK, fun x hx => .inr (hM x hx), .inr hD, .any (fun _ _ _ => ⟨hS, .inl hT⟩) (fun _ => hK) hT⟩⟩
+    (hS : Tx.Authorised S e old) (hT : Tx.Authorised T e old) (hK : Tx.Authorised K e old) (hB : Tx.Authorised B e old) : KeepsActs P (GuardEnd k F M D S T K B e old) r :=
+  fun _ => ⟨hP _, .any hk, fun _ => ⟨.inr hK, fun x hx => .inr (hM x hx), .inr hD, .any (fun _ _ _ => ⟨hS, .inl hB, .inl hT⟩) (fun _ => hK) hT⟩⟩
 
 /-- Of data that are no ordinary cell nothing is asked. -/
 theorem guard_special (hP : ∀ d, P d) (hk : ∀ c, k c) (h : ¬old.special = false) (r : StepResult) :
-    KeepsActs P (GuardEnd k F M D S T K e old) r := fun _ => ⟨hP _, .any hk, fun h' => absurd h' h⟩
+    KeepsActs P (GuardEnd k F M D S T K B e old) r := fun _ => ⟨hP _, .any hk, fun h' => absurd h' h⟩
 
 end
 

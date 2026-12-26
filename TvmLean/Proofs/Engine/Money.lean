@@ -176,10 +176,23 @@ def written? (header? : Option (Expr × Expr × Expr)) (y : Expr) : MetaM (Optio
   return some (mkApp3 (mkConst ``Slice.mk) m (toExpr 4) zero, zero, mkApp3 (mkConst ``src_skip) m info h,
     ← mkEqTrans (mkExpectedPropHint hy ty) (mkApp3 (mkConst ``src_cut) m info h))
 
-/-- A proof of `Carries e mode msg`; `value`: what the message brought, as the run has it; `header?`: of the message that came (`About`). -/
-def carriesBy (header? : Option (Expr × Expr × Expr)) (e value mode msg : Expr) : MetaM (Option Expr) := do
-  let some m := (match ← kwhnf mode with | .lit (.natVal m) => some m | v => v.nat?) | return none
-  unless m &&& 0x80 == 0 do return none
+/-- What a message the run has put together begins with: a header without a source, then an address the run read. -/
+structure MsgHead where
+  /-- `msg.bits.extract 0 1 = #[false]`, `msg.bits.extract 4 6 = #[false, false]` -/
+  internal : Expr
+  noSource : Expr
+  /-- `∃ r, Slice.skipMessageAddr ⟨msg, 6, 0⟩ 0 = .ok r` -/
+  read : Expr
+  /-- the bits of the destination, and what follows them -/
+  dest : Expr
+  rest : Expr
+  /-- the slice the address was cut out of, by which version, that it was read there, that the bits are its -/
+  cut : Expr × Expr × Expr × Expr
+  /-- `Rem msg [.bits 6] (dest ++ rest)` -/
+  at6 : Expr
+
+/-- The head of the message `msg`. -/
+def headOf (header? : Option (Expr × Expr × Expr)) (msg : Expr) : MetaM (Option MsgHead) := do
   let (``Builder.finalize, #[b]) := msg.getAppFnArgs | return none
   let empty ← mkAppOptM ``List.toArray #[mkConst ``Bool, ← mkAppOptM ``List.nil #[mkConst ``Bool]]
   let some (T, h) ← pieces msg b empty (mkApp3 (mkConst ``pieces_start) msg b (← mkEqRefl msg)) 1000 | return none
@@ -188,22 +201,31 @@ def carriesBy (header? : Option (Expr × Expr × Expr)) (e value mode msg : Expr
   if x.hasFVar then return none
   let size ← mkAppM ``Array.size #[x]
   let .lit (.natVal 6) ← kwhnf size | return none
-  let same (a b : Expr) : MetaM (Option Expr) := do
-    let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) a b | return none
-    return some (mkExpectedPropHint (← mkEqRefl b) (← mkEq a b))
-  let some hz ← same size (toExpr 6) | return none
-  let some h0 ← same (← mkAppM ``Array.extract #[x, toExpr 0, toExpr 1]) (← mkAppM ``List.toArray #[toExpr [false]]) | return none
-  let some hs ← same (← mkAppM ``Array.extract #[x, toExpr 4, toExpr 6]) (← mkAppM ``List.toArray #[toExpr [false, false]]) | return none
+  let some hz ← sameBy? size (toExpr 6) | return none
+  let some h0 ← sameBy? (← mkAppM ``Array.extract #[x, toExpr 0, toExpr 1]) (← mkAppM ``List.toArray #[toExpr [false]]) | return none
+  let some hs ← sameBy? (← mkAppM ``Array.extract #[x, toExpr 4, toExpr 6]) (← mkAppM ``List.toArray #[toExpr [false, false]]) | return none
   let hhead := mkAppN (mkConst ``head_of) #[msg, T₁, x, h, hz, h0, hs]
-  let l₁ := toExpr [Part.bits 6]
   let r₁ := mkExpectedPropHint (mkAppN (mkConst ``Rem.bits) #[msg, toExpr ([] : List Part), T₁, x, toExpr 6, mkAppN (mkConst ``rem_start) #[msg, T, h], hz])
-    (mkApp3 (mkConst ``Rem) msg l₁ T₁)
+    (mkApp3 (mkConst ``Rem) msg (toExpr [Part.bits 6]) T₁)
   -- the destination: an address the run read
   let (``HAppend.hAppend, #[_, _, _, _, y, T₂]) := T₁.getAppFnArgs | return none
   let some (s, gv, hsk, hX) ← written? header? y | return none
-  let hd := mkAppN (mkConst ``skip_ok) #[msg, T₂, y, s, gv, r₁, hsk, hX]
+  return some { internal := ← mkAppM ``And.left #[hhead], noSource := ← mkAppM ``And.right #[hhead], read := mkAppN (mkConst ``skip_ok) #[msg, T₂, y, s, gv, r₁, hsk, hX],
+                dest := y, rest := T₂, cut := (s, gv, hsk, hX), at6 := r₁ }
+where
+  sameBy? (a b : Expr) : MetaM (Option Expr) := do
+    let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) a b | return none
+    return some (mkExpectedPropHint (← mkEqRefl b) (← mkEq a b))
+
+/-- A proof of `Carries e mode msg`; `value`: what the message brought, as the run has it; `header?`: of the message that came (`About`). -/
+def carriesBy (header? : Option (Expr × Expr × Expr)) (e value mode msg : Expr) : MetaM (Option Expr) := do
+  let some m := (match ← kwhnf mode with | .lit (.natVal m) => some m | v => v.nat?) | return none
+  unless m &&& 0x80 == 0 do return none
+  let some H ← headOf header? msg | return none
+  let same := headOf.sameBy?
+  let (y, T₂, (s, gv, hsk, hX)) := (H.dest, H.rest, H.cut)
   let l₂ := toExpr [Part.bits 6, Part.msgAddr]
-  let r₂ := mkExpectedPropHint (mkAppN (mkConst ``Rem.addr) #[msg, l₁, T₂, y, s, gv, r₁, hsk, hX]) (mkApp3 (mkConst ``Rem) msg l₂ T₂)
+  let r₂ := mkExpectedPropHint (mkAppN (mkConst ``Rem.addr) #[msg, toExpr [Part.bits 6], T₂, y, s, gv, H.at6, hsk, hX]) (mkApp3 (mkConst ``Rem) msg l₂ T₂)
   -- the amount
   let (``HAppend.hAppend, #[_, _, _, _, z, T₃]) := T₂.getAppFnArgs | return none
   let (``natToBits, #[a, k]) := z.getAppFnArgs | return none
@@ -240,6 +262,6 @@ def carriesBy (header? : Option (Expr × Expr × Expr)) (e value mode msg : Expr
       pure (mkApp3 (mkConst ``Or.inr) amount0 right (mkApp4 (mkConst ``And.intro) (← and' 0xc0) le hc (mkExpectedPropHint hle le)))
   let some h80 ← same (← mkAppM ``HAnd.hAnd #[mode, toExpr 0x80]) (toExpr 0) | return none
   let hall := mkApp4 (mkConst ``And.intro) (← and' 0x80) (mkOr amount0 right) h80 hm
-  return some (mkAppN (mkConst ``Tx.carries_of) #[e, mode, msg, ← mkAppM ``And.left #[hhead], ← mkAppM ``And.right #[hhead], hd, hall])
+  return some (mkAppN (mkConst ``Tx.carries_of) #[e, mode, msg, H.internal, H.noSource, H.read, hall])
 
 end TvmLean.Engine
