@@ -259,6 +259,13 @@ lean_exe "tvm-lean-tx-test" where
 lean_exe "tvm-lean-replay" where
   root := `Apps.Replay
 
+lean_lib TvmLeanPipe where
+  roots := #[`Apps.Pipe.Run, `Apps.Pipe.Mutants]
+
+/-- The concrete runs behind the gates of tools/pipeline. -/
+lean_exe "tvm-lean-pipe" where
+  root := `Apps.Pipe
+
 lean_exe "tvm-lean-tests-subset" where
   root := `Apps.TestsSubset
 
