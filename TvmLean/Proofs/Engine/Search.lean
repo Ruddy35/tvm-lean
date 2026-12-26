@@ -36,6 +36,10 @@ def kwhnf (e : Expr) : MetaM Expr := do
   | .ok e => return e
   | .error e => throwError "engine: the kernel's evaluator: {e.toMessageData {}}"
 
+/-- Whether the closed term `e` asks for the hash or the depth of a cell: that of the contract's own code (`MYCODE`) is more than the kernel can compute. -/
+def heavy (e : Expr) : Bool :=
+  (e.find? fun x => x.isConstOf ``cellHash || x.isConstOf ``Cell.hashBytes || x.isConstOf ``Cell.depth || x.isConstOf ``Slice.depth).isSome
+
 /-- What `normTerm` gave: the values of a state are met again in every state after it. -/
 initialize normCache : IO.Ref (Std.HashMap Expr Expr) ← IO.mkRef {}
 
@@ -60,7 +64,7 @@ where
         if let .const c _ := s.getAppFn then
           if (← getEnv).isConstructor c then
             return .visit (s.getArg! (info.numParams + info.i))
-    if !e.hasFVar && !e.hasMVar && natHeads.contains f then
+    if !e.hasFVar && !e.hasMVar && natHeads.contains f && !heavy e then
       let ty ← inferType e
       if ty.isConstOf ``Nat then
         if let .lit (.natVal k) ← kwhnf e then return .done (mkNatLit k)
@@ -421,10 +425,29 @@ def isHead (s : Expr) : Bool :=
   if c0.isAppOfArity ``SCont.againBody 1 then c0.appArg! == cc
   else if c0.isAppOfArity ``SCont.whileCond 3 then c0.getArg! 0 == cc
   else if c0.isAppOfArity ``SCont.untilBody 2 then c0.getArg! 0 == cc
-  else false
+  else match turnsOf? s with
+    | some k => match k.nat? <|> k.rawNatLit? with
+      | some k => k > 8
+      | none => !k.isAppOfArity ``Nat.succ 1
+    | none => false
+where
+  /-- The turns left of a `REPEAT` that is about to go on. -/
+  turnsOf? (s : Expr) : Option Expr :=
+    let cc := s.getArg! 8
+    if cc.isAppOfArity ``SCont.repeatBody 3 then some cc.appArg! else none
+
+/-- What is about to run, whatever turns of a `REPEAT` are left. -/
+def headCode (s : Expr) : Expr :=
+  let cc := s.getArg! 8
+  if cc.isAppOfArity ``SCont.repeatBody 3 then cc.appFn! else cc
+
+/-- The turns left of a `REPEAT` that is about to go on, where their number is not known. -/
+def countOf? (s : Expr) : Option Expr := do
+  let k ← isHead.turnsOf? s
+  if (k.nat? <|> k.rawNatLit?).isSome || k.isAppOfArity ``Nat.succ 1 then none else some k
 
 /-- Whether two states are at the same head of a loop. -/
-def sameHead (s t : Expr) : Bool := s.getArg! 8 == t.getArg! 8 && s.getArg! 1 == t.getArg! 1
+def sameHead (s t : Expr) : Bool := headCode s == headCode t && s.getArg! 1 == t.getArg! 1
 
 /-- The instance of the variables `vars` for which `p` is `s`. -/
 def matchState (vars : Array Expr) (p s : Expr) (acc : Array (Option Expr)) : Option (Array (Option Expr)) := do
@@ -565,6 +588,7 @@ def refuted? (x : Expr) (fork : Bool := false) : MetaM (Option Expr) := do
       omegaMs.modify (· + ((← IO.monoMsNow) - t0))
       return r
     return none
+  if heavy ty then return none
   -- a closed condition on numerals
   let .some inst ← trySynthInstance (← mkAppM ``Decidable #[ty]) | return none
   let d := mkApp2 (mkConst ``Decidable.decide) ty inst
@@ -816,6 +840,34 @@ def segment (cx : Cx) (s : Expr) (good : Bool := false) : EM Expr := do
 
 /-! ## Loops -/
 
+theorem later_count {Γ : Ctx} {n : Nat} {s : Nat → SState} (k : Nat) (h0 : k = 0 → Later Γ n (s 0))
+    (h1 : ∀ m, k = Nat.succ m → Later Γ n (s (Nat.succ m))) : Later Γ n (s k) := by
+  cases k with
+  | zero => exact h0 rfl
+  | succ m => exact h1 m rfl
+
+theorem good_count {Γ : Ctx} {n : Nat} {s : Nat → SState} (k : Nat) (h0 : k = 0 → Good Γ n (s 0))
+    (h1 : ∀ m, k = Nat.succ m → Good Γ n (s (Nat.succ m))) : Good Γ n (s k) := by
+  cases k with
+  | zero => exact h0 rfl
+  | succ m => exact h1 m rfl
+
+/-- The state `s` with `k` turns of its `REPEAT` left. -/
+def withTurns (s k : Expr) : Expr :=
+  mkAppN s.getAppFn (s.getAppArgs.set! 8 (mkApp (s.getArg! 8).appFn! k))
+
+/-- `segment`; before a turn of a `REPEAT` of a number of turns that is not known, for none left and for some. -/
+def segments' (cx : Cx) (s : Expr) (good : Bool := false) : EM Expr := do
+  let some k := countOf? s | segment cx s good
+  let nat := mkConst ``Nat
+  let h0 ← withLocalDeclD `hturns (← mkEq k (mkNatLit 0)) fun h => do
+    mkLambdaFVars #[h] (← instantiateMVars (← segment cx (withTurns s (mkNatLit 0)) good))
+  let h1 ← withLocalDeclD `turns nat fun m => do
+    let m' := mkApp (mkConst ``Nat.succ) m
+    withLocalDeclD `hturns (← mkEq k m') fun h => do
+      mkLambdaFVars #[m, h] (← instantiateMVars (← segment cx (withTurns s m') good))
+  return mkAppN (mkConst (if good then ``good_count else ``later_count)) #[cx.Γ, cx.n, .lam `k nat (withTurns s (.bvar 0)) .default, k, h0, h1]
+
 /-- The states met while the turns of the loop at hand are tried (`loop?`), and how many they may be: the paths through a body with many forks are not put
 together there. -/
 initialize probed : IO.Ref Nat ← IO.mkRef 0
@@ -832,7 +884,7 @@ def loopKey (s : Expr) : Expr := Id.run do
   while l.isAppOfArity ``List.cons 3 do
     out := out.push (l.getArg! 1).getAppFn
     l := l.appArg!
-  let cc := s.getArg! 8
+  let cc := headCode s
   return mkAppN (if cc.isAppOfArity ``SCont.code 3 then cc.getArg! 0 else cc) out
 
 /-- The states of the head `h` reached from the state `s` in `fuel` evaluations on each path, without a proof; `found` is run at
@@ -841,6 +893,9 @@ def probeStates (cx : Cx) (h s : Expr) (found : Expr → MetaM Unit) (fuel : Nat
   let fuel + 1 := fuel | return
   probed.modify (· + 1)
   if (← probed.get) > probeLimit then throwBlocked tooMany
+  -- (a turn of a `REPEAT`)
+  if (countOf? s).isSome then
+    return ← withLocalDeclD `turns (mkConst ``Nat) fun m => probeStates cx h (withTurns s (mkApp (mkConst ``Nat.succ) m)) found fuel
   let (s, _) ← decoded cx s
   walk (fun s' => do if sameHead h s' then found s' else probeStates cx h s' found fuel) 100000
     (mkAppN (mkConst ``run) #[mkConst ``table, cx.Γ, cx.n, mkNatLit cx.steps, s])
@@ -872,7 +927,12 @@ def generalize (xs : Array Expr) (p : Expr) (back : Array Expr) : EM (Expr × Ar
     z := z.push (← genAt xs news `c4 (mkConst ``Cell) x[5]! y[5]!)
     z := z.push (← genAt xs news `c5 (mkConst ``Cell) x[6]! y[6]!)
     z := z.push (← genList xs news x[7]! y[7]!)
-    z := z.push x[8]! |>.push x[9]!
+    -- (the turns left of a `REPEAT`)
+    let cc ← if x[8]!.isAppOfArity ``SCont.repeatBody 3 && y[8]!.isAppOfArity ``SCont.repeatBody 3 then do
+        let k ← genAt xs news `turns (mkConst ``Nat) x[8]!.appArg! y[8]!.appArg!
+        pure (mkApp x[8]!.appFn! k)
+      else pure x[8]!
+    z := z.push cc |>.push x[9]!
     q := mkAppN q.getAppFn z
     unless (← news.get).isEmpty do break
   let ns ← news.get
@@ -1006,10 +1066,12 @@ def expand (cx : Cx) (s : Expr) (own : Array Expr) (wide : Bool) : EM Expr := do
     | .ok none => pure ()
     | .error why =>
       trc s!"  no loop: {why}"
+      -- (a `REPEAT` of a number written in the code ends)
+      if (isHead.turnsOf? s).isSome && (countOf? s).isNone then return ← segment cx s
       if (cx.unrolled.filter (sameHead · s)).length ≥ 8 || why == tooMany then
         return ← leaf cx (.blocked s!"a loop whose turns change the kinds of the values, the depth of the stack or the continuations: {why}") (mkApp3 (mkConst ``Later) cx.Γ cx.n s)
-      return ← segment { cx with unrolled := s :: cx.unrolled } s
-  segment cx s
+      return ← segments' { cx with unrolled := s :: cx.unrolled } s
+  segments' cx s
 
 /-! ## The whole of a run
 
@@ -1253,7 +1315,7 @@ def Solver.remember (S : Solver) (key : Expr) (e : Entry) : TacticM Unit :=
 
 /-- What entries are looked for by: the code about to run. -/
 def memoKey (s : Expr) (facts : Array Expr := #[]) : Expr := (mkAppN · facts) <|
-  let cc := s.getArg! 8
+  let cc := headCode s
   if cc.isAppOfArity ``SCont.code 3 then cc.getArg! 0 else cc
 
 /-- Why the path that comes to the state `s` after `depth` states (counted twice) is not followed, if so; the context with this one. -/
@@ -1321,7 +1383,7 @@ def Solver.tell (S : Solver) (cx : Cx) (g : MVarId) : TacticM Unit := g.withCont
     return true
   unless (s.getArg! 5).isFVar || (s.getArg! 5).isAppOf ``Cell.mk || !(← new 5) do
     if (← IO.getEnv "ENGINE_MASTERS") == some "2" then logLine s!"[new data] {((← ppExpr (s.getArg! 5)).pretty 1000000).take 6000}"
-    discard <| S.keeps? cx (s.getArg! 5)
+    discard <| Check.timed "told: data" (S.keeps? cx (s.getArg! 5))
   if ((s.getArg! 6).isAppOf ``OutAction.sendMsg || (s.getArg! 6).isAppOf ``OutAction.setCode) && (← new 6) then discard <| acts? cx.prove cx.acts (s.getArg! 6)
 
 /-- The most that is known of an action list of what is asked of it: that it has no message yet, a reserve (`ActsBy`), else what is asked. -/
@@ -1476,7 +1538,7 @@ termination_by (fuel, 0)
 def solveTurn (S : Solver) (cx : Cx) (g : MVarId) (fuel : Nat) : TacticM Bool := g.withContext do
   let fuel + 1 := fuel | throwError "engine: a path too long"
   let t ← instantiateMVars (← g.getType)
-  let (pf, leaves) ← (segment cx (t.getArg! 2) true).run #[]
+  let (pf, leaves) ← (segments' cx (t.getArg! 2) true).run #[]
   let ok ← solveAll S leaves.toList fuel
   g.assign (← instantiateMVars pf)
   return ok

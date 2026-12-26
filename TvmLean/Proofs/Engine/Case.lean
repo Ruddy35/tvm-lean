@@ -188,6 +188,7 @@ def engineCore (S : Solver) : TacticM Bool := withMainContext do
   whnfMs.set 0
   omegaMs.set 0
   timers.set {}
+  Check.partTimes.set {}
   loopFails.set {}
   -- the data that a loop keeps: the invariant itself, where nothing is asked of the actions that depends on the data
   let acts? ← actsPred? Γ
@@ -227,6 +228,7 @@ def engineCore (S : Solver) : TacticM Bool := withMainContext do
   let pf := mkAppN (mkConst ``good_run) (#[Γ, fuel, s0, st] ++ args)
   let dec ← decodeMs.get
   trc s!"parts (ms, times): {(← timers.get).toList}"
+  trc s!"decoding (ms, times): {((← Check.partTimes.get).toArray.qsort fun a b => a.2.2 > b.2.2).map fun (n, k, t) => (n, t / 1000000, k)}"
   trc s!"code {dec} ms ({← builtInstrs.get} instructions), search {t2 - t0 - dec} ms ({← whnfMs.get} of it evaluation, {← omegaMs.get} omega), {← segments.get} segments, {← S.hits.get} states met again"
   g.assign (← mkExpectedTypeHint pf t)
   replaceMainGoal []

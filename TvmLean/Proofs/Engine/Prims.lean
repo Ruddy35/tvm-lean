@@ -183,6 +183,15 @@ theorem Here.setC5 (h : Here Γ x₀ R s x) (c : Cell) : Here Γ x₀ R (s.setC5
   cases s
   exact h.setRegs rfl (by simp only [h2]; rfl) h3 rfl rfl rfl
 
+def SState.setC3 : SState → SCont → SState
+  | ⟨l, c0, c1, c2, _, c4, c5, c7, cc, ch⟩, k => ⟨l, c0, c1, c2, k, c4, c5, c7, cc, ch⟩
+
+theorem Here.setC3 (h : Here Γ x₀ R s x) (k : SCont) : Here Γ x₀ R (s.setC3 k) { x with regs := { x.regs with c3 := k.den } } := by
+  have h2 := h.den.regs
+  have h3 := h.den.cc
+  cases s
+  exact h.setRegs rfl (by simp only [h2]; rfl) h3 rfl rfl rfl
+
 theorem Here.retCont (h : Here Γ x₀ R s x) (hc : s.InCode) : x.retCont = s.ret.den := by
   have h2 := h.den.regs
   have h3 := h.den.cc

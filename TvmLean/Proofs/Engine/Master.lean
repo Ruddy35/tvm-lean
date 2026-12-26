@@ -297,7 +297,7 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
     if let some h ← plainly? p then return some h
     unless p.isAppOfArity ``Tx.Authorised 3 do return none
     let A ← about
-    let facts ← masterFacts cache old cells e src body
+    let facts ← Check.timed "facts" (masterFacts cache old cells e src body)
     unless ← listMasters do
       if let some m := memberOf (mkConst ``Tx.Who.anybody) (p.getArg! 0) then
         return some (mkAppN (mkConst ``authorised_of) #[A.old, A.e, p.getArg! 0, mkConst ``Tx.Who.anybody, m, mkApp2 (mkConst ``isAnybody) A.old A.e])
@@ -312,10 +312,10 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
       return none
     let mut who := #[]
     let mut either := #[]
-    if let some (w, _) ← clockBy A then who := who.push w
+    if let some (w, _) ← Check.timed "clock" (clockBy A) then who := who.push w
     for (h, s) in facts do
       if positive s then
-        let (w, l) ← whoOf A h
+        let (w, l) ← Check.timed "whose" (whoOf A h)
         who := who ++ w
         if either.isEmpty then either := l
     -- which of the lists `D`, `S`, `K`, `T` of `Tx.Guarded` it is for: that run is with `[.op 1]`, `[.op 2]`, `[.op 3]`, `[.op 4]`
@@ -356,7 +356,7 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
     let carries : MetaM (Option Expr) := do
       let some (_, l, r) := held.eq? | return none
       if l == r then return some (mkApp3 (mkConst ``Or.inr) t c (mkApp3 (mkConst ``Or.inl) held c' (← mkEqRefl l)))
-      return (← once (mkApp2 (mkConst ``Tx.Carries) mode msg) do carriesBy (← about).header? e value mode msg).map fun h => mkApp3 (mkConst ``Or.inr) t c (mkApp3 (mkConst ``Or.inr) held c' h)
+      return (← once (mkApp2 (mkConst ``Tx.Carries) mode msg) do Check.timed "carries" (carriesBy (← about).header? e value mode msg)).map fun h => mkApp3 (mkConst ``Or.inr) t c (mkApp3 (mkConst ``Or.inr) held c' h)
     let more : MetaM (Option Expr) := do return (← told t).map (mkApp3 (mkConst ``Or.inl) t c)
     let hb? ← if ← listMasters then do
         let h ← carries
@@ -365,7 +365,7 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
         let j ← match (← described.get)[key]? with
           | some j => pure j
           | none => do
-            let j ← messageJson (← about) body mode msg
+            let j ← Check.timed "message in words" (messageJson (← about) body mode msg)
             described.modify (·.insert key j)
             pure j
         sent.set j

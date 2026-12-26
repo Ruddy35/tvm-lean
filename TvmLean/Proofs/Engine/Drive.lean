@@ -18,6 +18,11 @@ theorem found_mk {idx : Int} {root : Cell} {n : Nat} {t : Slice} {u : Bool} (z :
     (hn : n ≤ 1023) (hkey : dictKeyBits? idx n u = some key) (hlook : dictLookupLoads root key = .ok (some t, loads)) :
     Found (.dictGetExec u false z) idx root n t := ⟨u, z, key, loads, rfl, hn, hkey, hlook⟩
 
+/-- The cells that `dictLookupLoads` leaves are not computed: it compares each with the root, the whole code with itself. -/
+theorem loads_of {root : Cell} {key : BitString} {r : Option Slice} {cells : Array Cell} (h : dictLookupWithCells (some root) key = .ok (r, cells)) :
+    dictLookupLoads root key = .ok (r, (cells.filter (fun c => c != root)).toList) := by
+  unfold dictLookupLoads; rw [h]
+
 /-- Whether the search keeps a log, in the file that the environment variable `ENGINE_LOG` names. -/
 def logging : BaseIO Bool := return (← IO.getEnv "ENGINE_LOG").isSome
 
@@ -78,7 +83,7 @@ def contCell? (t : Expr) (v : Slice) : MetaM (Option (Expr × Expr)) := do
   let (``Slice.ofCell, #[c]) := t.getAppFnArgs | return none
   let (``Cell.mkOrdinary, #[bits, refs]) := c.getAppFnArgs | return none
   let lit := toExpr v.cell.bits
-  let h ← Fast.fastRflProof (← mkEq bits lit)
+  let h ← Check.timed "bits of a continuation" (Fast.fastRflProof (← mkEq bits lit))
   let cell ← auxDef `cont (mkConst ``Cell) (mkApp2 c.getAppFn lit refs)
   Check.cellValues.modify (·.insert cell ((← Check.defsHash cell), v.cell))
   let f ← withLocalDeclD `b (← inferType bits) fun b => do mkLambdaFVars #[b] (mkApp t.appFn! (mkApp2 c.getAppFn b refs))
@@ -97,7 +102,7 @@ references by their paths. Else every place of it would be read through the path
 def cellAlias (c : Expr) : MetaM Expr := do
   if c.isConst || c.hasFVar then return c
   if let some (a, made) := (← cellCache.get)[c]? then if ← made.still then return a
-  let v ← Check.cellValue c
+  let v ← Check.timed "value of a cell" (Check.cellValue c)
   if v.special then return c
   let refs ← (List.range v.refs.size).mapM fun k => do
     mkAppOptM ``getElem! #[none, none, none, none, none, none, ← mkAppM ``Cell.refs #[c], mkNatLit k]
@@ -177,10 +182,10 @@ def buildCode (o : BuildOpts) (s : Expr) (dict : Option (Expr × Nat) := none) (
     for k in [none, some o.key] do
       if let some (c, made) := (← codeCache.get)[(s, k)]? then if ← made.still then return c
   let ty := mkApp (mkConst ``Code) s
-  let sv ← Check.codeValue s
+  let sv ← Check.timed "value" (Check.codeValue s)
   let r ← do
     if sv.bitsRemaining == 0 then
-      let e ← Check.endFacts s
+      let e ← Check.timed "end of a cell" (Check.endFacts s)
       match e.next with
       | none => mkAppM ``Code.ret #[s, ← mkAppM ``And.intro #[e.bits, e.refs]]
       | some (c, hpos, special) =>
@@ -190,11 +195,11 @@ def buildCode (o : BuildOpts) (s : Expr) (dict : Option (Expr × Nat) := none) (
         mkAppM ``Code.jmpref #[s, c, h, mkApp (mkConst ``Code.unk) (← mkAppM ``Slice.ofCell #[c])]
     else
       builtInstrs.modify (· + 1)
-      let f ← Check.codeFacts s
+      let f ← Check.timed "instruction" (Check.codeFacts s)
       let h := mkDec s f
       let v := mkNatLit f.version
       let v? := match decodeCp0WithBits sv with | .ok (i, _, _) => some i | _ => none
-      match ← subOf? f.instr v? with
+      match ← Check.timed "code carried" (subOf? f.instr v?) with
       | some (k, t, hk) =>
         let body := mkApp (mkConst ``Code.unk) t
         let push := k.isConstOf ``SubKind.pushCont || k.isConstOf ``SubKind.pushRefCont
@@ -215,11 +220,11 @@ def buildCode (o : BuildOpts) (s : Expr) (dict : Option (Expr × Nat) := none) (
           let uns := u.isConstOf ``Bool.true
           let rootV := Slice.ofCell (← Check.cellValue root)
           let some key := dictKeyBits? o.key n uns | throwError "buildCode: the key"
-          let .ok (val?, loads) := dictLookupLoads rootV.cell key | throwError "buildCode: the dictionary of the methods"
+          let .ok (val?, loads) := dictLookupWithCells (some rootV.cell) key | throwError "buildCode: the dictionary of the methods"
           let keyE := toExpr key
           let hkey ← kernelEq (← mkAppM ``dictKeyBits? #[toExpr o.key, mkNatLit n, u]) (← mkAppM ``Option.some #[keyE])
-          let look ← mkAppM ``dictLookupLoads #[root, keyE]
-          let (valE?, hlook) ← lookupFact root rootV.cell look val? loads
+          let look ← mkAppM ``dictLookupWithCells #[← mkAppM ``Option.some #[root], keyE, mkConst ``Cell.rejectSpecial]
+          let (valE?, hlook) ← Check.timed "methods" (lookupFact root rootV.cell look val? loads)
           let hn ← decideProof (← mkAppM ``LE.le #[mkNatLit n, mkNatLit 1023])
           let idx := toExpr o.key
           match valE? with
@@ -237,32 +242,43 @@ def buildCode (o : BuildOpts) (s : Expr) (dict : Option (Expr × Nat) := none) (
             | _ => pure none
           let next ← if leaves f.instr then pure (mkApp (mkConst ``Code.unk) f.rest) else buildCode o f.rest dict' (left - 1) fuel
           pure (mkAppN (mkConst ``Code.op) #[s, f.rest, f.instr, v, h, next])
-  let c ← auxDef `code ty r
+  let c ← Check.timed "constant" (auxDef `code ty r)
   let old ← keyedCode.get
   let keyed := (r.find? fun e => e.isConst && (e.isConstOf ``Code.tab || e.isConstOf ``Code.miss || old.contains e.constName!)).isSome
   if keyed then keyedCode.modify (·.insert c.constName!)
   if left == o.max then
-    let made ← madeLemmas #[c]
+    let made ← Check.timed "lemmas named" (madeLemmas #[c])
     codeCache.modify (·.insert (s, if keyed then some o.key else none) (c, made))
   return c
 where
-  /-- The lookup in the dictionary, the cells written as subterms of it. -/
-  lookupFact (root : Expr) (rootV : Cell) (look : Expr) (val? : Option Slice) (loads : List Cell) : MetaM (Option Expr × Expr) := do
-    let cells := allRefs' (pure root) rootV 40
+  /-- The lookup in the dictionary, the cells written as subterms of it: each cell loaded is the one before or one under it (the whole code is under the
+  dictionary: not looked through). -/
+  lookupFact (root : Expr) (rootV : Cell) (look : Expr) (val? : Option Slice) (loads : Array Cell) : MetaM (Option Expr × Expr) := do
+    let mut at' : Expr × Cell := (root, rootV)
+    let mut met : Array (Expr × Cell) := #[]
+    for c in loads do
+      let some next ← under at' c 3 | throwError "buildCode: a cell not found"
+      at' := next
+      met := met.push next
     let cellE (c : Cell) : MetaM Expr := do
-      for (e, v) in cells do if v == c then return ← e
-      throwError "buildCode: a cell not found"
+      for (e, v) in met.reverse do if v == c then return e
+      let some (e, _) ← under at' c 3 | throwError "buildCode: a cell not found"
+      return e
     let valE? ← val?.mapM fun val => do
       return mkApp3 (mkConst ``Slice.mk) (← cellE val.cell) (mkNatLit val.bitPos) (mkNatLit val.refPos)
-    let loadsE ← mkListLit (mkConst ``Cell) (← loads.mapM cellE)
+    let loadsE ← mkArrayLit (mkConst ``Cell) (met.map (·.1)).toList
     let o ← match valE? with
       | some e => mkAppM ``Option.some #[e]
       | none => pure (mkApp (mkConst ``Option.none [0]) (mkConst ``Slice))
     let rhs ← mkAppOptM ``Except.ok #[mkConst ``Excno, none, ← mkAppM ``Prod.mk #[o, loadsE]]
-    return (valE?, ← kernelEq look rhs)
-  allRefs' (e : MetaM Expr) (c : Cell) : Nat → List (MetaM Expr × Cell)
-    | 0 => []
-    | n + 1 => (e, c) :: ((List.range c.refs.size).map fun i =>
-        allRefs' (do mkAppOptM ``getElem! #[none, none, none, none, none, none, ← mkAppM ``Cell.refs #[← e], mkNatLit i]) c.refs[i]! n).flatten
+    return (valE?, ← mkAppM ``loads_of #[← Check.timed "methods by the kernel" (kernelEq look rhs)])
+  /-- The cell `c`: that of `e`, or one under it, `n` references down at most. -/
+  under (e : Expr × Cell) (c : Cell) : Nat → MetaM (Option (Expr × Cell))
+    | 0 => return none
+    | n + 1 => do
+      if e.2 == c then return some e
+      for i in [0:e.2.refs.size] do
+        if let some r ← under (← mkAppOptM ``getElem! #[none, none, none, none, none, none, ← mkAppM ``Cell.refs #[e.1], mkNatLit i], e.2.refs[i]!) c n then return some r
+      return none
 
 end TvmLean.Engine
