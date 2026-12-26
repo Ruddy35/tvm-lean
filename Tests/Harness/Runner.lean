@@ -6,6 +6,7 @@ import Tests.Harness.Gen.Loops
 import Tests.Harness.Gen.Closures
 import Tests.Harness.Gen.Reading
 import Tests.Harness.Gen.SharedCells
+import Tests.Harness.Gen.DictShape
 import Tests.Harness.Gen.LibraryNodes
 import Tests.Harness.Gen.Dict
 import Tests.Harness.Gen.OwnOpcode
@@ -32,6 +33,7 @@ structure RunnerOpts where
   /-- `--cases-file <path>`: run the cases of a case file (`Tests.CaseFile`). -/
   casesFile? : Option String := none
   splice? : Option (Nat × Nat) := none
+  shape? : Option (Nat × Nat) := none
   spliceTx? : Option (Nat × Nat) := none
   /-- `--shard k/n`: only the selected suites whose index (in registration order, after `--filter`)
   is `k` modulo `n`. -/
@@ -170,7 +172,7 @@ def hasSuitePrefix (pfxs? : Option (Array TvmLean.BitString)) (i : TvmLean.Instr
       | .error _ => false
 
 /-- Every oracle case run for `suite`: its own, the short stacks, and the generators run for every
-suite (`Tests.Gen.CellDepth`, `Tests.Gen.OwnOpcode`, `Tests.Gen.Loops`, `Tests.Gen.Closures`, `Tests.Gen.Reading`, `Tests.Gen.SharedCells`, `Tests.Gen.LibraryNodes`, the overflow, label and library cases of `Tests.Gen.Dict`,
+suite (`Tests.Gen.CellDepth`, `Tests.Gen.OwnOpcode`, `Tests.Gen.Loops`, `Tests.Gen.Closures`, `Tests.Gen.Reading`, `Tests.Gen.SharedCells`, `Tests.Gen.DictShape`, `Tests.Gen.LibraryNodes`, the overflow, label and library cases of `Tests.Gen.Dict`,
 `Tests.Gen.Versions`, `Tests.Gen.Klee`), its own cases on advanced slices
 (`Tests.Gen.AdvancedSlices`) and with small gas limits (`Tests.Gen.GasSweep`). Its own gas cases and
 their variants run at the exact budget of their run (`Tests.Gen.ExactGas`). -/
@@ -180,7 +182,7 @@ def suiteOracleCases (suite : InstrSuite) : Array OracleCase :=
     Tests.Gen.CellDepth.casesFor suite.id.name ++
     Tests.Gen.OwnOpcode.casesFor suite.id.name ++ Tests.Gen.Loops.casesFor suite.id.name ++
     Tests.Gen.Closures.casesFor suite.id.name ++ Tests.Gen.Reading.casesFor suite.id.name ++
-    Tests.Gen.SharedCells.casesFor suite.id.name ++
+    Tests.Gen.SharedCells.casesFor suite.id.name ++ Tests.Gen.DictShape.casesOf suite.id.name suite.oracle ++
     Tests.Gen.LibraryNodes.casesFor suite.id.name ++
     Tests.Gen.Dict.overflowCasesFor suite.id.name ++ Tests.Gen.Dict.labelCasesFor suite.id.name ++
     Tests.Gen.Dict.libCasesFor suite.id.name ++

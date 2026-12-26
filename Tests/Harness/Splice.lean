@@ -1,6 +1,7 @@
 import Tests.Harness.Registry
 import Tests.Harness.OracleHarness
 import Tests.Harness.FuzzHarness
+import Tests.Harness.Gen.DictShape
 
 /-!
 # Oracle cases put together from others
@@ -160,14 +161,28 @@ def poolOf (cases : Array OracleCase) : Array (OracleCase × Cell) :=
     | some cc => some (c, cc)
     | none => match assembleCp0 c.program.toList with | .ok cc => some (c, cc) | .error _ => none
 
+/-- Runs the cases on the model and C++, prints those on which they differ; adds to the numbers of cases run, skipped, failed. -/
+def report (seed : Nat) (cs : Array OracleCase) (sum : Nat × Nat × Nat) : IO (Nat × Nat × Nat) := do
+  let mut (ran, skipped, bad) := sum
+  let rs ← runOracleCases cs
+  for (c, r) in cs.zip rs do
+    if r.ok then ran := ran + 1
+    else if r.comparison?.isNone then
+      skipped := skipped + 1
+      if skipped ≤ 5 then IO.println s!"[skipped] seed={seed} {c.name}: {(r.error?.getD "").take 160}"
+    else
+      ran := ran + 1
+      bad := bad + 1
+      IO.println s!"[FAIL] seed={seed} {c.instr.name}/{c.name}: {r.error?.getD ""}\n{describe c}"
+  (← IO.getStdout).flush
+  return (ran, skipped, bad)
+
 /-- `count` joined cases (seed `seed`) of the pool, in batches; prints those on which the model and C++ differ, and returns
 their number. -/
 def run (cases : Array OracleCase) (count seed : Nat) : IO Nat := do
   let pool := poolOf cases
   let batch := 2000
-  let mut bad := 0
-  let mut ran := 0
-  let mut skipped := 0
+  let mut sum := (0, 0, 0)
   for b in [0:(count + batch - 1) / batch] do
     let mut rng := mkStdGen (seed + b)
     let mut cs : Array OracleCase := #[]
@@ -175,18 +190,17 @@ def run (cases : Array OracleCase) (count seed : Nat) : IO Nat := do
       let (c?, r) := splice pool i rng
       rng := r
       if let some c := c? then cs := cs.push c
-    let rs ← runOracleCases cs
-    for (c, r) in cs.zip rs do
-      if r.ok then ran := ran + 1
-      else if r.comparison?.isNone then
-        skipped := skipped + 1
-        if skipped ≤ 5 then IO.println s!"[skipped] seed={seed + b} {c.name}: {(r.error?.getD "").take 160}"
-      else
-        ran := ran + 1
-        bad := bad + 1
-        IO.println s!"[FAIL] seed={seed + b} {c.name}: {r.error?.getD ""}\n{describe c}"
-    (← IO.getStdout).flush
-  IO.println s!"spliced: cases={ran} skipped={skipped} failures={bad}"
-  return bad
+    sum ← report (seed + b) cs sum
+  IO.println s!"spliced: cases={sum.1} skipped={sum.2.1} failures={sum.2.2}"
+  return sum.2.2
+
+/-- Every dictionary suite on `count` dictionaries read with a key length they were not built for (`Tests.Gen.DictShape`). -/
+def runShapes (suites : Array InstrSuite) (count seed : Nat) : IO Nat := do
+  let mut sum := (0, 0, 0)
+  for s in suites do
+    let cs := Tests.Gen.DictShape.casesOf s.id.name s.oracle count seed
+    if !cs.isEmpty then sum ← report seed cs sum
+  IO.println s!"spliced: shapes, cases={sum.1} skipped={sum.2.1} failures={sum.2.2}"
+  return sum.2.2
 
 end Tests.Splice
