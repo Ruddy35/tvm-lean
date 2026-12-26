@@ -661,7 +661,7 @@ theorem {name}{pbind} :
             for k in kinds:
                 out.append(kind_tail(k, N, pbind, args_app, Pfull, rule_fun, code_k, library))
             out.append(f"end {ns}\n")
-            out += [f"#print axioms {ns}.{t}" for t in [f"obeys_{k}" for k in kinds] + parts["payers"]]
+            out += [f"{AXIOMS}{ns}.{t}" for t in [f"obeys_{k}" for k in kinds] + parts["payers"]]
             parts["kinds"] = [f"obeys_{k}" for k in kinds]
             return joined() + "\n", ns, parts
         tail_start = len(out)
@@ -670,7 +670,7 @@ theorem {name}{pbind} :
         # the obligation from the runs of the code: the account's code cell is the code, or its library cell
         by = lambda lemma: f"TvmLean.Check.{lemma}_ord_of (TvmLean.Tx.RunsCode.{'library (by rfl) rfl' if library else 'self (by rfl)'})"
         if rules:
-            out.append(rule_tail(ns, N, pbind, args_app, Pfull, rule_fun, runs, code_k, counter_rule(rules), library, inside_rule(rules)))
+            out.append(rule_tail(ns, N, pbind, args_app, Pfull, rule_fun, runs, code_k, counter_rule(rules), library, inside_rule(rules), counted_rule(rules)))
             parts["tail"] = joined(tail_start)
             return joined(), ns, parts
         if code_k is None:
@@ -716,7 +716,7 @@ theorem reachable{pbind} {states}
 
 end {ns}
 
-#print axioms {ns}.reachable
+{AXIOMS}{ns}.reachable
 """)
         if not args.single:
             parts["tail"] = joined(tail_start)
@@ -737,7 +737,7 @@ theorem reachable{pbind} {states}
 
 end {ns}
 
-#print axioms {ns}.reachable
+{AXIOMS}{ns}.reachable
 """)
     if not args.single:
         parts["tail"] = joined(tail_start)
@@ -783,6 +783,22 @@ def inside_rule(rules: list[str]) -> tuple[str, str, str] | None:
     return ".2" * i + ("" if i == len(rules) - 1 else ".1"), f"{m[3]} {m[2]}", m[4]
 
 
+# The end of a module names its theorems so: `Verify.lean` reads what they rest on in the compiled module, whatever is printed; printed for each theorem it is a walk over the whole
+# library, 7 s of 8 (by hand: without the two dashes).
+AXIOMS = "-- #print axioms "
+
+
+def counted_rule(rules: list[str]) -> tuple[str, str, str, str] | None:
+    """The projection to the rule `Tx.CounterBy place w q w' q' who`, if it is one of them, its `q w`, `q' w'` and `who`."""
+    i = next((i for i, r in enumerate(rules) if r.startswith("Tx.CounterBy ")), None)
+    if i is None:
+        return None
+    m = re.fullmatch(r"Tx\.CounterBy (⟨.*?⟩) (\d+) (\d+) (\d+) (\d+) (\[.*\])", rules[i])
+    if not m:
+        die(f"the rule `{rules[i]}`: `Tx.CounterBy ⟨place⟩ width bit width bit [who]` expected")
+    return ".2" * i + ("" if i == len(rules) - 1 else ".1"), f"{m[3]} {m[2]}", f"{m[5]} {m[4]}", m[6]
+
+
 def counter_rule(rules: list[str]) -> tuple[str, str] | None:
     """The projection of the rules' conjunction to the rule `Tx.CounterGuard place w q`, if it is one of them, and its `q w`."""
     i = next((i for i, r in enumerate(rules) if r.startswith("Tx.CounterGuard ")), None)
@@ -794,13 +810,20 @@ def counter_rule(rules: list[str]) -> tuple[str, str] | None:
 
 def rule_tail(ns: str, N: Names, pbind: str, args_app: str, P: str, rules: str, runs: str, code_k: str | None,
               counter: tuple[str, str] | None = None, library: bool = False,
-              inside: tuple[str, str, str] | None = None) -> str:
+              inside: tuple[str, str, str] | None = None, counted: tuple[str, str, str, str] | None = None) -> str:
     """The theorems of a contract with rules, from its runs: `keepsRule`, `reachable`, `obeys`,
     `obeys_tickTock`, and their axioms: the binders by `N`, the constants by their full names. `library`: the account's
     code is the library cell of the code, and every transaction satisfies `keptInLibrary code`. The codes the runs
     install (`KeepsRule`): none, the code itself, or those of the line `code K`; with the last the theorems are of the
     transactions while the code is `code`. With the rule `Tx.CounterGuard` (`counter_rule`) also
-    `no_replay`. `Verify.lean` knows the lemmas they come from."""
+    `no_replay`; with `Tx.CounterBy` (`counted_rule`), which speaks of data that are an ordinary cell, `no_replay` and `no_replay_inside`
+    of the accounts that have such. `Verify.lean` knows the lemmas they come from."""
+    by, hg = "(keepsRule⟪A⟫)", "⟪P⟫ data"
+    if counted is not None:
+        by, hg = f"((keepsRule⟪A⟫).counted fun _ _ _ _ h => h{counted[0]})", "(⟪P⟫ data ∧ (data.getD Cell.empty).special = false)"
+        counter = (".1", counted[1])
+        # (if anybody may do something inside without the counter there is nothing to say of it)
+        inside = (".2", *counted[2:]) if "anyInternal" not in counted[3] and "anybody" not in counted[3] else None
     keeps = """/-- **Every committed run keeps the invariant and satisfies the rules**, in every environment. -/
 theorem keepsRule⟪B⟫ : KeepsRule⟪WITH⟫ ⟪CELL⟫ ⟪P⟫ ⟪K⟫ ⟪R⟫ :=
   keepsRule_of ⟪RUNSCODE⟫ ⟪ACTS⟫ ⟪S⟫
@@ -869,7 +892,7 @@ theorem obeys_tickTock⟪B⟫ {configRoot : Cell} {Init Start : Cell → Prop}
 invariant holds, after a transaction in which `inMsg` took effect, in no shard account reachable by transactions without a
 deployment⟪WHILE⟫ does it, or any message `inMsg'` that carries the same counter (`hsame`: the same body in another envelope), take
 effect again, unless it deploys the account anew itself. -/
-theorem no_replay⟪B⟫ {configRoot sa inMsg : Cell} (hg : Good (fun code' data => code' = some ⟪CELL⟫ ∧ ⟪P⟫ data) sa)
+theorem no_replay⟪B⟫ {configRoot sa inMsg : Cell} (hg : Good (fun code' data => code' = some ⟪CELL⟫ ∧ ⟪HG⟫) sa)
     {now lt : Nat} {seed : BitString} {libs : Option Cell} {prevBlocks : Value} {acc : Cell}
     (h1 : Accepts⟪WITH⟫ configRoot sa inMsg now lt seed libs prevBlocks acc)
     (hdep1 : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK NoDeploy tf)
@@ -879,13 +902,14 @@ theorem no_replay⟪B⟫ {configRoot sa inMsg : Cell} (hg : Good (fun code' data
     {now' lt2 : Nat} {seed' : BitString} {libs' : Option Cell} {prevBlocks' : Value} {acc' : Cell}
     (hdep2 : ∀ tf sl, EmulateFinal configRoot sa' inMsg' now' lt2 seed' libs' tf sl → DeployOK NoDeploy tf) :
     ¬Accepts⟪WITH⟫ configRoot sa' inMsg' now' lt2 seed' libs' prevBlocks' acc' :=
-  ⟪LEMMA⟫ (keepsRule⟪A⟫) (fun _ _ _ _ h => h⟪COUNTER⟫) hg h1 hdep1 hsame hh h⟪GIVEN2⟫ hdep2
+  ⟪LEMMA⟫ ⟪BY⟫ (fun _ _ _ _ h => h⟪COUNTER⟫) hg h1 hdep1 hsame hh h⟪GIVEN2⟫ hdep2
 
 """
     more = replay.replace("Accepts⟪WITH⟫ ", "TvmLean.Tx.TakesEffect⟪WITH⟫ (TvmLean.Tx.Inside ⟪INSIDE⟫) ").replace("theorem no_replay", "theorem no_replay_inside").replace(
         "⟪LEMMA⟫", "⟪LEMMA⟫_of").replace("⟪COUNTER", "⟪INCOUNTER").replace("**An external message that took effect", "**An internal message of nobody named that did something").replace(
         "(`TvmLean.Tx.no_replay`)", "(`TvmLean.Tx.no_replay_of`, `Tx.Inside`)").replace("`inMsg` took effect", "`inMsg` did something") if inside is not None else ""
     replay = (replay if counter is not None else "") + more
+    replay = replay.replace("⟪HG⟫", hg).replace("⟪BY⟫", by)
     again = "ReachableWhile⟪WITH⟫ configRoot NoDeploy (· = shardAccountCell acc hash lt') ⟪CELL⟫ sa'"
     never = {"WHILE": "", "AGAIN": "Reachable⟪WITH⟫ configRoot NoDeploy (· = shardAccountCell acc hash lt') sa'", "HCODE2": "",
              "LEMMA": "TvmLean.Tx.no_replay", "GIVEN2": ""} if code_k is None else {
@@ -893,10 +917,10 @@ theorem no_replay⟪B⟫ {configRoot sa inMsg : Cell} (hg : Good (fun code' data
         "HCODE2": "\n    (hcode : Good (fun code' _ => code' = some ⟪CELL⟫) sa')", "LEMMA": "TvmLean.Tx.no_replay_while", "GIVEN2": " hcode"}
     end = """end ⟪NS⟫
 
-#print axioms ⟪NS⟫.reachable
-#print axioms ⟪NS⟫.obeys
-#print axioms ⟪NS⟫.obeys_tickTock
-""" + ("#print axioms ⟪NS⟫.no_replay\n" if counter else "") + ("#print axioms ⟪NS⟫.no_replay_inside\n" if inside else "")
+⟪AXIOMS⟫⟪NS⟫.reachable
+⟪AXIOMS⟫⟪NS⟫.obeys
+⟪AXIOMS⟫⟪NS⟫.obeys_tickTock
+""" + ("⟪AXIOMS⟫⟪NS⟫.no_replay\n" if counter else "") + ("⟪AXIOMS⟫⟪NS⟫.no_replay_inside\n" if inside else "")
     hyps = """(hstart : ∀ sa, Start sa → Good ⟪GOOD⟫ sa)
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si →
       si.code = some ⟪CELL⟫ ∧ ⟪P⟫ si.data)
@@ -904,7 +928,7 @@ theorem no_replay⟪B⟫ {configRoot sa inMsg : Cell} (hg : Good (fun code' data
     return rule_text(keeps + reach + obeys + replay + end, N, code_k, library,
                      never | {"HYPS": hyps, "GOOD": good, "REACHED": reached, "HCODE": hcode, "OVER": over + "With" if library else over, "GIVEN": given, "WHERE": where,
                       "SAME": "(fun _ _ h => h.elim)" if code_k is None else "(fun _ _ h => h)"},
-                     {"P": P, "R": rules, "B": pbind, "A": args_app, "S": runs, "NS": ns} | ({"COUNTER": counter[0], "COUNTERBIT": counter[1]} if counter else {}) | (
+                     {"AXIOMS": AXIOMS, "P": P, "R": rules, "B": pbind, "A": args_app, "S": runs, "NS": ns} | ({"COUNTER": counter[0], "COUNTERBIT": counter[1]} if counter else {}) | (
                          {"INCOUNTER": inside[0], "INCOUNTERBIT": inside[1], "INSIDE": inside[2]} if inside else {}))
 
 
@@ -954,7 +978,7 @@ theorem obeys_⟪KIND⟫⟪B⟫ {configRoot : Cell} {Init : Cell → Prop}
   Good.emulate_obeys_for (keepsRuleFor_of ⟪RUNSCODE⟫ ⟪ACTS⟫ (runs_⟪KIND⟫⟪A⟫) (runs_⟪KIND⟫Old⟪A⟫)) hdeploy hg he hdep ⟪LIB⟫
 
 """
-    return rule_text(text, N, code_k, library, {}, {"P": P, "R": rules, "B": pbind, "A": args_app, "KIND": kind,
+    return rule_text(text, N, code_k, library, {}, {"AXIOMS": AXIOMS, "P": P, "R": rules, "B": pbind, "A": args_app, "KIND": kind,
                                            "MSG": {"ext": "external", "int": "internal"}[kind],
                                            "WHAT": {"ext": "an external message", "int": "an internal message"}[kind]})
 

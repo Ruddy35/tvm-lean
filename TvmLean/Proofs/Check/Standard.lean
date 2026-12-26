@@ -940,7 +940,7 @@ def probe (g : MVarId) (args : Array Syntax) : TacticM Unit := do
       o := o ++ [("siblings", Json.arr sibs)]
   if kind.isConstOf ``MsgKind.external || kind.isConstOf ``MsgKind.internal then
     let reads ← bodyReads body
-    let signed := (← getLCtx).any fun d => !d.isImplementationDetail && (d.type.find? (·.isAppOf ``chkSignU)).isSome
+    let signed := (← getLCtx).any fun d => !d.isImplementationDetail && (d.type.find? fun x => x.isAppOf ``chkSignU || x.isAppOf ``chkSignS).isSome
     if signed then
       let mut places : Array Tx.SigPlace := #[]
       for (q, w, _) in reads do

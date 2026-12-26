@@ -77,6 +77,14 @@ structure CodeFacts where
 /-- The facts of the places of the code, by the code (a closed slice). -/
 initialize codeFactsCache : IO.Ref (Std.HashMap Expr CodeFacts) ← IO.mkRef {}
 
+/-- An instruction by which a contract can check a signature, other than `CHKSIGNU` and `CHKSIGNS`: these two the reports know by the conditions of a path, of the others they say that they are there. -/
+def otherSignature? : Instr → Option String
+  | .cryptoOp (.ext op) => match op with
+    | .ecrecover | .p256ChkSignU | .p256ChkSignS | .secp256k1XonlyPubkeyTweakAdd | .blsVerify | .blsFastAggregateVerify | .blsAggregateVerify | .blsPairing
+    | .rist255Mul | .rist255MulBase | .rist255Qmul | .rist255QmulBase => some op.pretty
+    | _ => none
+  | _ => none
+
 /-- `Exec.framedFacts` without the comparison of the version, kept in `codeFactsCache`. -/
 def codeFacts (code : Expr) : MetaM CodeFacts := do
   if let some f := (← codeFactsCache.get)[code]? then
@@ -89,6 +97,12 @@ def codeFacts (code : Expr) : MetaM CodeFacts := do
   let (decE, some (iE, nE, restE)) ← timed "decodeExprs" (Fast.Decode.decodeExprs cellE sv) | throwError "check_fast_step: no instruction"
   let b := sv.bitsRemaining
   let opcode := mkNatLit sv.opcode24
+  -- said once, whether or not anything else is (`contract-check --standard`: an answer on signed messages may not pass it over)
+  if let .ok (i, _, _) := decodeCp0WithBits sv then
+    if let some name := otherSignature? i then
+      let h ← IO.FS.Handle.mk "/dev/stderr" .append
+      h.putStrLn s!"[check] [signature] {name}"
+      h.flush
   let decodeE ← mkAppM ``decodeCp0WithBits #[code]
   let bitsE ← mkAppM ``Slice.bitsRemaining #[code]
   let opE ← mkAppM ``Slice.opcode24 #[code]

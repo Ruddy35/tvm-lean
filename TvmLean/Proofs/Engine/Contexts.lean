@@ -1,6 +1,7 @@
 import TvmLean.Proofs.Engine.Run
 import TvmLean.Proofs.Check.Upgrade
 import TvmLean.Proofs.Tx.ActsBy
+import TvmLean.Proofs.Tx.Counter
 import TvmLean.Proofs.Layout.MsgAddr
 import TvmLean.Proofs.Check.MsgAddr
 
@@ -134,6 +135,41 @@ theorem keeps_free {r : StepResult} (hP : ∀ d, P d) (hk : ∀ c, k c) (hM : �
 /-- Of data that are no ordinary cell nothing is asked. -/
 theorem guard_special (hP : ∀ d, P d) (hk : ∀ c, k c) (h : ¬old.special = false) (r : StepResult) :
     KeepsActs P (GuardEnd k F M D S T K B e old) r := fun _ => ⟨hP _, .any hk, fun h' => absurd h' h⟩
+
+end
+
+/-! ### With the counter of the data (`Tx.CounterBy`) beside it
+
+A run that need not be followed may do anything, with the counter too: there is no `later_free` of these. -/
+
+/-- As `GuardEnd`, with the counter. -/
+abbrev GuardCount (k : Cell → Prop) (F : List Tx.Place) (M D S T K B : List Tx.Who) (s : Tx.Place) (w q w' q' : Nat) (W : List Tx.Who) (e : Tx.Env) (old : Cell) :
+    Cell → Cell → Prop := fun c4 c5 => Acts k c5 ∧ Tx.Guarded F M D S T K B e old c4 c5 ∧ Tx.CounterBy s w q w' q' W e old c4 c5
+
+/-- What it asks of data that were changed, beside `GuardData`: that they are an ordinary cell, and of their counter (`Tx.CountData`). -/
+def Counts (s : Tx.Place) (w q w' q' : Nat) (W : List Tx.Who) (e : Tx.Env) (old : Cell) (d : Option Cell) : Prop :=
+  Ordinary d ∧ Tx.CountData s w q w' q' W e old (d.getD Cell.empty)
+
+section
+variable {P : Option Cell → Prop} {k : Cell → Prop} {F : List Tx.Place} {M D S T K B W : List Tx.Who} {e : Tx.Env} {old : Cell} {gv lo : Nat} {libs : Array Cell}
+  {mll : Option Nat} {s : Tx.Place} {w q w' q' : Nat}
+
+theorem GuardData.counted {c : Cell} (h : GuardData Ordinary F M D e old c) (hc : Tx.CountData s w q w' q' W e old c) : GuardData (Counts s w q w' q' W e old) F M D e old c :=
+  ⟨⟨h.1, hc⟩, h.2⟩
+theorem GuardData.ordinary {c : Cell} (h : GuardData (Counts s w q w' q' W e old) F M D e old c) : GuardData Ordinary F M D e old c := ⟨h.1.1, h.2⟩
+theorem GuardData.count {c : Cell} (h : GuardData (Counts s w q w' q' W e old) F M D e old c) : Tx.CountData s w q w' q' W e old c := h.1.2
+theorem GuardData.special {c : Cell} (h : GuardData Ordinary F M D e old c) : c.special = false := h.1
+
+theorem atEnd_count {ec : Int} {c4 c5 : Cell} (hP : ∀ d, P d) (hk : ∀ c, k c) (h5 : GuardActs S T K B e old c5) (h4 : GuardData Ordinary F M D e old c4)
+    (hc : Tx.CounterBy s w q w' q' W e old c4 c5) : AtEnd (keepsActsCtx P (GuardCount k F M D S T K B s w q w' q' W e old) gv lo libs mll) ec c4 c5 :=
+  ⟨hP _, .any hk, (guardEnd_of hk h5 h4).2, hc⟩
+
+theorem atCom_count {c4 c5 : Cell} (hP : ∀ d, P d) (hk : ∀ c, k c) (h5 : GuardActs S T K B e old c5) (h4 : GuardData Ordinary F M D e old c4)
+    (hc : Tx.CounterBy s w q w' q' W e old c4 c5) : AtCom (keepsActsCtx P (GuardCount k F M D S T K B s w q w' q' W e old) gv lo libs mll) c4 c5 :=
+  ⟨hP _, .any hk, (guardEnd_of hk h5 h4).2, hc⟩
+
+theorem count_special (hP : ∀ d, P d) (hk : ∀ c, k c) (h : ¬old.special = false) (r : StepResult) :
+    KeepsActs P (GuardCount k F M D S T K B s w q w' q' W e old) r := fun _ => ⟨hP _, .any hk, fun h' => absurd h' h, fun h' => absurd h' h⟩
 
 end
 

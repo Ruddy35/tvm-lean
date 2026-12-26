@@ -678,6 +678,12 @@ class Answers:
 
     def replay(self, p: Part):
         verdict, text, paths, names = self.repeated(p)
+        others, within = self.r.get("otherSignatures"), p.rules.get("inside")
+        if others and verdict == "proved" and not (within and within["status"] == "shown"):
+            return "unseen", [self.proved(text[0]), T(f"But the code also checks signatures in a way the tool does not follow (`{'`, `'.join(others)}`). Whether a message of another contract signed so can be used twice was "
+                                                      "not checked.",
+                                                      f"Но код проверяет подписи и способом, который инструмент не прослеживает (`{'`, `'.join(others)}`). Может ли сообщение другого контракта с такой подписью "
+                                                      "сработать дважды, не проверено.")], [], names
         return verdict, [*text, T(*self.AGAIN)] if verdict == "proved" else text, paths, names
 
     def repeated(self, p: Part):
@@ -690,11 +696,9 @@ class Answers:
         elif ext and ext.get("none"):
             verdict, text, paths, names = "proved", [T("The contract accepts no message from outside the network: there is none to use twice.",
                                                        "Контракт не принимает сообщений извне сети: повторять нечего.")], [], [ext["name"]]
-        elif ext and self.r["probe"].get("large"):
-            return ("unseen", [T("The contract takes signed messages from outside the network. Whether one can be used twice was not checked: in a code of this size the tool does "
-                                 "not look for the counter.",
-                                 "Контракт принимает подписанные сообщения извне сети. Может ли одно сработать дважды, не проверено: в коде такого размера "
-                                 "инструмент счётчик не ищет.")], [], [])
+        elif ext and not rule and self.r["probe"].get("large"):
+            return ("unseen", [T("The contract takes signed messages from outside the network. Whether one can be used twice was not checked: the tool did not follow every such message to its end.",
+                                 "Контракт принимает подписанные сообщения извне сети. Может ли одно сработать дважды, не проверено: не каждое такое сообщение инструмент проследил до конца.")], [], [])
         elif rule and rule["status"] == "shown":
             verdict, paths, names = "proved", [], [rule["name"], "no_replay"]
             text = [T(f"Each carries the counter in {self.field_of(self.r, rule['place'])}. The counter then grows and never becomes smaller.",
@@ -709,6 +713,10 @@ class Answers:
             weak, more = self.weak(p, within["who"])
             text.append(T("The same holds of a signed message that another contract brings.", "То же верно для подписанного сообщения, которое принёс другой контракт."))
             return ("open" if weak else verdict), [*text, *weak], more, [*names, within["name"], "no_replay_inside"]
+        if inside and within:
+            return "open", [self.proved(text[0]),
+                            T("But the contract also reads signatures in messages of other contracts. The tool did not see that such a message needs the counter of the data, which then grows.",
+                              "Но подписи контракт читает и в сообщениях других контрактов. Инструмент не увидел, что такому сообщению нужен счётчик из данных и что он после этого растёт.")], within["paths"], names
         if inside:
             return ("unseen", [self.proved(text[0]),
                                T(f"But the contract also reads signatures in messages of other contracts ({', '.join(inside[:6])}). Whether one of these can be used twice was not checked.",

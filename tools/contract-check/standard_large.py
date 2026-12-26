@@ -14,6 +14,9 @@ A place the engine cannot go past does not stop either run (`later_free`, TvmLea
 followed. The first run says why (`free`), and whoever told it to is in all lists; so an operation the page says the tool could not follow is one for which anything is
 taken to be possible.
 
+Beside it `Tx.CounterBy s w q who` (TvmLean/Proofs/Tx/Counter.lean) for a contract that external messages make do something (standard_counter.py): the first run writes at every
+end of a run which numbers of the data the message carried and whether they grew (`[ends]`), and the second proves both rules in the same search.
+
 The result has the form of standard.py's, for the same pages."""
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "contract-map"))
 
+import standard_counter  # noqa: E402
 import standard_orders  # noqa: E402
 from standard_names import IN_CELL, SIGNERS, any_chain, configured, in_cell_of, in_dictionary, own_place  # noqa: E402
 import words  # noqa: E402
@@ -93,7 +97,7 @@ class Record:
             return False
         after, part = list(place[0]), place[1]
         rest = self.stays["rest"]
-        return part == "msgAddr" and after in self.stays["addrs"] or [after, part] in self.stays["nums"] or rest is not None and after[:len(rest)] == rest
+        return part == "msgAddr" and after in self.stays["addrs"] or standard_counter.inside(after, part, self.stays["nums"]) or standard_counter.follows(after, rest)
 
 
 NAMED = ("sender", "senderIn", "signer", "listed", *standard_orders.SIBLINGS, "self", *IN_CELL)
@@ -381,19 +385,26 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
     extra = [x for x in extra if x not in ("--engine", "--engine-only")] + ["--engine-only"]
     log = work / f"{name}.masters.log"
     log.unlink(missing_ok=True)
+    # the instructions met that check a signature in a way the engine does not follow
+    unfollowed: set[str] = set()
 
-    def ask(lists: tuple[str, ...], module: str, more: list[str], env: dict, share: float = 1) -> tuple[bool, str]:
+    def ask(lists: tuple[str, ...], module: str, more: list[str], env: dict, share: float = 1, beside: str = "") -> tuple[bool, str]:
+        nonlocal unfollowed
         old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         try:
-            ok, printed, _ = run_check(code, INV + "-- contract-check: rule Tx.Guarded " + " ".join(lists) + "\n", work, module, [*extra, *more, "--timeout", str(int(left() * share))])
+            ok, printed, said = run_check(code, INV + "-- contract-check: rule Tx.Guarded " + " ".join(lists) + "\n" + beside, work, module, [*extra, *more, "--timeout", str(int(left() * share))])
         finally:
             for k, v in old.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        unfollowed |= standard_counter.other_signatures(said)
         return ok, printed
 
     _, printed = ask(("[]", "[]", "[.op 1]", "[.op 2]", "[.op 4]", "[.op 3]", "[.op 5]"), name + "Masters", [], {"ENGINE_MASTERS": "1", "ENGINE_LOG": str(log)}, 0.4)
     rs, stopped = records(log), stops(printed)
+    # (of the ends of the runs, for the counter alone)
+    inside, rs = [r for r in rs if r.what == "inside"], [r for r in rs if r.what != "inside"]
+    counter = standard_counter.find(log, inside, rs, stopped, choose, lean_place, lean_list, lean_who, unfollowed)
     for i, r in enumerate(rs):
         r.n = i
     # (what `engine_rule` says of a kind of runs that ended before its first step, TvmLean/Proofs/Engine/Rule.lean: of all of them it is no contract that may do anything)
@@ -424,12 +435,15 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
     # the bit of a dictionary: what is in it is a question of all the data (`dictionaries`: no rule of a field speaks of them)
     dictionaries = {own_place(w): "keys" if w[0] == "signerIn" else "list" for r in rs for w in r.who if in_dictionary(w)}
     out["fields"] = [{"place": s, "kind": dictionaries[s] if s in dictionaries else "bits" if isinstance(s[1], int) and s[1] != 267 else "addr"} for s in places]
+    if counter.c and counter.place not in places:
+        out["fields"].append({"place": counter.place, "kind": "int"})
     lost = {s: [r for r in others if not r.keeps(s)] for s in places}
     kept = [s for s in places if not lost[s] and s not in dictionaries]
     strangers, spoken = stranger_paths(rs, lists, places)
-    signed = any("signed" in f and not f.startswith("not (") for r in rs for f in r.facts)
+    signed = bool(unfollowed) or any(map(standard_counter.signs, [*rs, *inside]))
     out["paths"] = strangers + ([{"id": "signed", "kind": "internal", "quiet": True, "signature": True,
                                   "words": ("messages with a signature", "сообщения с подписью")}] if signed else [])
+    out["paths"] += counter.paths()
     out["pathWords"] = {p["id"]: p.pop("words") for p in out["paths"]}
 
     def of_place(r: Record) -> list[str]:
@@ -459,7 +473,7 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
         if proved and not any(w[0] in ("anybody", "anyExternal") for l in lists.values() for w in l):
             r.status = "shown"
             made.append(r.json())
-        return made
+        return made + [r.json() for r in counter.rules(proved, signed, Rule)]
 
     # the places let go of in the first run: the second does not search them again (whoever leads there is in all the lists)
     known = work / f"{name}.free"
@@ -473,7 +487,11 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
         t1 = time.time()
         module = name if scope == "all" else name + scope.capitalize()
         only = [] if scope == "all" else ["--only", f"runs_{scope},runs_{scope}Old"]
-        ok, printed = ask((lean_list(kept, lean_place), lean_list(masters if kept else [], lean_who), *(lean_list(lists[k], lean_who) for k in LISTS)), module, only, env)
+        asked = (lean_list(kept, lean_place), lean_list(masters if kept else [], lean_who), *(lean_list(lists[k], lean_who) for k in LISTS))
+        ok, printed = ask(asked, module, only, env, beside=counter.lean())
+        if not ok and counter.lost(printed):
+            say(f"the counter of the data is not shown to guard what is signed, {time.time() - t1:.0f} s: without it")
+            ok, printed = ask(asked, module, only, env)
         say(f"who may do what, {'every kind of transaction' if scope == 'all' else scope}: {'PROVED' if ok else 'not proved'}, {time.time() - t1:.0f} s")
         part = {"scope": scope, "proved": ok, "turns": [{"seconds": round(time.time() - t1), "rules": ["Tx.Guarded"], "proved": ok}], "form": False,
                 "codeFixed": ok and not lists["code"], "rules": rules(ok, module)}
@@ -487,10 +505,13 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
     outside = [r for r in rs if r.kind == "ext"]
     if "ext" not in stopped and all(any(w[0] in SIGNERS for w in r.who) for r in outside):
         out["payers"] = [w for w in choose(outside) if w[0] in SIGNERS]
+        if out["payers"] and counter.pays():
+            out["counted"] = counter.pays()
         if out["payers"]:
             # what a run does after it has paid was not looked at: it may fail, and the same message be sent again
             out["paths"].append({"id": "signed-outside", "kind": "external", "quiet": False, "what": []})
             out["pathWords"]["signed-outside"] = ("an external message signed with the key: what happens after the contract has agreed to pay was not looked at",
                                                   "внешнее сообщение с подписью ключа: что происходит после того, как контракт согласился платить, не проверено")
     out["notes"] = []
+    out["otherSignatures"] = sorted(unfollowed)
     return out

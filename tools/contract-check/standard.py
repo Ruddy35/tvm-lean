@@ -40,7 +40,7 @@ def Inv (data : Option Cell) : Prop := Layout.Starts data []
 
 ANY_CODE = "fun _ _ => True"
 
-# the size of a code (its BOC, bytes) from which it is followed the other way (standard_large.py)
+# the size of a code (its BOC, bytes) up to which it is followed path by path if the engine (standard_large.py) does not follow it to its ends
 LARGE = 800
 
 # the kinds of message, as the names of the runs and as the probe says them
@@ -384,8 +384,6 @@ def not_shown(printed: str) -> dict[str, int]:
 def large(code: str) -> bool:
     """Whether the paths of the code are too many to be asked one by one: by the size of the code."""
     import base64
-    if os.environ.get("STANDARD_LARGE"):
-        return os.environ["STANDARD_LARGE"] == "1"
     try:
         size = len(base64.b64decode(code[4:])) if code.startswith("b64:") else Path(code).stat().st_size
     except (OSError, ValueError):
@@ -469,21 +467,32 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
         proved = any(p["proved"] for p in parts)
         # who pays for the gas: of the runs that fail too, so apart (and whether or not every path that commits was followed)
         gas = [Rule("PaysOnlySigned", "pays", f"Tx.Authorised {lean_list(result['payers'], lean_who)}", result["payers"], none=not result["payers"])
-               ] if "payers" in result else pay_rules(paths, ok) if given is None and (ok or any(p.kind == "external" for p in paths)) else []
+               ] + ([Rule("PaysOnlyCounted", "payscounted", result["counted"]["lean"], **{k: result["counted"][k] for k in ("place", "width", "body")})] if "counted" in result else []) if "payers" in result else pay_rules(paths, ok) if given is None and (ok or any(p.kind == "external" for p in paths)) else []
+        def paid(rs: list, module: str) -> list[str] | None:
+            """The run of these rules together: none if it proved them, else what it said."""
+            t1 = time.time()
+            both = rs[0].lean if len(rs) == 1 else "fun e old => " + " ∧ ".join(f"{r.lean} e old" for r in rs)
+            good, printed, _ = ask(code, ANY_INV + any_code + f"-- contract-check: payer {both}\n", work, module, ["--only", "pays_ext", *extra, "--timeout", str(left())])
+            why = sorted(set(re.findall(r"the gas: (.+)", printed)))[:4] or [printed[-600:]]
+            for r in rs if good or len(rs) == 1 else []:
+                r.status = "shown" if good else "NOT shown"
+                r.info |= {"seconds": round(time.time() - t1), "module": str(work / f"{module}.lean")} | ({} if good else {"why": why})
+            say(f"{' and '.join(r.name for r in rs)}: {'shown' if good else 'NOT shown'}, {time.time() - t1:.0f} s")
+            return None if good else why
+        # (of the same runs: in one, and if that does not show them one by one)
+        chosen = [r for r in gas if r.status == "chosen"]
+        if len(chosen) > 1 and time.time() - t0 < budget:
+            paid(chosen, name + "Pays")
         for r in gas:
             if r.status == "chosen" and time.time() - t0 < budget:
-                t1 = time.time()
-                good, printed, _ = ask(code, ANY_INV + any_code + f"-- contract-check: payer {r.lean}\n", work, name + r.name,
-                                             ["--only", "pays_ext", *extra, "--timeout", str(left())])
-                r.status = "shown" if good else "NOT shown"
-                r.info |= {"seconds": round(time.time() - t1), "module": str(work / f"{name}{r.name}.lean")} | (
-                    {} if good else {"why": sorted(set(re.findall(r"the gas: (.+)", printed)))[:4] or [printed[-600:]]})
-                say(f"{r.name}: {r.status}, {r.info['seconds']} s")
+                paid([r], name + r.name)
         if faults and all(faults):
             raise ToolFailed(faults[0][:2000])
         result["gas"] = [r.json() for r in gas]
         # after it has paid, a run may fail (exceptions the probe met): then nothing is saved, the counter neither
         result["failsPaid"] = sorted(set(re.findall(r"^\[check\] \[accepted, fails\] (.+)$", log, re.M)), key=lambda x: (len(x), x))
+        import standard_counter
+        result.setdefault("otherSignatures", sorted(standard_counter.other_signatures(log)))
         result |= {"proved": proved, "parts": parts, "invariant": given is not None, "seconds": round(time.time() - t0)}
         # the answers of the first screen (standard_answers.py): with their words, and the verdicts alone
         try:
@@ -501,18 +510,23 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
         say(f"{out}, and the pages beside it; {time.time() - t0:.0f} s")
         return proved
 
-    def by_lists() -> bool:
-        import standard_large
-        result = {"name": name, "code": code, "library": "--as-library" in extra, "assumed": [], "dicts": {}} | standard_large.explore(
-            code, work, name, extra, left, say, ask, Rule, lean_who, lean_place, lean_list)
-        return finish(result, result["parts"], [], result["probe"]["complete"] or "ext" not in result["probe"]["stopped"])
+    # the engine first: who may do what, in one search (standard_large.py); `STANDARD_LARGE`: 1: by it alone, 0: path by path alone. (A user's invariant is for the paths.)
+    way, lists = os.environ.get("STANDARD_LARGE"), None
 
-    if given is None and large(code):
-        return by_lists()
+    def end_lists() -> bool:
+        return finish(lists, lists["parts"], [], lists["probe"]["complete"] or "ext" not in lists["probe"]["stopped"])
+
+    if given is None and way != "0":
+        import standard_large
+        lists = {"name": name, "code": code, "library": "--as-library" in extra, "assumed": [], "dicts": {}} | standard_large.explore(
+            code, work, name, extra, left, say, ask, Rule, lean_who, lean_place, lean_list)
+        if way == "1" or large(code) or any(p["proved"] and p["scope"] == "all" for p in lists["parts"]) or left() <= 60:
+            return end_lists()
+        say(f"not every kind of transaction was followed to its ends, {time.time() - t0:.0f} s: a code this small path by path")
     # every path by itself first: a path that meets a proved one (`check.cut`) is not asked
     asked = (given or ANY_INV) + any_code + "-- contract-check: rule Tx.Probe\n"
     base = ["--only", "runs_ext,runs_int", "--progress"]
-    ok, printed, log = ask(code, asked, work, name + "Probe", [*base, *steps, "--timeout", str(budget // 2), "--cut", "0"])
+    ok, printed, log = ask(code, asked, work, name + "Probe", [*base, *steps, "--timeout", str(min(budget // 2, left())), "--cut", "0"])
     merged = False
     if not ok and "stopped by a budget" in printed and "stopped where no rule" not in printed:
         first = log
@@ -520,9 +534,9 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
         merged = True
         if not ok and len(probe_paths(first)) > len(probe_paths(log)):
             log = first
-    if not ok and given is None and os.environ.get("STANDARD_LARGE") != "0":
-        say(f"the probe did not follow every path in {time.time() - t0:.0f} s: the way for large codes")
-        return by_lists()
+    if not ok and lists:
+        say(f"nor was every path so, {time.time() - t0:.0f} s: what the engine has shown")
+        return end_lists()
     paths = probe_paths(log)
     result: dict = {"name": name, "code": code, "probe": {"complete": ok, "merged": merged, "seconds": round(time.time() - t0)},
                     "paths": [dict(p.j, id=p.id) for p in paths]}
@@ -605,4 +619,6 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
     if not (parts and parts[0]["proved"]):
         # what one kind of message can do, if the other or tick-tock is not followed to its end
         parts += [prove(k) for k in KIND if k not in failed and any(p.kind == KIND[k] for p in paths)]
+    if lists and not any(p["proved"] for p in parts) and any(p["proved"] for p in lists["parts"]):
+        return end_lists()
     return finish(result, parts, paths, ok, log)

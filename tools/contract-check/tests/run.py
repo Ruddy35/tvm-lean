@@ -553,7 +553,7 @@ def as_library_assumption_used():
     init, _ = cell_hash("00110", (code, data))
     # a configuration of the mainnet, version 15 (fixtures/replay)
     config = REPO / "fixtures" / "replay" / "cells" / "99fbe9086d88a4a5828aecbc2373987087c8ee8540c9fb8e72b1209ee1f0e0a0.boc"
-    text = out.read_text() + (HERE / "library.lean").read_text().replace("ADDRESS", str(int.from_bytes(init, "big"))).replace(
+    text = out.read_text().replace("-- #print axioms", "#print axioms") + (HERE / "library.lean").read_text().replace("ADDRESS", str(int.from_bytes(init, "big"))).replace(
         "CONFIG", str(config))
     mods = ["TvmLean.Proofs.Tx.MsgState", "TvmLean.Proofs.Tx.Example"]
     subprocess.run(["lake", "build", *mods], cwd=REPO, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -730,7 +730,7 @@ def standard_large_guarded():
     want = {"external": "shown", "data": "shown", "field0": "shown", "field1": "shown", "send": "shown", "code": "shown"}
     assert {k: s.get(k) for k in want} == want, s
     # (what it sends back to whoever asks is no more than came, and goes back to him: that is proved)
-    assert s["answers"] == {**ALL_PROVED, "replay": "unseen", "gas": "open"}, s["answers"]
+    assert s["answers"] == {**ALL_PROVED, "gas": "open"} and s["replay"] == "shown", s["answers"]
     assert "By these operations it only answers: `0x10000005`." in first_screen("GuardedLarge"), first_screen("GuardedLarge")
     send = next(x for x in s["r"]["rules"] if x["topic"] == "send")
     assert sorted(k for k, _ in send["who"]) == ["op", "sender"] and send["paths"] == ["op10000005"], send
@@ -837,6 +837,8 @@ def standard_large_configured():
     validator = ("signerIn", (("config", (), 34), ((168,), 1), 0, 16, 40, ("bits", 32)))
     assert named(s, "data") == {of_parameter(1, -1), validator} and named(s, "code") == {of_parameter(0, -1)}, (named(s, "data"), named(s, "code"))
     assert s["answers"]["code"] == s["answers"]["owner"] == "proved", s["answers"]
+    # nothing comes from outside the network, that is proved; but an internal message signed with a key works as often as it is sent: no counter
+    assert s["external"] == "shown" and s["inside"] == "NOT shown" and s["answers"]["replay"] == "open", s
     page = first_screen("Configured")
     assert page.count("whoever controls the configuration (the validators, by their votes) can name another there") == 2 and page.count("so also by whoever controls it") == 2 and (
         "Assumed: the configuration" in page and "a validator of the current set" in page and "the config contract" in page), page
@@ -1141,6 +1143,14 @@ def standard_answers_say_no_more_than_the_rules():
     # an operation of no standard is no order by one, but what whoever wrote makes of it nobody knows: said apart, not `proved`
     a = next(x for x in standard_page.answers(result(only, [number], True)) if x["topic"] == "orders")
     assert a["verdict"] == "open" and a["answers"] == ["op00000007"] and not a["paths"], a
+    # nothing from outside takes effect; but the code has an instruction that checks a signature in a way that is not followed: what is signed so may be in a message of another contract
+    lone = lambda *more: {**result({}, []), **({"otherSignatures": ["P256_CHKSIGNU"]} if more else {})}
+    for others, inside, verdict in (((), None, "proved"), ((1,), None, "unseen"), ((1,), "NOT shown", "unseen"), ((1,), "shown", "proved")):
+        r = lone(*others)
+        r["parts"][0]["rules"] += [{"topic": "external", "name": "ExternalMessages", "status": "shown", "who": [], "none": True, "paths": []}] + (
+            [{"topic": "inside", "name": "InsideGuard", "status": inside, "who": [], "paths": [], "place": owner}] if inside else [])
+        a = next(x for x in standard_page.answers(r) if x["topic"] == "replay")
+        assert a["verdict"] == verdict, (others, inside, a)
     # back to the sender, proved: but an order to a token wallet that wrote is one
     back = {"send": None, "back": [], "within": [], "once": []}
     assert verdicts(back, [tells])["orders"] == "proved" and verdicts(back, [order])["orders"] == "open" and verdicts(back, [])["orders"] == "open"
@@ -1263,6 +1273,155 @@ def standard_wallet3_without_seqno():
     s = standard("NoSeqno", str(STANDARD / "wallet3-noseqno.boc"))
     assert s["external"] == s["data"] == s["send"] == "shown" and s["replay"] == "NOT shown", s
     assert s["answers"] == {**ALL_PROVED, "replay": "open", "gas": "open"} and s["gas"] == ["shown"], s
+
+
+@test(full=True)
+def standard_large_wallet3():
+    """The way for large codes says of a wallet what the other says: the counter guards what is signed (`Tx.CounterBy`), and who pays; and of its broken twins no more than that one."""
+    want = {"external": "shown", "replay": "shown", "data": "shown", "send": "shown"}
+    s = standard("Wallet3Large", WALLET3, large=True)
+    assert {k: s.get(k) for k in want} == want and s["r"]["codeFixed"], s
+    assert s["answers"] == {**ALL_PROVED, "gas": "open"} and s["gas"] == ["shown", "shown"], s
+    assert "theorem no_replay" in (WORK / "Wallet3Large" / "Wallet3Large.lean").read_text()
+    # `ACCEPT` before the checks: what takes effect carries the counter, and anybody makes it pay
+    s = standard("AcceptFirstLarge", str(STANDARD / "wallet3-accept-first.boc"), large=True)
+    assert s["replay"] == "shown" and s["gas"] == ["NOT shown", "NOT shown"] and s["answers"] == {**ALL_PROVED, "gas": "open"}, s
+    # no counter
+    s = standard("NoSeqnoLarge", str(STANDARD / "wallet3-noseqno.boc"), large=True)
+    assert s["replay"] == "NOT shown" and s["answers"] == {**ALL_PROVED, "replay": "open", "gas": "open"} and s["gas"] == ["shown"], s
+
+
+@test(full=True)
+def standard_signatures_inside_are_not_passed_over():
+    """A contract that takes nothing from outside the network and reads a signature in the message of another contract, with nothing against its being brought again: the replay is not proved, by
+    neither way, whichever instruction checks the signature. (Path by path it was, for `CHKSIGNS`: the probe knew `CHKSIGNU` alone.)"""
+    s = standard("ConfiguredPaths", str(STANDARD / "configured.boc"))
+    assert s["external"] == "shown" and s["inside"] == "NOT shown" and s["answers"]["replay"] == "open", s
+    for name, large in (("OtherwisePaths", False), ("Otherwise", True)):
+        s = standard(name, str(STANDARD / "signed-otherwise.boc"), large=large)
+        r = json.loads((WORK / name / f"{name}.standard.json").read_text())
+        assert r["otherSignatures"] == ["P256_CHKSIGNU"] and s["external"] == "shown" and s["answers"]["replay"] != "proved", (name, r["otherSignatures"], s)
+        assert large or "`P256_CHKSIGNU`" in first_screen(name), first_screen(name)
+
+
+@test(full=True)
+def standard_engine_first():
+    """Nothing said of the way (`STANDARD_LARGE`), the engine is first whatever the size, and is enough where it follows every kind of transaction; a small code it does not is followed path
+    by path."""
+    code = str(STANDARD / "wallet3-noseqno.boc")
+    want = {**ALL_PROVED, "replay": "open", "gas": "open"}
+    check(code, "--standard", "--name", "First", "--out", str(WORK / "First" / "First.lean"), code=0, want=("PROVED",), never=("path by path",))
+    r = json.loads((WORK / "First" / "First.standard.json").read_text())
+    assert r["probe"].get("large") and r["answers"] == want, (r["probe"], r["answers"])
+    # an engine that has followed nothing (in its place: the rest of the tool is as it is)
+    sys.path[:0] = [str(HERE.parent), str(HERE.parent.parent / "contract-map")]
+    import standard as std
+    import standard_large as large
+    real, asked = large.explore, []
+    large.explore = lambda *a: asked.append(a) or {"probe": {"complete": False, "large": True, "stopped": {k: ["?"] for k in large.KINDS}, "seconds": 0}, "parts": [], "paths": [], "pathWords": {},
+                                                   "fields": [], "notes": [], "hash": ""}
+    try:
+        (WORK / "Second").mkdir(exist_ok=True)
+        assert std.run(code, None, (WORK / "Second").resolve(), "Second", [])
+    finally:
+        large.explore = real
+    r = json.loads((WORK / "Second" / "Second.standard.json").read_text())
+    assert len(asked) == 1 and not r["probe"].get("large") and r["answers"] == want, (r["probe"], r["answers"])
+
+
+@test(full=True)
+def standard_large_counter():
+    """A signed order from outside or in the message of another contract, the counter in another place of each: both work once. Not if the second leaves the counter as it is, nor if
+    anybody may set it back."""
+    s = standard("Counter", str(STANDARD / "counter.boc"), large=True)
+    assert s["replay"] == s["inside"] == "shown" and s["answers"]["replay"] == "proved", s
+    at = {x["topic"]: (x["width"], x["body"]) for x in s["r"]["rules"] if x["topic"] in ("replay", "inside")}
+    assert at == {"replay": (32, 512), "inside": (32, 608)}, at
+    s = standard("CounterInside", str(STANDARD / "counter-inside.boc"), large=True)
+    assert s["replay"] == "shown" and s["inside"] == "NOT shown" and s["answers"]["replay"] == "open", s
+    s = standard("CounterReset", str(STANDARD / "counter-reset.boc"), large=True)
+    assert s["replay"] == s["inside"] == "NOT shown" and s["answers"]["replay"] == "open", s
+
+
+@test(full=True)
+def standard_large_wallets():
+    """The two codes most used in the network, wallets v5r1 and v4r2: all but the fees of a signed message that fails after the contract has agreed to pay."""
+    for n, name in ((1, "WalletV5"), (2, "WalletV4")):
+        s = standard(name, corpus(n)[0], large=True)
+        assert s["answers"] == {**ALL_PROVED, "gas": "open"} and s["gas"] == ["shown", "shown"], (name, s["answers"], s["gas"])
+
+
+@test()
+def standard_counter_of_a_log():
+    """Which number of the data is taken for the counter, from the ends of the runs as the engine logs them; what the rule asked is then proved or not."""
+    sys.path[:0] = [str(HERE.parent), str(HERE.parent.parent / "contract-map")]
+    import standard
+    import standard_counter as counter
+    import standard_large as large
+    C = lambda after, w, q, grows=True, width=32: {"after": after, "width": width, "w": w, "q": q, "grows": grows}
+    E = lambda kind, carried=(), kept=(), rest=None, same=False: {"kind": kind, "idle": False, "place": "(code:1)", "carried": list(carried), "kept": kept if kept is None else list(kept), "rest": rest, "same": same}
+    log = WORK / "ends.masters.log"
+    log.parent.mkdir(exist_ok=True)
+
+    def found(*es: dict, inside: list = [], stopped: dict = {}, free: bool = False):
+        log.write_text("\n".join("[ends] " + json.dumps(e) for e in es))
+        who = [large.Record({"what": "inside", "kind": "int", "facts": [], "place": "?", "who": [w]}) for w in inside]
+        rs = [large.Record({"what": "send", "kind": "int", "facts": [], "place": "?", "who": [], "free": "why"})] if free else []
+        return counter.find(log, who, rs, stopped, large.choose, standard.lean_place, standard.lean_list, standard.lean_who)
+    seqno, wallet = C([], 32, 64), C([32], 32, 32, False)
+    ext = E("ext", [seqno, wallet], [[[], 32]])
+    c = found(ext, E("int", kept=[[[], 320]]), inside=[{"op": 7}])
+    assert c.c == ((), 32, 32, 64) and c.lean() == "-- contract-check: rule Tx.CounterBy ⟨[], .bits 32⟩ 32 64 32 64 [.op 7]\n", c.lean()
+    # a number that is compared and stays, a run that carries none, one that was not followed, one let go of
+    assert found(E("ext", [wallet])).bad and found(ext, E("ext")).bad and not found(ext, stopped={"int": ["?"]}).looked and not found(ext, free=True).looked
+    # data that come out of a loop: asked; data that lose the counter, or whose first bits alone stay: not
+    assert found(ext, E("int", kept=None)).c and found(ext, E("int", same=True)).c and found(ext, E("int", rest=[])).c
+    assert found(ext, E("int")).bad and found(ext, E("int", kept=[[[], 31]])).bad and found(ext, E("int", rest=[33])).bad
+    # inside other messages: at its own place in the body; one that carries it here and another there is not said, nor one signed without it
+    assert found(ext, E("int", [C([], 32, 128)])).at == (32, 128)
+    assert found(ext, E("int", [C([], 32, 128)]), E("int", [C([], 32, 96)])).who == [("anyInternal", None)]
+    key = {"key": {"after": [64], "part": 256}, "sig": ["last"]}
+    assert found(ext, E("int", kept=[[[], 32]]), inside=[key]).who == [("anyInternal", None)]
+    # nothing from outside takes effect: the counter of what is signed inside; without one, that nothing from outside does is what is proved; and nothing is asked where nothing is signed
+    c = found(E("int", [C([], 32, 128)]))
+    assert not c.c and not c.none, "no signature was seen"
+    c = found(E("int", kept=[[[], 32]]), inside=[key])
+    assert c.none and c.lean() == "-- contract-check: rule Tx.CounterBy ⟨[], .bits 0⟩ 0 0 0 0 [.anyInternal]\n" and not c.pays(), c.lean()
+    assert [(r.topic, r.status, r.lean) for r in c.rules(True, True, standard.Rule)] == [("external", "shown", "Tx.ExternalSigned []"), ("inside", "NOT shown", "")]
+    assert [r.topic for r in c.rules(False, True, standard.Rule)] == ["inside"]
+    c = found(E("int", [C([], 32, 128)]), E("int", kept=[[[], 32]]), inside=[key])
+    assert c.c == ((), 32, 32, 128) and not c.none and c.who == [("anyInternal", None)], (c.c, c.who)
+    # parts of the data that stay as one piece, or all from a bit on
+    for after, width, kept, yes in (([64], 256, [[[], 320]], True), ([64], 256, [[[], 319]], False), ([], 32, [[[], 32]], True), ([267, "coins"], 8, [[[267], 32]], False), ([40], 8, [[[32], 16]], True),
+                                    ([40], 9, [[[32], 16]], False)):
+        assert counter.inside(after, width, kept) == yes, (after, width, kept)
+    assert counter.follows([65], [33]) and counter.follows([33], [33]) and not counter.follows([32], [33]) and counter.follows(["coins", 8], ["coins"]) and not counter.follows([8], None)
+
+
+@test()
+def corpus_report_of_the_six_questions():
+    """`tools/corpus/run.py report --tool standard`: every code with its share of the runs, by the answer to each question; answers out of the line of the run or of its page; what an answer
+    that is not proved rests on; a run that did not end is no answer."""
+    d = WORK / "report"
+    (d / "pages" / "one").mkdir(parents=True)
+    hs = [f"{i:08x}" + "0" * 56 for i in range(1, 5)]
+    shares = (0.4, 0.3, 0.2, 0.1)
+    (d / "corpus.jsonl").write_text("".join(json.dumps({"rank": i + 1, "hash": h, "share": x, "split": [1, 0, 0], "interfaces": [f"kind{i + 1}"]}) + "\n" for i, (h, x) in enumerate(zip(hs, shares))))
+    (d / "libs.jsonl").write_text("")
+    (d / "meta.json").write_text(json.dumps({"days": 1, "from": "a", "to": "b"}))
+    q = lambda verdict, *paths: {"verdict": verdict, "paths": list(paths)}
+    topics = ("ton", "orders", "owner", "code", "replay", "gas")
+    page = {"questions": [{"topic": t, **q("proved")} for t in topics]}
+    (d / "pages" / "one" / f"C{hs[0][:8]}.standard.json").write_text(json.dumps(page))
+    line = lambda h, **x: "RESULT " + json.dumps({"hash": h, "kind": "int", "tool": "standard", "seconds": 10, "state": "complete", **x}) + "\n"
+    answers = {**{t: ["proved", []] for t in topics}, "replay": ["unseen", []], "ton": ["open", ["what stops it"]]}
+    (d / "a.log").write_text(line(hs[0]) + line(hs[1], answers=answers) + line(hs[2], state="time", seconds=3600))
+    out = subprocess.run([sys.executable, str(REPO / "tools" / "corpus" / "run.py"), "report", "--corpus", str(d), "--tool", "standard", str(d), "--pages", str(d / "pages")],
+                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    assert out.returncode == 0, out.stdout
+    for want in ("| takes its TON | 40.0 | 30.0 | 0.0 | 20.0 | 10.0 |", "| uses a signed message twice | 40.0 | 0.0 | 30.0 | 20.0 | 10.0 |", "All six are proved for 40.0 % of these runs",
+                 "| what stops it | 30.0 |", "| kind3 | 20.00 | - | - | - | - | - | - | time, 3600 s |", "| kind4 | 10.00 |  |  |  |  |  |  | not run |"):
+        assert want in out.stdout, (want, out.stdout)
 
 
 BOOKS = EXAMPLES / "books"

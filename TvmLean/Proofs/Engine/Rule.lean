@@ -128,7 +128,9 @@ def engineRuleAlone (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lea
   let data := id `data
   evalTactic (← `(tactic| first
     | (by_cases $hord:ident : (Option.getD $data:ident TvmLean.Cell.empty).special = false
-       case neg => exact TvmLean.Engine.guard_special (fun _ => True.intro) (fun _ => True.intro) $hord:ident _
+       case neg => first
+         | exact TvmLean.Engine.guard_special (fun _ => True.intro) (fun _ => True.intro) $hord:ident _
+         | exact TvmLean.Engine.count_special (fun _ => True.intro) (fun _ => True.intro) $hord:ident _
        check_destruct $hord [$args,*])
     | skip))
   evalTactic (← `(tactic| check_destruct $hP [$args,*]))
@@ -146,9 +148,11 @@ def engineRuleAlone (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lea
   if ← g.withContext do
       let t ← instantiateMVars (← g.getType)
       let (``KeepsActs, #[P, A, r]) := t.getAppFnArgs | return false
-      let some a := guard? (mkAppN (mkConst ``keepsActsCtx) #[P, A, r, r, r, r]) | return false
+      let Γ := mkAppN (mkConst ``keepsActsCtx) #[P, A, r, r, r, r]
+      let some a := guard? Γ | return false
+      if (counter? Γ).isSome then return false
       let old := (← getLCtx).getFVarIds.foldl (·.insert ·) ({} : Std.HashSet FVarId)
-      let (prove, _) ← proveMaster args.elemsAndSeps (← Check.stepSimp args.getElems) old t
+      let (prove, _, _, _) ← proveMaster args.elemsAndSeps (← Check.stepSimp args.getElems) old t
       let some hs ← freeArgs? prove s!"nothing of these runs was followed: {((← left[0]!.toString).take 300)}" "" P a | return false
       g.assign (mkAppN (mkConst ``keeps_free) (#[P] ++ a ++ #[r] ++ hs))
       return true
