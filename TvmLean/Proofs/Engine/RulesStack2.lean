@@ -119,6 +119,59 @@ theorem xchg_rule (x y : Nat) : Rule (.xchg x y) (wStk [.swap x y]) := by
     refine Out.ite (fun _ => ?_) (fun _ => h.err' (e := .stkUnd) (by decide))
     exact Out.stkLast h hw fun l y hl hh => hh.next (hK _ hl)
 
+/-- `f` of `l` after `n` pushes of the value at depth `y`. -/
+def againK (y : Nat) (n : Nat) (l : List SVal) (f : List SVal → Prop) : Prop :=
+  match n with
+  | 0 => f l
+  | n + 1 => fetchK l y fun v => againK y n (v :: l) f
+
+/-- The stack `l` after `n` pushes of the value at depth `y`. -/
+def again (y : Nat) (n : Nat) (l : List SVal) : List SVal :=
+  match n with
+  | 0 => l
+  | n + 1 => again y n (l[y]?.getD .null :: l)
+
+theorem againK_eq {y n : Nat} {l : List SVal} {f : List SVal → Prop} (h : againK y n l f) (hy : y < l.length) : f (again y n l) := by
+  induction n generalizing l with
+  | zero => exact h
+  | succ n ih =>
+    obtain ⟨v, h1, h2⟩ := fetchK_get h hy
+    have := ih h2 (by simp only [List.length_cons]; omega)
+    rw [again, h1]; exact this
+
+theorem run_again {y : Nat} (L : List Nat) : ∀ (l : List SVal) (x : VmState), x.stack = denStack l → y < l.length →
+    ExceptT.run (forIn L PUnit.unit fun _ _ => (do let v ← VM.fetch y; VM.push v; pure (ForInStep.yield PUnit.unit) : VM (ForInStep PUnit))) x =
+      (.ok PUnit.unit, { x with stack := denStack (again y L.length l) }) := by
+  induction L with
+  | nil => intro l x hs hy; show (Except.ok PUnit.unit, x) = _; rw [List.length_nil, again, ← hs]
+  | cons a L ih =>
+    intro l x hs hy
+    have hv : l[y]? = some l[y] := List.getElem?_eq_getElem hy
+    have e : (denStack l)[(denStack l).size - 1 - y]! = l[y].den := denStack_at l y _ hv
+    rw [List.forIn_cons, VM.run_bind, VM.run_bind, VM.run_fetch, if_pos (by rw [hs, denStack_size]; exact hy), hs, e]
+    have ih := ih (l[y] :: l) { x with stack := denStack (l[y] :: l) } rfl (by simp only [List.length_cons]; omega)
+    rw [VM.bindRes_ok, VM.run_bind, VM.run_push, VM.bindRes_ok, VM.run_pure, VM.bindRes_ok, hs]
+    refine Eq.trans ih ?_
+    rw [List.length_cons, again, hv]; rfl
+
+/-- `BLKPUSH n, y`. -/
+def wBlkPush (n y : Nat) : Wp := fun _ K _ s => againK y n s.stack fun l => K (s.setStack l)
+theorem blkPush_rule (n y : Nat) : Rule (.blkPush n y) (wBlkPush n y) := by
+  refine block_rule (w := fun l f => againK y n l f) (y + 1) (again y n) (fun l f h hd => againK_eq h hd) (fun x l hs hk => ?_) (fun x l hs hk => ?_)
+  · vm_open
+    rw [VM.run_ite, if_pos (by rw [hs, denStack_size]; omega), Std.Range.forIn_eq_forIn_range']
+    have := run_again (y := y) (List.range' 0 n 1) l x hs (by omega)
+    rw [List.length_range'] at this
+    simpa [Std.Range.size] using this
+  · vm_open; rw [VM.run_ite, if_neg (by rw [hs, denStack_size]; omega)]; rfl
+
+/-- `DEPTH`. -/
+def wDepth : Wp := fun _ K _ s => K (s.setStack (.int (Int.ofNat s.stack.length) :: s.stack))
+theorem depth_rule : Rule .depth wDepth := by
+  rule_start
+  refine Out.smallLast (K := K) hK h (.int (Int.ofNat s.stack.length)) ?_ hw
+  rw [h.den.stack, denStack_size]; rfl
+
 /-! ## Null -/
 
 def wPushNull : Wp := fun _ K _ s => K (s.setStack (.null :: s.stack))

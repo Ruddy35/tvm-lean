@@ -213,7 +213,7 @@ def engineCore (S : Solver) : TacticM Bool := withMainContext do
   kindDeadline.set none
   if let some a := guard? Γ then
     if let some d := (← IO.getEnv "CONTRACT_CHECK_DEADLINE").bind (·.toNat?) then
-      unless kindStr a[7]! == "int" do kindDeadline.set (some (now + (d - now) * 15 / 100))
+      unless kindStr a[7]! == "int" do kindDeadline.set (some (now + (d - now) * 30 / 100))
   -- (for the tests: the milliseconds each kind has)
   if let some ms := (← IO.getEnv "ENGINE_KIND_MS").bind (·.toNat?) then kindDeadline.set (some (now + ms))
   let ok ← g1.withContext do solveAll S [{ goal := g1, cx := { cx with n := .fvar x }, kind := .later }] searchFuel
@@ -727,6 +727,7 @@ def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
       gens := ← IO.mkRef {}
       seen := ← IO.mkRef {}
       shapes := ← IO.mkRef {}
+      firsts := ← IO.mkRef {}
       kept := ← IO.mkRef {}
       hits := ← IO.mkRef 0
       stop := if fallback then .always else .never }

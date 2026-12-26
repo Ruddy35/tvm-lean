@@ -132,7 +132,7 @@ def refAt? (old r : Expr) : MetaM (Option (Array Nat × Expr × Expr × Nat)) :=
 
 /-- What one piece of the data of the other contract is, with the proof. -/
 def initPartOf (A : About) (x : Expr) : MetaM (Option (InitPart × Expr)) := do
-  unless x.hasFVar do
+  unless x.hasFVar || heavy x do
     let .lit (.natVal n) ← kwhnf (← mkAppM ``Array.size #[x]) | return none
     let .lit (.natVal v) ← kwhnf (mkApp (mkConst ``bitsToNat) x) | return none
     if n > 600 then return none

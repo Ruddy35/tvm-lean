@@ -272,7 +272,7 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
   let described ← IO.mkRef ({} : Std.HashMap Expr Json)
   -- what a hypothesis says is worked out once: a proof is good where its hypotheses are, and that there is none where there are no more of them than then
   let known ← IO.mkRef ({} : Std.HashMap Expr (Option Expr × Nat))
-  let whos ← IO.mkRef ({} : Std.HashMap Expr (Array Expr × Array (Array Expr) × Nat))
+  let whos ← IO.mkRef ({} : Std.HashMap Expr (Array Expr × Array (Array Expr) × Nat × Nat))
   let once (key : Expr) (x : MetaM (Option Expr)) : MetaM (Option Expr) := do
     let lctx ← getLCtx
     if let some (r, n) := (← known.get)[key]? then
@@ -285,12 +285,14 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
   let whoOf (A : About) (h : Expr) : MetaM (Array Expr × Array (Array Expr)) := do
     let ty ← inferType h
     let n := (← getLCtx).numIndices
-    if let some (w, l, n') := (← whos.get)[ty]? then
-      if !w.isEmpty || !l.isEmpty || n ≤ n' then return (w, l)
+    -- (that nobody is named by it is looked at again where more is known, a few times: it takes long, and is asked at every end for every message and list)
+    let tries := ((← whos.get)[ty]?.map (·.2.2.2)).getD 0
+    if let some (w, l, n', _) := (← whos.get)[ty]? then
+      if !w.isEmpty || !l.isEmpty || n ≤ n' || tries ≥ 3 then return (w, l)
     let w := (← whoseBy A h ty).map (·.1)
     let l := ((← eitherOf A ty).getD #[])
     let l := if l.size < 2 then #[] else l
-    whos.modify (·.insert ty (w, l, n))
+    whos.modify (·.insert ty (w, l, n, tries + 1))
     return (w, l)
   let told (p : Expr) : MetaM (Option Expr) := do
     let p ← instantiateMVars p

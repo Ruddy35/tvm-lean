@@ -14,15 +14,24 @@ open Lean Meta Tx Check
 /-- The pieces of a message, those of known bits as their bits. -/
 inductive Piece | known (b : Array Bool) | other (x : Expr)
 
+/-- The value of closed bits: of a number written out at once, by the compiler where it has code for all of it, else by the kernel's evaluator, which takes
+long for many of them. -/
+def bitsValue? (x : Expr) : MetaM (Option (Array Bool)) := do
+  if x.hasFVar || heavy x then return none
+  if let (``natToBits, #[n, k]) := x.getAppFnArgs then
+    if let (.lit (.natVal n), .lit (.natVal k)) := (← kwhnf n, ← kwhnf k) then return some (natToBits n k)
+  let x' := mkApp2 (mkConst ``Option.some [0]) (mkConst ``BitString) x
+  if let some b ← (try Check.timed "words: compiled" (Exec.evalKeyBits x') catch _ => return none) then return some b
+  let .lit (.natVal n) ← Check.timed "words: size by the kernel" (kwhnf (← mkAppM ``Array.size #[x])) | return none
+  let .lit (.natVal v) ← Check.timed "words: bits by the kernel" (kwhnf (mkApp (mkConst ``bitsToNat) x)) | return none
+  return some (natToBits v n)
+
 /-- `a ++ (b ++ ..)` taken apart. -/
 def piecesOf (T : Expr) : (fuel : Nat := 1000) → MetaM (List Piece)
   | 0 => return []
   | fuel + 1 => do
     let one (x : Expr) : MetaM Piece := do
-      if x.hasFVar then return .other x
-      let .lit (.natVal n) ← kwhnf (← mkAppM ``Array.size #[x]) | return .other x
-      let .lit (.natVal v) ← kwhnf (mkApp (mkConst ``bitsToNat) x) | return .other x
-      return .known (natToBits v n)
+      return match ← bitsValue? x with | some b => .known b | none => .other x
     match T.getAppFnArgs with
     | (``HAppend.hAppend, #[_, _, _, _, x, T]) =>
       let l ← piecesOf T fuel
@@ -54,7 +63,7 @@ def builderOf? (c : Expr) : Option Expr := match c.getAppFnArgs with
 def cellPieces (c : Expr) : MetaM (List Piece) := do
   let some b := builderOf? c | return []
   let empty ← mkAppOptM ``List.toArray #[mkConst ``Bool, ← mkAppOptM ``List.nil #[mkConst ``Bool]]
-  let some (T, _) ← pieces c b empty (mkApp3 (mkConst ``pieces_start) c b (← mkEqRefl c)) 1000 | return []
+  let some (T, _) ← Check.timed "words: pieces" <| pieces c b empty (mkApp3 (mkConst ``pieces_start) c b (← mkEqRefl c)) 1000 | return []
   piecesOf T
 
 /-- Whose the address `x` (its bits) is: the sender's, one of the data, one of the message's body, one put together of a hash, else not known. -/
