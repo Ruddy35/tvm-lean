@@ -444,6 +444,13 @@ def time_budget():
     assert time.time() - t0 < 120, "it did not stop in time"
 
 
+@test(full=True)
+def an_amount_of_zero():
+    # a compiler writes the amount 0 as four constant bits: the length and no bytes of a field `coins`
+    check(str(REPO / "tools" / "pipeline" / "examples" / "tab" / "tab.boc"), str(HERE / "tab-form.lean"), "--engine", "--only", "runs_int", "--timeout", "900", code=0, want=("PROVED",),
+          never=("the data left is not shown",))
+
+
 @test()
 def verdict_for_programs():
     f = WORK / "verdict.json"

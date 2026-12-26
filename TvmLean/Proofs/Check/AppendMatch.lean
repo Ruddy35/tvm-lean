@@ -22,6 +22,9 @@ theorem append_congr_right {α : Type} {A A' B B' : Array α} (h1 : A = A') (h2 
 theorem append_nil_of {α : Type} {A A' N : Array α} (h1 : A = A') (h2 : #[] = N) : A = A' ++ N := by
   subst h1 h2; exact (Array.append_empty).symm
 
+theorem nil_append_of {α : Type} {A N B : Array α} (h1 : #[] = N) (h2 : A = B) : A = N ++ B := by
+  subst h1 h2; exact Array.empty_append.symm
+
 theorem lit_append {α : Type} {l l1 l2 : List α} {A' B' : Array α} (h : l = l1 ++ l2) (h1 : l1.toArray = A')
     (h2 : l2.toArray = B') : l.toArray = A' ++ B' := by
   subst h h1 h2; simp
@@ -70,13 +73,29 @@ def cellPart? (e : Expr) : MetaM (Option (Expr × Expr)) := do
     if lhs == e then return some (rhs, d.toExpr)
   return none
 
+/-- The amount whose length in bytes this is, `(natLenBits x + 7) / 8` (`Layout.Field.coins`). -/
+def coinsLenOf? (e : Expr) : Option Expr := do
+  guard (e.isAppOfArity ``HDiv.hDiv 6 && (e.getArg! 5).nat? == some 8)
+  let s := e.getArg! 4
+  guard (s.isAppOfArity ``HAdd.hAdd 6 && (s.getArg! 5).nat? == some 7 && (s.getArg! 4).isAppOfArity ``natLenBits 1)
+  return (s.getArg! 4).appArg!
+
+/-- The bytes of the amount 0 (`natToBits 0 ((natLenBits 0 + 7) / 8 * 8)`): there are none. -/
+def noBytes (e : Expr) : Bool :=
+  e.isAppOfArity ``natToBits 2 && (e.getArg! 0).nat? == some 0 && (e.getArg! 1).isAppOfArity ``HMul.hMul 6 &&
+    ((coinsLenOf? ((e.getArg! 1).getArg! 4)).bind (·.nat?)) == some 0
+
 /-- A number stored as `n` bits (`b1`: `natToBits x n`, `twosBits x n`) against bits written out: if `x` is an
-unknown, the number they are. -/
+unknown, the number they are; if it is the length of an amount that is an unknown, and they are 0 (a compiler writes the
+amount 0 as four constant bits), the amount 0. -/
 def assignLitNum (xs : List Expr) (b1 : Expr) : MetaM Unit := do
   let signed := b1.isAppOfArity ``twosBits 2
   unless signed || b1.isAppOfArity ``natToBits 2 do return
   let some n := (← instantiateMVars (b1.getArg! 1)).nat? | return
   let x ← instantiateMVars (b1.getArg! 0)
+  if let some y := coinsLenOf? x then
+    if y.isMVar && n ≤ xs.length && (xs.take n).all (·.isConstOf ``Bool.false) then discard <| isDefEq y (mkNatLit 0)
+    return
   unless x.isMVar && n ≤ xs.length do return
   let bits := xs.take n
   unless bits.all fun b => b.isConstOf ``Bool.true || b.isConstOf ``Bool.false do return
@@ -111,7 +130,13 @@ def appendMatch (a b : Expr) : (fuel : Nat := 256) → MetaM (Option Expr)
       return none
     -- the bits of `a`, if written out
     let lits (e : Expr) : List Expr := (do guard (e.isAppOfArity ``List.toArray 2); return (← e.appArg!.listLit?).2).getD []
+    let nothing (e : Expr) : MetaM (Option Expr) := do
+      unless noBytes e do return none
+      let z ← mkAppOptM ``List.toArray #[mkConst ``Bool, ← mkAppOptM ``List.nil #[mkConst ``Bool]]
+      observing? (mkDecideProof (← mkEq z e))
     unless b.isAppOfArity ``HAppend.hAppend 6 do
+      if (lits a).isEmpty && a.isAppOfArity ``List.toArray 2 then
+        if let some h ← nothing b then return some h
       assignOptField a b
       assignLitNum (lits a) b
       if let some (n, h) ← litNum? (mkConst ``Bool) (lits a) b then
@@ -119,6 +144,9 @@ def appendMatch (a b : Expr) : (fuel : Nat := 256) → MetaM (Option Expr)
       if ← withReducible (isDefEq a (← reduceField b)) then return some (← mkEqRefl a)
       return none
     let B2 := b.getArg! 5
+    if let some h1 ← nothing (b.getArg! 4) then
+      let some h2 ← appendMatch a B2 fuel | return none
+      return some (← mkAppM ``nil_append_of #[h1, h2])
     assignOptField (if a.isAppOfArity ``HAppend.hAppend 6 then a.getArg! 4 else a) (b.getArg! 4)
     let B1 ← reduceField (b.getArg! 4)
     assignLitNum (lits (if a.isAppOfArity ``HAppend.hAppend 6 then a.getArg! 4 else a)) B1
