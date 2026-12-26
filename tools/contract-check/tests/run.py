@@ -1280,6 +1280,31 @@ def standard_signatures_inside_are_not_passed_over():
 
 
 @test(full=True)
+def standard_engine_first():
+    """Nothing said of the way (`STANDARD_LARGE`), the engine is first whatever the size, and is enough where it follows every kind of transaction; a small code it does not is followed path
+    by path."""
+    code = str(STANDARD / "wallet3-noseqno.boc")
+    want = {**ALL_PROVED, "replay": "open", "gas": "open"}
+    check(code, "--standard", "--name", "First", "--out", str(WORK / "First" / "First.lean"), code=0, want=("PROVED",), never=("path by path",))
+    r = json.loads((WORK / "First" / "First.standard.json").read_text())
+    assert r["probe"].get("large") and r["answers"] == want, (r["probe"], r["answers"])
+    # an engine that has followed nothing (in its place: the rest of the tool is as it is)
+    sys.path[:0] = [str(HERE.parent), str(HERE.parent.parent / "contract-map")]
+    import standard as std
+    import standard_large as large
+    real, asked = large.explore, []
+    large.explore = lambda *a: asked.append(a) or {"probe": {"complete": False, "large": True, "stopped": {k: ["?"] for k in large.KINDS}, "seconds": 0}, "parts": [], "paths": [], "pathWords": {},
+                                                   "fields": [], "notes": [], "hash": ""}
+    try:
+        (WORK / "Second").mkdir(exist_ok=True)
+        assert std.run(code, None, (WORK / "Second").resolve(), "Second", [])
+    finally:
+        large.explore = real
+    r = json.loads((WORK / "Second" / "Second.standard.json").read_text())
+    assert len(asked) == 1 and not r["probe"].get("large") and r["answers"] == want, (r["probe"], r["answers"])
+
+
+@test(full=True)
 def standard_large_counter():
     """A signed order from outside or in the message of another contract, the counter in another place of each: both work once. Not if the second leaves the counter as it is, nor if
     anybody may set it back."""

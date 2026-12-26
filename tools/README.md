@@ -282,8 +282,11 @@ does by TEP-74 or TEP-62 (`transfer`: **this moves tokens**), whether the amount
 path, is in the words of `tools/contract-map` and is no part of the proof. A line `rules standard` in an `Inv.lean` does the same
 with that file's invariant.
 
-**A large code** (its BOC over 800 bytes, or the paths not all followed in half of the time; `STANDARD_LARGE=0` or `1` in the environment decides otherwise) has too many
-paths to be asked one by one, and goes another way (tools/contract-check/standard_large.py). One statement says all, `Tx.Guarded F M D S T K B`
+**The engine first.** A code of any size is first followed in one search, in which paths that come together are one (tools/contract-check/standard_large.py); path by path, as above, only
+one of 800 bytes at most (its BOC) of which the engine did not follow every kind of transaction to its ends, and one with an `Inv` file of the user. `STANDARD_LARGE=1` in the environment: by
+the engine alone; `0`: path by path alone. On the examples and the small codes of the corpus the six answers of the engine are the same or more, in a third to nine tenths of the time.
+Path by path says besides them, on the page, that the data keep their form (`reachable`), to which addresses of the data everything goes (`SendsTo`), what stays of the data after the known
+fields (`RestKept`) and with which exit codes a run fails after the contract has paid; and its rules hold of data in a library cell too. One statement says all, `Tx.Guarded F M D S T K B`
 (TvmLean/Proofs/Tx/ActsBy.lean): the data change only by a message of one of `D`, a message leaves only by one of `S`, a code comes only by one of
 `K`, the fields `F`, where the addresses and keys of these lists are, change only by one of `M`; but for the messages of `T` the contract sends one
 message at most, with no more money than came; and but for those of `B` it only answers: what it sends goes back to whoever wrote (`Tx.AnswersBy`: to the address the message
