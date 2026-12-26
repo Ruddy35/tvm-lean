@@ -794,6 +794,67 @@ def standard_large_sendmsg():
     assert s["answers"]["code"] == s["answers"]["owner"] == "proved", s["answers"]
 
 
+def named(s: dict, topic: str) -> set:
+    """Whom the rule `topic` names, as standard_names.py has them: what is in no list of numbers stays as it is."""
+    tup = lambda x: tuple(map(tup, x)) if isinstance(x, list) else x
+    return {tup(x) for r in s["r"]["rules"] if r["topic"] == topic and r["status"] == "shown" for x in r["who"]}
+
+
+def of_parameter(n: int, wc) -> tuple:
+    return ("account", (("config", (), n), ((), 256), wc))
+
+
+@test(full=True)
+def standard_large_configured():
+    # whom the network's configuration names (configured.tolk): the elector (parameter 1), the config contract (0), a validator of the current set (34). The page says
+    # that who controls the configuration can do it too, and what is assumed of it
+    s = standard("Configured", str(STANDARD / "configured.boc"), large=True)
+    validator = ("signerIn", (("config", (), 34), ((168,), 1), 0, 16, 40, ("bits", 32)))
+    assert named(s, "data") == {of_parameter(1, -1), validator} and named(s, "code") == {of_parameter(0, -1)}, (named(s, "data"), named(s, "code"))
+    assert s["answers"]["code"] == s["answers"]["owner"] == "proved", s["answers"]
+    page = first_screen("Configured")
+    assert page.count("whoever controls the configuration (the validators, by their votes) can name another there") == 2 and page.count("so also by whoever controls it") == 2 and (
+        "Assumed: the configuration" in page and "a validator of the current set" in page and "the config contract" in page), page
+    # the same without a part of each check: nobody is named who is not checked, and a number without its workchain is anybody's who deploys that contract there
+    s = standard("ConfiguredFaulty", str(STANDARD / "configured-faulty.boc"), large=True)
+    assert named(s, "data") == {of_parameter(1, None), ("op", 0x40000003)} and named(s, "code") == {("op", 0x40000002)}, (named(s, "data"), named(s, "code"))
+    assert s["answers"]["code"] == s["answers"]["owner"] == "open", s["answers"]
+    assert "Anybody can deploy the same contract" in first_screen("ConfiguredFaulty"), first_screen("ConfiguredFaulty")
+
+
+@test(full=True)
+def standard_large_numbers():
+    # names of the data that are numbers (numbers.tolk): an account in its workchain, one in any, the signers of a dictionary
+    s = standard("Numbers", str(STANDARD / "numbers.boc"), large=True)
+    account = lambda wc: ("account", (("data", ()), ((8,), 256), wc))
+    signers = ("signerIn", (("data", ()), ((296,), 1), 0, 32, 0, ("bits", 32)))
+    assert named(s, "data") == {account(0), signers} and named(s, "code") == {account(None)}, (named(s, "data"), named(s, "code"))
+    assert s["answers"]["owner"] == "proved" and s["answers"]["code"] == "open", s["answers"]
+    page = first_screen("Numbers")
+    assert "Assumed: the list in the data" in page and "configuration" not in page, page
+
+
+@test(full=True)
+def standard_large_listed():
+    # who is in a list of the data (listed.tolk): asked for by the account in the contract's own workchain, by the workchain and the account, by the address as it is;
+    # and who may add to the list
+    s = standard("Listed", str(STANDARD / "listed.boc"), large=True)
+    account = lambda wc: ("listedIn", (("data", ()), ((267,), 1), 2, "account", wc))
+    within = lambda i, key: ("listedIn", (("data", (i,)), ((), 1), 0, key, None))
+    assert named(s, "send") == {account("mine"), within(1, "address")} and named(s, "code") == {within(0, "both")}, (named(s, "send"), named(s, "code"))
+    assert lists(s)["data"] == {"sender"} and {s["answers"][k] for k in ("ton", "orders", "owner", "code")} == {"proved"}, (lists(s), s["answers"])
+    page = first_screen("Listed")
+    assert "Who may add to the list, or take from it: only a message from the address in" in page and "Assumed: the list in the data" in page and "in its own workchain" in page, page
+    # each check broken: another number than the sender's looked up, what was found not looked at (who is in the list may set the code, and so may everybody), a list
+    # anybody adds himself to
+    s = standard("ListedFaulty", str(STANDARD / "listed-faulty.boc"), large=True)
+    assert named(s, "send") == {account(None), ("op", 0x42000001)} and named(s, "code") == {within(0, "both"), ("op", 0x42000002)} and named(s, "data") == {("op", 0x42000004)}, [
+        named(s, k) for k in ("send", "code", "data")]
+    assert not {"proved"} & {s["answers"][k] for k in ("ton", "orders", "owner", "code")}, s["answers"]
+    page = first_screen("ListedFaulty")
+    assert "Whoever can, can take the place of the one who is asked" in page and "Who may add to the list, or take from it: only" not in page, page
+
+
 @test(full=True)
 def standard_large_try():
     # `try` as the compilers write it (try.tolk: SETCONTCTRMANY, PREPAREDICT, CALLXARGS with a number of results): the sender is known behind it

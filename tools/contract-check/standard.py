@@ -28,6 +28,7 @@ import time
 from pathlib import Path
 
 import verdict as verdicts
+from standard_names import IN_CELL, lean_in_cell
 
 HERE = Path(__file__).resolve().parent
 
@@ -78,6 +79,8 @@ def lean_who(w) -> str:
         return f".senderIn {lean_list(x[0], str)} {lean_place(x[1])}"
     if kind == "sender":
         return f".sender {lean_place(x)}"
+    if kind in IN_CELL:
+        return lean_in_cell(kind, x, lean_place(x[1]))
     if kind == "listed":
         return f".listed {lean_place(x[0])} {x[1]} {x[2]}"
     path, (code, parts, refs) = x if kind == "siblingIn" else ((), x)

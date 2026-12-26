@@ -29,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "contract-map"))
 
 import standard_orders  # noqa: E402
+from standard_names import IN_CELL, SIGNERS, any_chain, configured, in_cell_of, in_dictionary, own_place  # noqa: E402
 import words  # noqa: E402
 
 INV = """-- contract-check: invariant Inv
@@ -57,6 +58,8 @@ def whose(w) -> tuple:
         return (w, None)
     if "op" in w:
         return ("op", w["op"])
+    if x := in_cell_of(w):
+        return x
     if "key" in w:
         return ("signer", ((tuple(w["key"]["after"]), w["key"]["part"]), tuple(w["sig"])))
     if "sibling" in w:
@@ -78,6 +81,9 @@ class Record:
         # the new data, piece by piece (`dataJson`, TvmLean/Proofs/Engine/Words.lean)
         self.new = j.get("new")
         self.who = [whose(w) for w in j["who"]]
+        # (of an account in a workchain, that it is that account in any is known too)
+        bare = lambda w: (w[0], w[1][:2])
+        self.who = [w for w in dict.fromkeys(self.who) if not (any_chain(w) and any(bare(v) == bare(w) and v != w for v in self.who if v[0] == w[0]))]
         # one of several (`sender = owner | sender = admin`): for each side those it may be
         self.either = [[whose(w) for w in side] for side in j.get("either") or []]
 
@@ -90,7 +96,7 @@ class Record:
         return part == "msgAddr" and after in self.stays["addrs"] or [after, part] in self.stays["nums"] or rest is not None and after[:len(rest)] == rest
 
 
-NAMED = ("sender", "senderIn", "signer", "listed", *standard_orders.SIBLINGS, "self")
+NAMED = ("sender", "senderIn", "signer", "listed", *standard_orders.SIBLINGS, "self", *IN_CELL)
 
 
 def records(log: Path) -> list[Record]:
@@ -322,7 +328,7 @@ def stranger_paths(rs: list[Record], lists: dict[str, list], places: list) -> tu
         if mine:
             add(f"op{n:08x}", mine, (f"**Operation `{op_words(n)}`**", f"**Операция `{op_words(n)}`**"), op=n)
     for x in dict.fromkeys(w for l in lists.values() for w in l if w[0] in standard_orders.SIBLINGS):
-        mine = [r for r in rs if x in r.who and x in lists[r.what] and not any(w != x and w[0] in ("sender", "senderIn", "signer", "listed", "self") and w in lists[r.what] for w in r.who)]
+        mine = [r for r in rs if x in r.who and x in lists[r.what] and not any(w != x and w[0] in ("sender", "senderIn", "signer", "listed", "self", *IN_CELL) and w in lists[r.what] for w in r.who)]
         if not mine:
             continue
         ops = sorted({w[1] for r in mine for w in r.who if w[0] == "op"})
@@ -333,13 +339,17 @@ def stranger_paths(rs: list[Record], lists: dict[str, list], places: list) -> tu
                                                 ("What it asks for is up to its code, which the tool did not check.", "Чего он требует, решает его код, а его инструмент не проверял."))), sibling=True)
     # by way of one the data name: a token wallet writes to the contract whenever somebody sends it tokens
     for n, (en, ru) in standard_orders.PASSED_ON.items():
-        for x in dict.fromkeys(w for l in lists.values() for w in l if w[0] in ("sender", "senderIn")):
+        for x in dict.fromkeys(w for l in lists.values() for w in l if w[0] in ("sender", "senderIn") or w[0] == "account" and not configured(w)):
             mine = [r for r in rs if x in r.who and ("op", n) in r.who and x in lists[r.what]]
             if mine:
-                f = place_words(x[1], places) if x[0] == "sender" else ("a reference of the data", "ссылки данных")
+                f = place_words(own_place(x), places) if own_place(x) else ("a reference of the data", "ссылки данных")
                 add(f"via{len(out)}", mine, (f"**A message from the address in {f[0]}**, operation `{op_words(n)}`", f"**Сообщение от адреса из {f[1]}**, операция `{op_words(n)}`"),
                     said=(f"That the sender is this address is checked. But what makes it write so is {en}.",
                           f"Что отправитель — этот адрес, проверяется. Но пишет он так, когда {ru}."), via=list(x))
+    twins = [w for w in dict.fromkeys(w for l in lists.values() for w in l) if any_chain(w)]
+    mine = [r for r in rs if any(w in twins and w in lists[r.what] for w in r.who) and not others(r, *twins)]
+    if mine:
+        add("twin", mine, ("**A message from an account known by its number, in any workchain**", "**Сообщение от аккаунта с известным номером, из любого воркчейна**"))
     mine = [r for r in rs if ("bounced", None) in r.who and ("bounced", None) in lists[r.what] and not others(r, ("bounced", None))]
     if mine:
         add("bounced", mine, ("**A message of its own that came back**", "**Вернувшееся сообщение самого контракта**"),
@@ -399,8 +409,8 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
                                                               "stopped": {k: v[:20] for k, v in stopped.items()}} | ({} if complete else {"report": printed[:6000]})}
     places = []
     for l in lists.values():
-        for kind, x in l:
-            s = x if kind == "sender" else x[0] if kind == "signer" else None
+        for x in l:
+            s = own_place(x)
             if s is not None and s not in places:
                 places.append(s)
     # who changes these fields: those with a name that change the data; not shown of a field that somebody else does not put back
@@ -408,12 +418,14 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
     masters = [w for w in choose([r for r in rs if r.what == "data" and any(w[0] in NAMED for w in r.who) and not all(r.keeps(s) for s in places)]) if w[0] in NAMED]
     others = [r for r in rs if r.what == "data" and not any(w in masters for w in r.who)]
     # the other addresses and keys it asks for: the lists do without them, the question who can change them does not
-    for s in dict.fromkeys(x if k == "sender" else x[0] for r in rs for k, x in r.who if k in ("sender", "signer")):
-        if s not in places:
+    for s in dict.fromkeys(own_place(w) for r in rs for w in r.who):
+        if s is not None and s not in places:
             places.append(s)
-    out["fields"] = [{"place": s, "kind": "bits" if s[1] == 256 else "addr"} for s in places]
+    # the bit of a dictionary: what is in it is a question of all the data (`dictionaries`: no rule of a field speaks of them)
+    dictionaries = {own_place(w): "keys" if w[0] == "signerIn" else "list" for r in rs for w in r.who if in_dictionary(w)}
+    out["fields"] = [{"place": s, "kind": dictionaries[s] if s in dictionaries else "bits" if isinstance(s[1], int) and s[1] != 267 else "addr"} for s in places]
     lost = {s: [r for r in others if not r.keeps(s)] for s in places}
-    kept = [s for s in places if not lost[s]]
+    kept = [s for s in places if not lost[s] and s not in dictionaries]
     strangers, spoken = stranger_paths(rs, lists, places)
     signed = any("signed" in f and not f.startswith("not (") for r in rs for f in r.facts)
     out["paths"] = strangers + ([{"id": "signed", "kind": "internal", "quiet": True, "signature": True,
@@ -427,6 +439,8 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
     def rules(proved: bool, module: str) -> list[dict]:
         made = []
         for i, s in enumerate(places):
+            if s in dictionaries:
+                continue
             r = Rule(f"Guarded.field{i}", "field", f"Tx.FieldKept {lean_place(s)} {lean_list(masters, lean_who)}", masters, field=i, place=s)
             r.status = "shown" if proved and s in kept else "NOT shown"
             made.append(r.json() | {"paths": list(dict.fromkeys(x for q in lost[s] for x in of_place(q)))})
@@ -440,7 +454,7 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
             r.status = "shown" if proved else "NOT shown"
             made.append(r.json() | {"paths": bad})
         # an external message is told by none of the lists but the signers
-        ext = [w for w in dict.fromkeys(w for l in lists.values() for w in l) if w[0] == "signer"]
+        ext = [w for w in dict.fromkeys(w for l in lists.values() for w in l) if w[0] in SIGNERS]
         r = Rule("Guarded.external", "external", "Tx.Guarded", ext, none=not ext, idle=not ext)
         if proved and not any(w[0] in ("anybody", "anyExternal") for l in lists.values() for w in l):
             r.status = "shown"
@@ -471,8 +485,8 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
     out["parts"] = parts
     # of whom an external message is for which the account pays: the signers of all that do something
     outside = [r for r in rs if r.kind == "ext"]
-    if "ext" not in stopped and all(any(w[0] == "signer" for w in r.who) for r in outside):
-        out["payers"] = [w for w in choose(outside) if w[0] == "signer"]
+    if "ext" not in stopped and all(any(w[0] in SIGNERS for w in r.who) for r in outside):
+        out["payers"] = [w for w in choose(outside) if w[0] in SIGNERS]
         if out["payers"]:
             # what a run does after it has paid was not looked at: it may fail, and the same message be sent again
             out["paths"].append({"id": "signed-outside", "kind": "external", "quiet": False, "what": []})

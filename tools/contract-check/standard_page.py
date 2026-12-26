@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "contract-map"))
 import report as rep  # noqa: E402
 import standard_answers  # noqa: E402
+import standard_names  # noqa: E402
 import standard_orders  # noqa: E402
 import words as w  # noqa: E402
 from words import T  # noqa: E402
@@ -31,6 +32,8 @@ def kind_words(kind: str, part) -> str:
         return T("an address or none", "адрес или пусто")
     if kind == "addr":
         return T("an address", "адрес")
+    if kind in ("keys", "list"):
+        return T("a list of keys (a dictionary)", "список ключей (словарь)") if kind == "keys" else T("a list of addresses (a dictionary)", "список адресов (словарь)")
     if kind == "bits":
         return T(f"{part} bits", f"{part} бит")
     return T(f"a number, {part} bits", f"число, {part} бит")
@@ -80,6 +83,8 @@ def who_words(r: dict, who: list, short: bool = False) -> str:
             out.append(T(f"a message signed with the key in {field_of(r, x[0])}", f"сообщение с подписью ключа из {field_of(r, x[0])}"))
         elif k == "listed":
             out.append(T(f"a message from an address of the list in {field_of(r, x[0])}", f"сообщение от адреса из списка в {field_of(r, x[0])}"))
+        elif k in standard_names.IN_CELL:
+            out.append(standard_names.words((k, x), lambda s: field_of(r, s)))
         elif k == "senderIn":
             at = ".".join(map(str, x[0]))
             bits = ", ".join(str(b) if isinstance(b, int) else {"coins": T("an amount", "сумма"), "msgAddr": T("an address", "адрес"), "optAddr": T("an address", "адрес")}[b]
@@ -113,6 +118,8 @@ def sentence(r: dict, x: dict, scope: str = "all") -> str:
     if topic == "external" and x.get("idle"):
         return T("An external message changes nothing, sends nothing and installs no code.", "Внешнее сообщение ничего не меняет, ничего не отправляет и кода не ставит.")
     if topic == "external":
+        # (a message from an account is an internal one)
+        m = who_words(r, [x for x in who if x[0] in standard_names.SIGNERS] or who)
         m = m.replace("a message signed", "signed") if w.LANG == "en" else m
         return (T(f"An external message takes effect only if it is {m}.", f"Внешнее сообщение срабатывает, только если это {m}.")
                 if who else T("No external message takes effect.", "Ни одно внешнее сообщение не срабатывает.") if x["status"] != "NOT shown" or x.get("none")
@@ -206,7 +213,7 @@ def rows(r: dict, part: dict) -> list[tuple[str, str, str, list]]:
 def trusted(r: dict, part: dict) -> list[str]:
     """The fields the rules shown rest on (keys, addresses) that are not shown to be safe themselves."""
     norm = lambda x: json.loads(json.dumps(x))
-    used = [norm(y[0] if k in ("signer", "listed") else y) for x in part["rules"] if x["status"] == "shown" for k, y in x["who"] if k not in (*standard_orders.SIBLINGS, "senderIn", "self")]
+    used = [norm(standard_names.own_place((k, y))) for x in part["rules"] if x["status"] == "shown" for k, y in x["who"] if k not in (*standard_orders.SIBLINGS, "senderIn", "self")]
     kept = {x["field"]: x for x in part["rules"] if x["topic"] == "field"}
     whole = next((x for x in part["rules"] if x["topic"] == "data"), None)
     out = []
@@ -335,12 +342,19 @@ def counted(all_: list[dict]) -> list[str]:
 STRANGER = ("A stranger is anyone whose address or key is not in the data of the contract.", "Посторонний — тот, чьего адреса или ключа нет в данных контракта.")
 
 
+def by_configuration(r: dict) -> bool:
+    """Whether a rule shown has a name the network's configuration says."""
+    return any(standard_names.configured((k, x)) for p in r["parts"] for q in p["rules"] if q["status"] == "shown" for k, x in q["who"])
+
+
 def glossary(r: dict, all_: list[dict]) -> list[str]:
     """The words of the answers that say something exact, but `a stranger` (`STRANGER`)."""
     has = {a["verdict"] for a in all_}
     return [f"- {x}" for x in (
         T("**Those in the data are trusted here.** If one of them is a contract (a token wallet, say), whoever can make it write acts through it.",
           "**Тем, кто в данных есть, здесь верят.** Если это другой контракт (например, кошелёк жетонов), через него действует и тот, кто может заставить его написать."),
+        by_configuration(r) and T("**So are those the network's configuration names** where the contract looks for them: the elector, the validators. What the configuration says, the validators decide by their votes.",
+                                  "**Тем, кого называет конфигурация сети**, если контракт смотрит туда, тоже верят: избирателю (elector), валидаторам. Что в ней написано, решают голосованием валидаторы."),
         r["fields"] and T("**`field0`** and the like are places in the data of the contract, by names of ours.", "**`field0`** и подобные — места в данных контракта; имена дали мы."),
         any(p["id"] in a["paths"] and p["kind"] == "internal" for a in all_ for p in r["paths"]) and T("**An operation** is the number a message of another contract begins with: by it the contract tells what it is asked for.",
                                             "**Операция** — число, с которого начинается сообщение другого контракта: по нему контракт решает, что от него хотят."),
@@ -375,7 +389,8 @@ def first_screen(r: dict, maps: dict) -> list[str]:
     out = [" ".join(counted(all_)), "", T("| Question | Answer |", "| Вопрос | Ответ |"), "|---|---|"]
     out += [f"| {standard_answers.title(a['topic'])} | **{label(a)}**" + (
         ("; " if a["verdict"] == "proved" else ": ") + a["remark"] if a["remark"] else "") + " |" for a in all_] + [""]
-    out += [T(*STRANGER), ""]
+    out += [T(*STRANGER) + (T(" Nor does the network's configuration name them where the contract looks for a name.",
+                              " И кого не называет конфигурация сети там, где контракт ищет имя.") if by_configuration(r) else ""), ""]
     todo, done = [a for a in all_ if a["verdict"] != "proved"], [a for a in all_ if a["verdict"] == "proved"]
     for a in sorted(todo, key=lambda a: a["verdict"] != "open"):
         if a is min(todo, key=lambda a: a["verdict"] != "open"):
