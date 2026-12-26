@@ -36,6 +36,15 @@ simproc ↓ [check_close] closedRestBits (Cell.bits (Slice.toCellRemaining _)) :
   let r ← mkArrayLit (mkConst ``Bool) xs
   return .done { expr := r, proof? := some (← mkExpectedTypeHint (← mkEqRefl r) (← mkEq e r)) }
 
+/-- A number written out in the code, of so many bits written out (`STZEROES`, `STU` of a constant: what comes after the destination of a message with no
+amount): a literal. -/
+simproc_decl closedNatBits (natToBits _ _) := fun e => do
+  let some k := (e.getArg! 1).nat? | return .continue
+  if k > 1100 || e.hasFVar || e.hasMVar then return .continue
+  let some xs ← closedEntries e | return .continue
+  let r ← mkArrayLit (mkConst ``Bool) xs
+  return .done { expr := r, proof? := some (← mkExpectedTypeHint (← mkEqRefl r) (← mkEq e r)) }
+
 /-- `check_sent_simp [hints] (at h)?`: bits of a message the contract built, in one form (`closeData`,
 TvmLean/Proofs/Check/Tactic.lean). -/
 syntax "check_sent_simp" " [" Lean.Parser.Tactic.simpArg,* "]" (Lean.Parser.Tactic.location)? : tactic
@@ -44,7 +53,7 @@ macro_rules
     Array.empty_append, Array.append_empty, Array.append_assoc, Array.push_empty, Int.toNat_natCast,
     List.getElem!_toArray, List.getElem!_cons_zero, List.getElem!_cons_succ,
     natToBits_size, twosBits_size, Nat.reducePow, Nat.reduceAdd, Nat.reduceSub, Nat.reduceMod, Nat.reduceMul,
-    List.size_toArray, List.length_cons, List.length_nil, Nat.reduceLeDiff, Nat.reduceLT, check_close, $args,*] $[$loc]?)
+    List.size_toArray, List.length_cons, List.length_nil, Nat.reduceLeDiff, Nat.reduceLT, closedNatBits, check_close, $args,*] $[$loc]?)
 
 /-- The amount `STGRAMS` stored, read. -/
 theorem bits_coins (x : Nat) : bitsToNat (natToBits x ((natLenBits x + 7) / 8 * 8)) = x := by
