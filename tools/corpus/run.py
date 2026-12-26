@@ -6,6 +6,7 @@ behind every code.
   run.py one    [--corpus DIR] --hash H --kind int [--tool map] [--timeout S] [--mem GB] --out DIR        run in a built tree of the repository
   run.py static [--corpus DIR] --bocs DIR | --precheck precheck-results.json
   run.py report [--corpus DIR] LOGS... [--md FILE] [--top N]
+  run.py report [--corpus DIR] --tool standard LOGS... [--pages DIR] [--md FILE] [--top N]
 
 `tasks` prints a queue for `scripts/server/dispatch.py`, a task per code and kind of run (`ext`, `int`: messages at a global version from
 4 on; `tt`: tick and tock, for codes that have such runs), the most used first; `--tree`: the built tree on the servers, `--home`: where `tools/corpus` and
@@ -18,7 +19,8 @@ A code whose cell is a reference to a library is run as the code it stands for; 
 memory limit (the anonymous memory of the process and its children) and prints a line `RESULT {json}`: `state`: complete, partial (a theorem
 with places that are not mapped), time, memory, failed; the paths, the places and causes; the steps, the different
 places of the code they were at, the last one, and the instructions that took the most time.
-`report` reads these lines from the logs of `dispatch.py` (the last one of a task counts)."""
+`report` reads these lines from the logs of `dispatch.py` (the last one of a task counts); of `--standard` it is a table of the six questions: the share of the runs of the network whose
+code has each answer, and what stops the most used ones (`standard_report`). `--pages`: where the runs have left their directories, for results without the answers in their line."""
 import argparse
 import base64
 import collections
@@ -159,9 +161,96 @@ def run_one(a):
                 pre = "" if part["scope"] == "all" else part["scope"] + "."
                 r["shown"] += [pre + x["name"] for x in part["rules"] if x["status"] == "shown"] + [pre + "code"] * part["codeFixed"] + ["form"] * part["form"]
                 r["not_shown"] += [[pre + x["name"], x["paths"]] for x in part["rules"] if x["status"] == "NOT shown"]
+            r.update(answers=answers_of(j))
             if r["state"] == "complete" and not any(p["proved"] and p["scope"] == "all" for p in j["parts"]):
                 r["state"] = "partial"  # (of one kind of message only)
     print("RESULT " + json.dumps(r))
+
+
+# ---- the answers of `contract-check --standard`
+
+QUESTIONS = (("ton", "takes its TON"), ("orders", "gives orders in its name"), ("owner", "changes the owner or a key"), ("code", "replaces the code"),
+             ("replay", "uses a signed message twice"), ("gas", "burns its TON on fees"))
+# what an answer that is not proved rests on, by the paths its page names (standard_large.py, standard.py; the longest prefix)
+STOPS = (("op", "operations for which no check of the sender was seen"), ("sib", "a contract with a code it knows, whoever deploys it"),
+         ("via", "a contract the data name, which writes when anybody makes it"), ("bounced", "messages of its own that came back"),
+         ("any-ext", "an external message with no check seen"), ("any-int", "an internal message whose operation was not seen"), ("any-tt", "tick-tock"),
+         ("uncounted", "a signed message with no counter of the data seen"), ("signed-outside", "a signed message that fails after the contract has agreed to pay"),
+         ("signed", "a signed message inside an internal one with no counter seen"), ("ext", "paths of external messages"), ("int", "paths of internal messages"))
+
+
+def stop_of(path):
+    """What the page's path `path` stands for, in the words of `STOPS`."""
+    return next((words for k, words in sorted(STOPS, key=lambda x: -len(x[0])) if path.startswith(k)), "other")
+
+
+def answers_of(j):
+    """`{question: [verdict, what it rests on]}` of the JSON of a run of `--standard`."""
+    out = {}
+    for q in j.get("questions", []):
+        why = list(dict.fromkeys(map(stop_of, q["paths"]))) if q["verdict"] == "open" else []
+        if q["verdict"] == "open" and not why:
+            why = ["who can change the key or the address that is asked"]
+        out[q["topic"]] = [q["verdict"], why]
+    return out or {k: [v, []] for k, v in j.get("answers", {}).items()}
+
+
+def standard_results(a):
+    """`{hash: result}` of `--standard`, with the answers: from the line of the run, else from the pages beside (`--pages`)."""
+    out = {h: r for (h, _, t), r in results(a.logs).items() if t == "standard"}
+    pages = {}
+    for f in glob.glob((a.pages or "") + "/*/*.standard.json") if a.pages else []:
+        pages[os.path.basename(f)[1:9]] = f
+    for h, r in out.items():
+        if "answers" not in r and h[:8] in pages:
+            r["answers"] = answers_of(json.load(open(pages[h[:8]])))
+    return out
+
+
+def standard_report(a, codes, meta):
+    """The lines of the report: a code is in it with its share of the runs of the network, whatever the kind of its messages (a run of `--standard` follows all)."""
+    res = standard_results(a)
+    sure = {"proved": "proved", "open": "not proved", "unseen": "not looked at"}
+    share = collections.defaultdict(collections.Counter)
+    stops, ranks = collections.defaultdict(collections.Counter), collections.defaultdict(list)
+    n, rows, total, ran, seconds, full = collections.Counter(), [], sum(e["share"] for e in codes), 0.0, [], 0.0
+    for e in codes:
+        r = res.get(e["hash"])
+        answers = r.get("answers") if r else None
+        ran += e["share"] if r else 0
+        got = []
+        for q, _ in QUESTIONS:
+            verdict, why = (answers or {}).get(q, [None, []])
+            state = sure.get(verdict, "not finished") if r else "not run"
+            share[q][state] += e["share"]
+            got.append(state)
+            for w in why:
+                stops[w][q] += e["share"]
+                if e["rank"] not in ranks[w]:
+                    ranks[w].append(e["rank"])
+        n[got.count("proved") if answers else "not finished" if r else "not run"] += 1
+        full += e["share"] if got.count("proved") == 6 else 0
+        if r:
+            seconds.append(r["seconds"])
+        name = (e.get("interfaces") or [""])[0] or (e.get("names") or [""])[0]
+        mark = {"proved": "**yes**", "not proved": "no", "not looked at": "?", "not finished": "-", "not run": ""}
+        rows.append("| %d | `%s` | %s | %.2f | %s | %s |" % (e["rank"], e["hash"][:12], name, 100 * e["share"], " | ".join(mark[x] for x in got),
+                                                              ("%d s" % r["seconds"] if answers else "%s, %d s" % (r["state"], r["seconds"])) if r else "not run"))
+    head = ("proved", "not proved", "not looked at", "not finished", "not run")
+    part = lambda x: "%.1f" % (100 * x / total)
+    out = ["%d codes, %.1f %% of the runs of the VM in %d days (%s to %s); %d of them were run, %.1f %% of the runs of these codes%s." % (
+        len(codes), 100 * total, meta["days"], meta["from"], meta["to"], len(seconds), 100 * ran / total,
+        "; half of them took at most %d s, the longest %d s" % (sorted(seconds)[(len(seconds) - 1) // 2], max(seconds)) if seconds else ""), "",
+           "Whether a stranger, one the data of the contract do not name, does this: the share of the runs of these codes, %, whose code has the answer.", "",
+           "| A stranger ... | " + " | ".join(head) + " |", "|---|" + "---:|" * len(head)]
+    out += ["| %s | " % words + " | ".join(part(share[q][h]) for h in head) + " |" for q, words in QUESTIONS]
+    out += ["", "All six are proved for %s %% of these runs. Codes by the number of answers proved: %s." % (
+        part(full), ", ".join("%s: %d" % (k, n[k]) for k in sorted(n, key=lambda k: (isinstance(k, str), -k if isinstance(k, int) else 0))))]
+    out += ["", "What an answer that is not proved rests on: the share of the runs of these codes, %, by question. (No hole was found by it: the tool did not see what would forbid it.)", "",
+            "| What stops it | " + " | ".join(q for q, _ in QUESTIONS) + " | Ranks |", "|---|" + "---:|" * 6 + "---|"]
+    out += ["| %s | %s | %s |" % (w, " | ".join(part(c[q]) if c[q] else "" for q, _ in QUESTIONS), ", ".join(map(str, ranks[w][:12])) + (", ..." if len(ranks[w]) > 12 else ""))
+            for w, c in sorted(stops.items(), key=lambda x: -max(x[1].values()))]
+    return out + ["", "| # | Code | Known as | Share, % | " + " | ".join(q for q, _ in QUESTIONS) + " | Time |", "|---:|---|---|---:|" + "---|" * 6 + "---|"] + rows
 
 
 # ---- the queue
@@ -267,6 +356,8 @@ def report(a):
     meta = json.load(open(a.corpus + "/meta.json"))
     res = results(a.logs)
     codes = codes[:a.top]
+    if a.tool == "standard":
+        return write(a, standard_report(a, codes, meta))
     total, by, cs, has, who, n = 0.0, collections.Counter(), collections.Counter(), collections.Counter(), collections.defaultdict(set), collections.Counter()
     rows = []
     for e in codes:
@@ -298,6 +389,11 @@ def report(a):
     out += ["| %s | %.2f | %.2f | %d | %s |" % (c.replace("|", "\\|"), 100 * has[c], 100 * cs[c], len(who[c]), ", ".join(map(str, sorted(who[c])[:12])))
             for c in sorted(cs, key=lambda c: (-has[c], -cs[c], c))[:a.causes]]
     out += ["", "| # | Code | Known as | Instructions | Share, % | External | Internal | Tick-tock |", "|---:|---|---|---:|---:|---|---|---|"] + rows
+    write(a, out)
+
+
+def write(a, out):
+    """The report to its file (`--md`), or printed."""
     text = "\n".join(out) + "\n"
     if a.md:
         # the part of the document after the mark is the report's
@@ -337,6 +433,7 @@ def main():
     o.add_argument("--out", required=True)
     r.add_argument("logs", nargs="+")
     r.add_argument("--md")
+    r.add_argument("--pages", help="of --tool standard: the directories of the runs, for results without their answers in the line")
     r.add_argument("--top", type=int, default=200)
     r.add_argument("--causes", type=int, default=40)
     a = ap.parse_args()
