@@ -123,7 +123,7 @@ lean_lib TvmLeanProofs where
     `TvmLean.Proofs.Tx.Env, `TvmLean.Proofs.Tx.Inputs, `TvmLean.Proofs.Tx.InputsProof,
     `TvmLean.Proofs.Tx.JpNamed, `TvmLean.Proofs.Tx.OutMsg, `TvmLean.Proofs.Tx.OutMsgs,
     `TvmLean.Proofs.Tx.ActionOut, `TvmLean.Proofs.Tx.Sent, `TvmLean.Proofs.Tx.Rules,
-    `TvmLean.Proofs.Layout.Change, `TvmLean.Proofs.Check.Sent, `TvmLean.Proofs.Check.Rules,
+    `TvmLean.Proofs.Layout.Change, `TvmLean.Proofs.Check.Sent, `TvmLean.Proofs.Check.TimeLimit, `TvmLean.Proofs.Check.Rules,
     `TvmLean.Proofs.Tx.Standard, `TvmLean.Proofs.Tx.OneSend, `TvmLean.Proofs.Tx.ActsBy, `TvmLean.Proofs.Tx.Carries, `TvmLean.Proofs.Tx.Reserve, `TvmLean.Proofs.Tx.ReserveLeaves, `TvmLean.Proofs.Check.StandardAttr, `TvmLean.Proofs.Check.Standard, `TvmLean.Proofs.Tx.KindRules,
     `TvmLean.Proofs.Check.KindRules,
     `TvmLean.Proofs.Exec.FramedStdAddr, `TvmLean.Proofs.Check.StackNorm, `TvmLean.Proofs.Check.MsgAddr,
@@ -185,7 +185,8 @@ lean_lib TvmLeanProofs where
     `TvmLean.Proofs.Exec.Spec.PopSave,
     `TvmLean.Proofs.Exec.Spec.CryptoRistMul,
     `TvmLean.Proofs.Exec.Spec.DictPfx,
-    `TvmLean.Proofs.Exec.Spec.DictDelGet]
+    `TvmLean.Proofs.Exec.Spec.DictDelGet,
+    `TvmLean.Proofs.Pipe.Rule, `TvmLean.Proofs.Pipe.Check, `TvmLean.Proofs.Pipe.Link, `TvmLean.Proofs.Pipe.Close]
   -- the kernel checks the proofs that follow every path through a phase of a transaction
   -- (`TvmLean.Proofs.Tx.Tactic`) on deeply nested terms: a larger thread stack than the default
   moreLeanArgs := #["--tstack=65536"]
@@ -258,6 +259,13 @@ lean_exe "tvm-lean-tx-test" where
 
 lean_exe "tvm-lean-replay" where
   root := `Apps.Replay
+
+lean_lib TvmLeanPipe where
+  roots := #[`Apps.Pipe.Run, `Apps.Pipe.Mutants]
+
+/-- The concrete runs behind the gates of tools/pipeline. -/
+lean_exe "tvm-lean-pipe" where
+  root := `Apps.Pipe
 
 lean_exe "tvm-lean-tests-subset" where
   root := `Apps.TestsSubset

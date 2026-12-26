@@ -544,11 +544,14 @@ def destructStep (g : MVarId) (names : Array Name) (skip : Array FVarId) : MetaM
       let some sg := gs[0]? | return none
       return some sg.mvarId
     if let some (_, a, b) := ty.eq? then
-      let mut canSubst := false
-      if a.isFVar then canSubst := !(← exprDependsOn b a.fvarId!)
-      if !canSubst && b.isFVar then canSubst := !(← exprDependsOn a b.fvarId!)
-      if canSubst then
-        try return some (← subst g d.fvarId) catch _ => pure ()
+      -- (`substCore`, not `subst`: that one takes the weak head normal form of the other side first, minutes for
+      -- the bits of an address, `x = a.bits`)
+      let other (v e : Expr) : MetaM Bool := do
+        let .fvar x := v | return false
+        return !(← exprDependsOn e x)
+      let symm ← other b a
+      if symm || (← other a b) then
+        try return some (← substCore g d.fvarId (symm := symm) (tryToSkip := true)).2 catch _ => pure ()
       let a' ← whnfR a
       let b' ← whnfR b
       if a'.isAppOfArity ``Option.some 2 && b'.isAppOfArity ``Option.some 2 then
