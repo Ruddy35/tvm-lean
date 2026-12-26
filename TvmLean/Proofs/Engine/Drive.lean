@@ -35,6 +35,35 @@ def logLine (s : String) : IO Unit := do
 /-- A line of the log; nothing is computed for it if there is none. -/
 macro "trc " s:term:max : doElem => `(doElem| if (← logging) then logLine $s)
 
+/-! What the search for the lists of `contract-check --standard` (`ENGINE_MASTERS`) looks at besides: at the instructions that check a signature or make the account pay for gas
+the message did not bring, and at every state it comes to. For the log alone: the page says by it what an answer rests on beside its theorem (tools/contract-check/standard_rests.py). -/
+
+/-- What is done before an instruction of `markOf?`, at every state (its goal), and where a state is met again, whose runs are not followed once more. What is kept of the way to a
+state is put back by `save`, taken before the runs from it are followed. -/
+structure Watch where
+  mark : String → MetaM Unit
+  state : Expr → MetaM Unit
+  again : MetaM Unit
+  save : MetaM (MetaM Unit)
+
+initialize watch : IO.Ref (Option Watch) ← IO.mkRef none
+
+/-- The marks of the instructions of `markOf?` that have run on the way to the state the search is at. -/
+initialize marks : IO.Ref (Array String) ← IO.mkRef #[]
+
+/-- `gas`: the account pays for more gas than the message brought TON for; `sign`: a signature is checked. -/
+def markOf? : Instr → Option String
+  | .tonEnvOp .accept | .tonEnvOp .setGasLimit => some "gas"
+  | .cryptoOp .chkSignU | .cryptoOp .chkSignS => some "sign"
+  | i => (Check.otherSignature? i).map fun _ => "sign"
+
+/-- The mark of the instruction at the closed slice `s` of the code. -/
+def markAt? (s : Expr) : MetaM (Option String) := do
+  if s.hasFVar then return none
+  match decodeCp0WithBits (← Check.codeValue s) with
+  | .ok (i, _, _) => return markOf? i
+  | _ => return none
+
 theorem missing_mk {idx : Int} {root : Cell} {n : Nat} {u : Bool} (z : Bool) {key : BitString} {loads : List Cell}
     (hn : n ≤ 1023) (hkey : dictKeyBits? idx n u = some key) (hlook : dictLookupLoads root key = .ok (none, loads)) :
     Missing (.dictGetExec u false z) idx root n z := ⟨u, key, loads, rfl, hn, hkey, hlook⟩
@@ -194,6 +223,9 @@ def buildCode (o : BuildOpts) (s : Expr) (dict : Option (Expr × Nat) := none) (
         let h := mkExpectedPropHint h (mkApp2 (mkConst ``JmpRef) s c)
         mkAppM ``Code.jmpref #[s, c, h, mkApp (mkConst ``Code.unk) (← mkAppM ``Slice.ofCell #[c])]
     else
+      -- (what is known of the message is asked right before such an instruction: it is the first of its piece)
+      if left < o.max && (← watch.get).isSome then if let .ok (i, _, _) := decodeCp0WithBits sv then
+        if (markOf? i).isSome then return mkApp (mkConst ``Code.unk) s
       builtInstrs.modify (· + 1)
       let f ← Check.timed "instruction" (Check.codeFacts s)
       let h := mkDec s f
