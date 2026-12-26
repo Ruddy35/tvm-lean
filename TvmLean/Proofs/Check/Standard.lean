@@ -28,6 +28,10 @@ deriving instance ToExpr for Tx.Part
 deriving instance ToExpr for Tx.Place
 deriving instance ToExpr for Tx.SigPlace
 deriving instance ToExpr for Tx.InitPart
+deriving instance ToExpr for Tx.Where
+deriving instance ToExpr for Tx.Chain
+deriving instance ToExpr for Tx.ListKey
+deriving instance ToExpr for Tx.Signed
 deriving instance ToExpr for Tx.InitCells
 deriving instance ToExpr for Tx.Who
 

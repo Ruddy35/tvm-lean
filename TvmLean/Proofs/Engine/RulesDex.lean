@@ -176,30 +176,6 @@ theorem index_rule (k : Nat) : Rule (.tupleOp (.index k)) (wIndex k) := by
     | maybe o => cases o <;> exact bad (by intro items h; cases h)
     | _ => exact bad (by intro items h; cases h)
 
-/-! ## The configuration -/
-
-/-- `CONFIGPARAM`, `CONFIGOPTPARAM`: the cell of the parameter, or none. -/
-def wConfigParam (opt : Bool) : Wp := fun _ _ K' s => underK s.stack 1 fun l => match opt with
-  | true => ∀ o : Option Cell, K' (s.setStack (.maybe o :: l))
-  | false => (∀ c : Cell, K' (s.setStack (.int (-1) :: .cell c :: l))) ∧ K' (s.setStack (.int 0 :: l))
-
-theorem configParam_rule (opt : Bool) : Rule (.tonEnvOp (.configParam opt)) (wConfigParam opt) := by
-  refine steps_rule (configParam_eq opt) (Steps.configParam opt) ?_
-  rintro Γ K K' s hw s' ⟨s0, i, h, hok⟩
-  obtain ⟨v, l, e, rfl, _⟩ := denStack_push h
-  unfold wConfigParam at hw
-  rw [e] at hw
-  simp only [underK] at hw
-  cases opt with
-  | true =>
-    rcases hok with rfl | ⟨c, rfl⟩
-    · exact ⟨.maybe none :: l, rfl, Or.inr (hw none)⟩
-    · exact ⟨.maybe (some c) :: l, rfl, Or.inr (hw (some c))⟩
-  | false =>
-    rcases hok with rfl | ⟨c, rfl⟩
-    · exact ⟨.int 0 :: l, rfl, Or.inr hw.2⟩
-    · exact ⟨.int (-1) :: .cell c :: l, rfl, Or.inr (hw.1 c)⟩
-
 /-! ## Optional references in dictionaries, depths -/
 
 /-- `DICT{,I,U}GETOPTREF`: the reference, or null. -/

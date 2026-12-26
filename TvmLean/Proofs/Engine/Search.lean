@@ -1562,6 +1562,9 @@ structure Solver where
   turn : MVarId → TacticM (List MVarId)
   /-- What else tells two states apart (`engine.masters`: what the path knows of the sender). -/
   facts : MetaM (Array Expr) := return #[]
+  /-- Whose the message is by conditions on what the run has read (`roots`: the variables it does not): propositions without it, with their proofs. They are made
+  hypotheses, so that a general state, without what was read, keeps them. -/
+  named : (roots : FVarId → Bool) → MetaM (Array (Expr × Expr)) := fun _ => return #[]
   /-- `Cx.prove`. -/
   prove : Expr → MetaM (Option Expr) := fun _ => return none
   /-- `Cx.read`. -/
@@ -1756,6 +1759,11 @@ mutual
 /-- Proves the goal `goal`, `Later Γ n s`; whether nothing is left of it. `fuel` bounds the states on a path. -/
 def solve (S : Solver) (cx : Cx) (goal : MVarId) (fuel : Nat) : TacticM Bool := goal.withContext do
   let fuel + 1 := fuel | throwError "engine: a path too long"
+  let names ← S.named cx.roots.contains
+  unless names.isEmpty do
+    let mut g := goal
+    for (p, pf) in names do g := (← (← g.assert `hname p pf).intro1P).2
+    return ← solve S cx g fuel
   let t ← instantiateMVars (← goal.getType)
   let s := t.getArg! 2
   let facts ← S.facts

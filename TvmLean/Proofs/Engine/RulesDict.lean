@@ -89,31 +89,6 @@ theorem under4 {l : List SVal} {S : Stack} {a b c d : Value} (h : denStack l = (
   obtain ⟨v2, v3, v4, l2, rfl, h2⟩ := under3 h1.symm
   exact ⟨v1, v2, v3, v4, l2, rfl, h2⟩
 
-/-! ## Reads of dictionaries -/
-
-/-- `DICT{,I,U}GET{,REF}`. -/
-def wDictGet (byRef : Bool) : Wp := fun _ _ K' s => underK s.stack 3 fun l =>
-  (match byRef with
-    | false => ∀ (c : Cell) (b r : Nat), K' (s.setStack (.int (-1) :: .slice c b 0 r :: l))
-    | true => ∀ c : Cell, K' (s.setStack (.int (-1) :: .cell c :: l))) ∧ K' (s.setStack (.int 0 :: l))
-
-theorem dictGet_rule (intKey unsigned byRef : Bool) : Rule (.dictGet intKey unsigned byRef) (wDictGet byRef) := by
-  refine steps_rule (DictTail.getHandler_eq intKey unsigned byRef) (Steps.dictGet intKey unsigned byRef) ?_
-  rintro Γ K K' s hw s' ⟨s0, a, b, c, h, hok⟩
-  obtain ⟨v1, v2, v3, l, e, rfl⟩ := under3 h
-  unfold wDictGet at hw
-  rw [e] at hw
-  simp only [underK] at hw
-  cases byRef with
-  | false =>
-    rcases hok with ⟨v, rfl⟩ | rfl
-    · exact ⟨.int (-1) :: .slice v.cell v.bitPos 0 v.refPos :: l, rfl, Or.inr (hw.1 v.cell v.bitPos v.refPos)⟩
-    · exact ⟨.int 0 :: l, rfl, Or.inr hw.2⟩
-  | true =>
-    rcases hok with ⟨v, rfl⟩ | rfl
-    · exact ⟨.int (-1) :: .cell v :: l, rfl, Or.inr (hw.1 v)⟩
-    · exact ⟨.int 0 :: l, rfl, Or.inr hw.2⟩
-
 /-! ## Writes -/
 
 /-- A rule from the steps of the handler and what a run without an exception is known to do. -/

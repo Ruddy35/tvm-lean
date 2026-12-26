@@ -10,6 +10,7 @@ import TvmLean.Proofs.Engine.RulesHash
 import TvmLean.Proofs.Engine.RulesDex
 import TvmLean.Proofs.Engine.RulesStd
 import TvmLean.Proofs.Engine.RulesRare
+import TvmLean.Proofs.Engine.Facts
 import TvmLean.Proofs.Engine.SendMsg
 
 /-!
