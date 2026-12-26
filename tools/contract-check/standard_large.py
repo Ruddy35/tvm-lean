@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "contract-map"))
 
 import standard_counter  # noqa: E402
 import standard_orders  # noqa: E402
+import standard_rests  # noqa: E402
 from standard_names import IN_CELL, SIGNERS, any_chain, configured, in_cell_of, in_dictionary, own_place  # noqa: E402
 import words  # noqa: E402
 
@@ -80,6 +81,12 @@ class Record:
     def __init__(self, j: dict):
         self.what, self.kind, self.facts, self.place = j["what"], j["kind"], j["facts"], j["place"]
         self.stays, self.carries, self.sent = j.get("stays"), j.get("carries"), j.get("sent")
+        # whether an instruction that checks a signature has run on the way (a log that does not say it: it may have)
+        self.signed = j.get("signed", True)
+        # whether the way says that the message did not come back (`Tx.Fresh`), by a proof
+        self.fresh = bool(j.get("fresh"))
+        # of what the conditions of the way speak that name nobody: `sender`, `signature`, `workchain`
+        self.unread = j.get("unread") or []
         # why the run was let go of at this place: what it does from there on was not looked at
         self.free, self.stop = j.get("free"), j.get("stop")
         # the new data, piece by piece (`dataJson`, TvmLean/Proofs/Engine/Words.lean)
@@ -240,6 +247,8 @@ def asks_words(rs: list[Record]) -> tuple[str, str]:
     if all(("op", 0x7362d09c) in r.who for r in rs):
         return ("The tool did not see the contract check that this notice comes from its own token wallet. Without that check anybody could tell it of tokens that never came.",
                 "Инструмент не увидел проверки, что это уведомление от собственного кошелька жетонов. Без неё кто угодно мог бы сообщить о жетонах, которых не было.")
+    if any(r.unread for r in rs):
+        return ("There is a check of who wrote here that the tool could not read.", "Здесь есть проверка того, кто пишет, которую инструмент не прочёл.")
     return ("The tool did not see the contract check who wrote.", "Инструмент не увидел проверки, кто пишет.")
 
 
@@ -350,6 +359,14 @@ def stranger_paths(rs: list[Record], lists: dict[str, list], places: list) -> tu
                 add(f"via{len(out)}", mine, (f"**A message from the address in {f[0]}**, operation `{op_words(n)}`", f"**Сообщение от адреса из {f[1]}**, операция `{op_words(n)}`"),
                     said=(f"That the sender is this address is checked. But what makes it write so is {en}.",
                           f"Что отправитель — этот адрес, проверяется. Но пишет он так, когда {ru}."), via=list(x))
+    # one the data name by an address, where the contract does not look whether the message only came back (`standard_rests`)
+    for x in dict.fromkeys(w for l in lists.values() for w in l if w[0] in standard_rests.WRITERS or w[0] in standard_orders.SIBLINGS):
+        mine = [r for r in rs if r.kind == "int" and x in r.who and x in lists[r.what] and not any(w[0] in SIGNERS for w in r.who) and not r.fresh]
+        if mine:
+            f = place_words(own_place(x), places) if own_place(x) else ("a reference of the data", "ссылки данных")
+            add(f"came{len(out)}", mine, (f"**A message that came back from the address in {f[0]}**", f"**Вернувшееся сообщение с адреса из {f[1]}**"),
+                said=("It comes from that address, but whoever is there has not written it. The tool did not see the contract look whether a message only came back.",
+                      "Оно приходит с этого адреса, но написал его не тот, кто там. Проверки, не вернувшееся ли это сообщение, инструмент не увидел."), cameBack=standard_rests.norm(list(x)))
     twins = [w for w in dict.fromkeys(w for l in lists.values() for w in l) if any_chain(w)]
     mine = [r for r in rs if any(w in twins and w in lists[r.what] for w in r.who) and not others(r, *twins)]
     if mine:
@@ -402,11 +419,12 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
 
     _, printed = ask(("[]", "[]", "[.op 1]", "[.op 2]", "[.op 4]", "[.op 3]", "[.op 5]"), name + "Masters", [], {"ENGINE_MASTERS": "1", "ENGINE_LOG": str(log)}, 0.4)
     rs, stopped = records(log), stops(printed)
-    # (of the ends of the runs, for the counter alone)
-    inside, rs = [r for r in rs if r.what == "inside"], [r for r in rs if r.what != "inside"]
+    # (of the ends of the runs, for the counter alone; where gas is asked for or a signature checked, for what the answers rest on)
+    inside, beside, rs = [r for r in rs if r.what == "inside"], [r for r in rs if r.what in ("gas", "sign")], [r for r in rs if r.what not in ("inside", "gas", "sign")]
     counter = standard_counter.find(log, inside, rs, stopped, choose, lean_place, lean_list, lean_who, unfollowed)
     for i, r in enumerate(rs):
         r.n = i
+    evidence = standard_rests.gather(log.read_text(errors="replace") if log.exists() else "", rs, beside, stopped, op_words)
     # (what `engine_rule` says of a kind of runs that ended before its first step, TvmLean/Proofs/Engine/Rule.lean: of all of them it is no contract that may do anything)
     if {r.kind for r in rs} == set(KINDS) and all((r.free or "").startswith("nothing of these runs was followed") for r in rs):
         from standard import ToolFailed
@@ -435,12 +453,17 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
     # the bit of a dictionary: what is in it is a question of all the data (`dictionaries`: no rule of a field speaks of them)
     dictionaries = {own_place(w): "keys" if w[0] == "signerIn" else "list" for r in rs for w in r.who if in_dictionary(w)}
     out["fields"] = [{"place": s, "kind": dictionaries[s] if s in dictionaries else "bits" if isinstance(s[1], int) and s[1] != 267 else "addr"} for s in places]
-    if counter.c and counter.place not in places:
-        out["fields"].append({"place": counter.place, "kind": "int"})
+    # the numbers by which a signed message says for which account it is
+    evidence["account"], evidence["me"] = standard_counter.signed_for(standard_counter.ends(log), rs)
+    evidence["account"] = [x for x in evidence["account"] if not counter.c or x != counter.place]
+    for s in ([counter.place] if counter.c else []) + evidence["account"]:
+        if s not in places and not any(f["place"] == s for f in out["fields"]):
+            out["fields"].append({"place": s, "kind": "int"})
+    out["evidence"] = evidence
     lost = {s: [r for r in others if not r.keeps(s)] for s in places}
     kept = [s for s in places if not lost[s] and s not in dictionaries]
     strangers, spoken = stranger_paths(rs, lists, places)
-    signed = bool(unfollowed) or any(map(standard_counter.signs, [*rs, *inside]))
+    signed = bool(unfollowed) or any(map(standard_counter.signs, [*rs, *inside])) or any(r.what == "sign" for r in beside)
     out["paths"] = strangers + ([{"id": "signed", "kind": "internal", "quiet": True, "signature": True,
                                   "words": ("messages with a signature", "сообщения с подписью")}] if signed else [])
     out["paths"] += counter.paths()
@@ -450,12 +473,27 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
         """The paths of the page that speak of the record."""
         return [p["id"] for p in strangers if r.n in spoken[p["id"]]]
 
+    def fresh(w, l: list[Record]) -> bool:
+        """Whether every one of these places that rests on the name knows that the message did not come back: then the list says so (`Tx.Who.fresh`)."""
+        mine = [r for r in l if w in r.who]
+        return (w[0] in standard_rests.WRITERS or w[0] in standard_orders.SIBLINGS) and bool(mine) and all(r.fresh for r in mine)
+
+    def lean_told(who: list, what: str) -> str:
+        """The list for Lean: of those who may do `what`."""
+        l = [r for r in rs if r.what == what]
+        return lean_list(who, lambda w: f".fresh ({lean_who(w)})" if fresh(w, l) else lean_who(w))
+
+    def sure(who: list, what: str) -> dict:
+        """For the JSON: which of these names are said so."""
+        l = [r for r in rs if r.what == what]
+        return {"fresh": [w for w in who if fresh(w, l)]}
+
     def rules(proved: bool, module: str) -> list[dict]:
         made = []
         for i, s in enumerate(places):
             if s in dictionaries:
                 continue
-            r = Rule(f"Guarded.field{i}", "field", f"Tx.FieldKept {lean_place(s)} {lean_list(masters, lean_who)}", masters, field=i, place=s)
+            r = Rule(f"Guarded.field{i}", "field", f"Tx.FieldKept {lean_place(s)} {lean_told(masters, 'data')}", masters, field=i, place=s, **sure(masters, "data"))
             r.status = "shown" if proved and s in kept else "NOT shown"
             made.append(r.json() | {"paths": list(dict.fromkeys(x for q in lost[s] for x in of_place(q)))})
         for what, topic, lean in (("data", "data", "Tx.DataKept"), ("send", "send", "Tx.SendsBy"), ("more", "within", "Tx.SendsWithin"), ("more", "once", "Tx.SendsOnce"), ("back", "back", "Tx.AnswersBy"),
@@ -464,7 +502,7 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
             if what == "code" and not who and proved:  # (`codeFixed` says it)
                 continue
             bad = [p["id"] for p in strangers if what in p["what"]]
-            r = Rule(f"Guarded.{topic}", topic, f"{lean} {lean_list(who, lean_who)}", who)
+            r = Rule(f"Guarded.{topic}", topic, f"{lean} {lean_told(who, what)}", who, **sure(who, what))
             r.status = "shown" if proved else "NOT shown"
             made.append(r.json() | {"paths": bad})
         # an external message is told by none of the lists but the signers
@@ -487,7 +525,7 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
         t1 = time.time()
         module = name if scope == "all" else name + scope.capitalize()
         only = [] if scope == "all" else ["--only", f"runs_{scope},runs_{scope}Old"]
-        asked = (lean_list(kept, lean_place), lean_list(masters if kept else [], lean_who), *(lean_list(lists[k], lean_who) for k in LISTS))
+        asked = (lean_list(kept, lean_place), lean_told(masters if kept else [], "data"), *(lean_told(lists[k], k) for k in LISTS))
         ok, printed = ask(asked, module, only, env, beside=counter.lean())
         if not ok and counter.lost(printed):
             say(f"the counter of the data is not shown to guard what is signed, {time.time() - t1:.0f} s: without it")

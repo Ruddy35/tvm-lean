@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "contract-map"))
 from words import T  # noqa: E402
+from standard_claims import keyed  # noqa: E402
 
 IN_CELL = ("account", "listedIn", "signerAt", "signerIn")
 SIGNERS = ("signer", "signerAt", "signerIn")
@@ -116,16 +117,14 @@ def words(w, field) -> str:
 
 
 def assumed(who: list) -> list[str]:
-    """What must stand beside a list with such names: that who controls the configuration is no less than the one it names, and what is assumed of it, or of a
-    dictionary of the data."""
+    """What must stand beside a list with such names: that who controls the configuration is no less than the one it names, and what is assumed of it. (What is
+    assumed of a dictionary of the data is a condition: standard_rests.py.)"""
     out = []
     if any(configured(w) for w in who):
-        out.append(T("**The name comes from the network's configuration, not from this contract.** That whoever writes, or signs, is the one named there is proved. "
+        out.append(keyed("configured", T("**The name comes from the network's configuration, not from this contract.** That whoever writes, or signs, is the one named there is proved. "
                      "That does not mean that nobody can take the place: whoever controls the configuration (the validators, by their votes) can name another there, and that one can then do the same. "
                      "Assumed: the configuration the transaction runs with, and the dictionaries in it, are of ordinary cells, as the network demands.",
                      "**Имя берётся из конфигурации сети, а не из этого контракта.** Что пишет или подписывает именно тот, кто там назван, доказано. "
                      "Это не значит, что занять его место нельзя: кто управляет конфигурацией (валидаторы, голосованием), может назвать там другого, и тот сможет то же самое. "
-                     "Допущение: конфигурация, с которой идёт транзакция, и словари в ней состоят из обычных ячеек, как того требует сеть."))
-    if any(w[0] in ("signerIn", "listedIn") and not configured(w) for w in who):
-        out.append(T("Assumed: the list in the data (a dictionary) is of ordinary cells.", "Допущение: список в данных (словарь) состоит из обычных ячеек."))
+                     "Допущение: конфигурация, с которой идёт транзакция, и словари в ней состоят из обычных ячеек, как того требует сеть.")))
     return out

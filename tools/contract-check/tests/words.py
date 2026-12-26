@@ -4,7 +4,7 @@ of the question; the test asks that the answer is not `proved`, or that the page
 
     python3 tools/contract-check/tests/words.py [NAME ...]        (needs the library built, as tests/run.py --full: about a minute a contract)
 
-They all failed when they were written (branch agent/review1)."""
+They all failed when they were written. Each is a test of tests/run.py, too (`standard_review_NAME`)."""
 
 from __future__ import annotations
 
@@ -53,6 +53,14 @@ CASES = {
 }
 
 
+# what the page says of each now, question by question (in the order of TITLE): no more, and no less
+ANSWERS = {
+    "beneficiary": "if if if proved proved proved", "bounced-owner": "open open proved proved proved proved", "clock": "if if open proved proved proved", "gas-inside": "if if proved proved proved proved",
+    "guestbook": "if proved if proved proved proved", "note": "if open open proved proved proved", "ping": "if if if proved proved proved", "relay": "open open proved proved open proved",
+    "sig-count": "if proved if proved open proved", "sig-then-throw": "if if proved proved open proved", "token-price": "if if proved proved proved proved", "two-orders": "open open if proved proved proved",
+    "unsigned-op": "open open open open open open", "unsigned-dest": "open open proved proved open open", "unsigned-seqno": "open open proved proved open open", "wallet3": "if if proved proved proved open"}
+
+
 def section(name: str, topic: str) -> str:
     page = run.first_screen(name)
     m = re.search(r"^### " + re.escape(TITLE[topic]) + r".*?(?=^##)", page, re.M | re.S)
@@ -65,6 +73,7 @@ def words(name: str) -> None:
     answers = run.standard(module, run.WALLET3 if name == "wallet3" else str(WORDS / f"{name}.boc"), large=True)["answers"]
     bad = [t for t in topics if answers[t] == "proved" and not re.search(said, section(module, t))]
     assert not bad, f"`proved`, without a word of it: {', '.join(bad)}"
+    assert [answers[t] for t in TITLE] == ANSWERS[name].split(), f"the answers are others than they were: {answers}"
 
 
 def a_signature_not_read() -> None:

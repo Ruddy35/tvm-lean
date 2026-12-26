@@ -179,6 +179,11 @@ STOPS = (("op", "operations for which no check of the sender was seen"), ("sib",
          ("signed", "a signed message inside an internal one with no counter seen"), ("ext", "paths of external messages"), ("int", "paths of internal messages"))
 
 
+# what an answer needs beside its theorem (`needs` in the JSON, tools/contract-check/standard_rests.py)
+sys.path[:0] = [os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), x) for x in ("contract-check", "contract-map")]
+from standard_rests import KINDS as NEEDS  # noqa: E402
+
+
 def stop_of(path):
     """What the page's path `path` stands for, in the words of `STOPS`."""
     return next((words for k, words in sorted(STOPS, key=lambda x: -len(x[0])) if path.startswith(k)), "other")
@@ -188,7 +193,7 @@ def answers_of(j):
     """`{question: [verdict, what it rests on]}` of the JSON of a run of `--standard`."""
     out = {}
     for q in j.get("questions", []):
-        why = list(dict.fromkeys(map(stop_of, q["paths"]))) if q["verdict"] == "open" else []
+        why = list(dict.fromkeys([*(map(stop_of, q["paths"]) if q["verdict"] == "open" else []), *(NEEDS.get(x, x) for x in q.get("needs", []))]))
         if q["verdict"] == "open" and not why:
             why = ["who can change the key or the address that is asked"]
         out[q["topic"]] = [q["verdict"], why]
@@ -210,7 +215,7 @@ def standard_results(a):
 def standard_report(a, codes, meta):
     """The lines of the report: a code is in it with its share of the runs of the network, whatever the kind of its messages (a run of `--standard` follows all)."""
     res = standard_results(a)
-    sure = {"proved": "proved", "open": "not proved", "unseen": "not looked at"}
+    sure = {"proved": "proved", "if": "proved if", "open": "not proved", "unseen": "not looked at"}
     share = collections.defaultdict(collections.Counter)
     stops, ranks = collections.defaultdict(collections.Counter), collections.defaultdict(list)
     n, rows, total, ran, seconds, full = collections.Counter(), [], sum(e["share"] for e in codes), 0.0, [], 0.0
@@ -233,10 +238,10 @@ def standard_report(a, codes, meta):
         if r:
             seconds.append(r["seconds"])
         name = (e.get("interfaces") or [""])[0] or (e.get("names") or [""])[0]
-        mark = {"proved": "**yes**", "not proved": "no", "not looked at": "?", "not finished": "-", "not run": ""}
+        mark = {"proved": "**yes**", "proved if": "if", "not proved": "no", "not looked at": "?", "not finished": "-", "not run": ""}
         rows.append("| %d | `%s` | %s | %.2f | %s | %s |" % (e["rank"], e["hash"][:12], name, 100 * e["share"], " | ".join(mark[x] for x in got),
                                                               ("%d s" % r["seconds"] if answers else "%s, %d s" % (r["state"], r["seconds"])) if r else "not run"))
-    head = ("proved", "not proved", "not looked at", "not finished", "not run")
+    head = ("proved", "proved if", "not proved", "not looked at", "not finished", "not run")
     part = lambda x: "%.1f" % (100 * x / total)
     out = ["%d codes, %.1f %% of the runs of the VM in %d days (%s to %s); %d of them were run, %.1f %% of the runs of these codes%s." % (
         len(codes), 100 * total, meta["days"], meta["from"], meta["to"], len(seconds), 100 * ran / total,
@@ -246,7 +251,7 @@ def standard_report(a, codes, meta):
     out += ["| %s | " % words + " | ".join(part(share[q][h]) for h in head) + " |" for q, words in QUESTIONS]
     out += ["", "All six are proved for %s %% of these runs. Codes by the number of answers proved: %s." % (
         part(full), ", ".join("%s: %d" % (k, n[k]) for k in sorted(n, key=lambda k: (isinstance(k, str), -k if isinstance(k, int) else 0))))]
-    out += ["", "What an answer that is not proved rests on: the share of the runs of these codes, %, by question. (No hole was found by it: the tool did not see what would forbid it.)", "",
+    out += ["", "What an answer that is not proved, or proved only if something else holds, rests on: the share of the runs of these codes, %, by question. (No hole was found by it: the tool did not see what would forbid it.)", "",
             "| What stops it | " + " | ".join(q for q, _ in QUESTIONS) + " | Ranks |", "|---|" + "---:|" * 6 + "---|"]
     out += ["| %s | %s | %s |" % (w, " | ".join(part(c[q]) if c[q] else "" for q, _ in QUESTIONS), ", ".join(map(str, ranks[w][:12])) + (", ..." if len(ranks[w]) > 12 else ""))
             for w, c in sorted(stops.items(), key=lambda x: -max(x[1].values()))]

@@ -80,7 +80,8 @@ def lang() -> int:
 
 def harmless(op) -> bool:
     """Whether a message with the operation (`None`: with no body; `own`: with a value the contract put first) orders nothing by the standards."""
-    return op in (None, "own") or op in TELLS
+    # (a notice that tokens or an NFT came is an order to a contract that pays for them)
+    return op in (None, "own") or op in TELLS and op not in PASSED_ON
 
 
 def meaning(op, i: int) -> str:

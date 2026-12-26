@@ -49,12 +49,10 @@ on the hash). The script's docstring has the details.
 
 ## Invariants of a contract over all transactions
 
-> **Do not rely on the answers of `contract-check --standard` yet (26 December 2026).** The theorems behind them are true, but a review of the
-> words against the theorems found 14 ways in which the page says more than is proved; on seven contracts made for the review it says "all six
-> answers are proved" though a stranger can do harm. Among them: a signed message brought inside another contract's message; a receiver, an
-> operation or a counter that is not part of what is signed; a message that bounced from the owner's address; a receiver that anybody can set
-> in the data before the owner pays; the same key at two wallets; an account deleted and deployed anew. It is being fixed: until then read every
-> "No, proved" as "proved only of what its details say", and an exception in the details as an open question.
+> **The answers of `contract-check --standard` made before 27 December 2026 say more than was proved.** The theorems behind them are true, but a review of the words against
+> the theorems found 14 ways in which a reader takes more from "No, proved" than they say (a part of a message that is not signed, a message that bounced, a key that signs for two accounts, a receiver that anybody can set, ..).
+> Since then an answer that needs more than its theorem says so in the same line, "proved, but only if ...", or is not proved: make old pages anew. The contracts of the review are in
+> `contract-check/examples/standard/words`, each with its test.
 
 
 ```sh
@@ -269,10 +267,29 @@ said of the contract as a whole, but the rules of the other kind are proved of e
 The result, in `DIR`: `Vault.lean` (`VaultExt.lean`, `VaultInt.lean`: of one kind), the module with the theorems;
 `Vault.standard.html` (English and Russian; `Vault.standard.md`, `Vault.standard.ru.md`: the same text), a page for people;
 `Vault.standard.json` (`answers`: the verdicts by their topics, `questions`: with their words). The page is for somebody who does not program: it begins with how many
-of six answers are proved and a table of them, each `proved`, `not proved` or `not looked at` (standard_answers.py). Then, for each answer that is not proved: that this is
+of six answers are proved and a table of them, each `proved`, `proved, but only if ...` (`if` in the JSON, with the `conditions`), `not proved` or `not looked at` (standard_answers.py). Then, for each answer that is not proved: that this is
 no hole found but something the tool could not confirm to be safe; in one line what to read in the code by hand (`look` in the JSON); and the places, as operations. The words never say
 that a stranger can do something, only that the tool did not see the contract check who wrote: more it does not show. The names of the rules, the places in the code, the hashes
-are under the line. An answer that rests on an owner or a key is `proved` only if who can change that one is proved too. A question asks what the theorem behind its `proved` says, no more:
+are under the line. An answer that rests on an owner or a key is `proved` only if who can change that one is proved too. A question asks what the theorem behind its `proved` says, and where a reader takes more from the
+words than the theorem says, the answer has a condition in the same line (standard_rests.py). "All 6 answers are proved" is said only if none has one. **A condition stands unless something was found that lifts it**: silence of the tool is never a reason.
+What was found comes from the first run of the engine (`evidence` in the JSON; TvmLean/Proofs/Engine/Reads.lean, `Watch` in Drive.lean), by the instructions that have run and the conditions of the ways; path by path there is none of it, so those answers are weaker.
+
+| condition, or reason for `not proved` | of which answers | lifted if |
+|---|---|---|
+| the signature does not cover all that the contract reads (`not proved`) | those that trust a key | the signature is first or last and covers the rest (`SigPlace.whole_after`, `whole_last`, TvmLean/Proofs/Tx/Signed.lean), or no part of the message outside of what is signed was read on a way on which a signature is checked, but for the operation if signed messages have only one |
+| no signed message can be used twice | the same | the answer on replay is `proved` |
+| the key signs for no other account (with the same number) | the same | never yet: a number of the data in the signed part tells accounts apart that have different ones |
+| a message that came back counts as an order (`not proved`) | those that trust an address | the rule itself says that it did not come back (`Tx.Who.fresh`): the way asks for the flag, or for an operation other than those of a bounced message |
+| nobody else can make the address write | the same | the way asks for an operation (one of a notice, as of tokens that came, is `not proved` anyway) |
+| what it does then does not depend on data that strangers may change; these say nothing of an owner | those with anybody named; `owner` | the data change only by those named |
+| gas, fees, rent are not counted | `ton` | no `ACCEPT` or `SETGASLIMIT` runs before somebody named is known; what strangers make it send carries just what is left of their message (mode 64); strangers change no data |
+| nobody has the account deleted | `owner` | no message a stranger makes it send has the mode +32 |
+| it obeys no other address or key than those named | `owner` | every condition on the sender or a signature that the search met names somebody |
+| its answers are no orders to whoever writes | `orders` | never yet: what is in them is read off the code |
+| no library cell on the way; the list is in order; the configuration names the right one; the contract known by its code lets no stranger ask | those with such a name | never yet: hypotheses of the theorem, or what it does not speak of |
+| the counter is signed (`not proved` if it is not) | `replay` | its bits are in what is signed (`SigPlace.counter_after`), wherever a signed message does something |
+
+The questions:
 
 | topic | the question: can a stranger | `proved` rests on | said beside it, not proved |
 |---|---|---|---|
@@ -288,6 +305,43 @@ cannot take its TON says nothing of them. So `orders` names every message it sen
 does by TEP-74 or TEP-62 (`transfer`: **this moves tokens**), whether the amount and the new owner come out of the message, and whether the tool saw a condition on who wrote.
 `SendsBack` alone is no `proved`: a stranger can write by way of the contract's own token wallet (`transfer_notification`), and that one gets the answer
 (`examples/standard/orders-back.tolk`). What the messages say is read off the code, not proved; so is which fields change.
+
+**Every sentence the page prints as proved** (standard_claims.py; tests/run.py compares this table with it, and that nothing else is said to be proved):
+
+In all of them: `T` is any transaction of the account (an internal, an external, a bounced message, tick-tock) in which a run of the code `C` takes effect, while the code is `C` and the account
+exists; `d`, `d'` the data before and after it, ordinary cells; `m` the message. `W` is a list of names (`Tx.Who`); **`m` is of `W`** says: for some name in `W`, `m` is an internal message whose source
+address is the one the name gives (the bits in `d` at a place, the hash of a code and data, a key of a dictionary in `d`) and, for a name `fresh`, one that did not come back (`Tx.Fresh`), or `m` has at the place named a signature that is good for the key named and for the
+part of the body named. Nothing is said of who sent `m` or why. The fields and lists come from the tool's own search; that they are the ones that matter is no theorem. What an answer needs besides
+stands beside it on the page as a condition (standard_rests.py).
+
+| on the page | the theorem | what it does not say |
+|---|---|---|
+| The contract never sends anything, to anybody. | In no `T` is a message sent (`Tx.SendsBy []`). | Gas, fees, rent. What the network itself sends back when a run fails. |
+| Only ... makes the contract send anything. | If a message is sent in `T`, `m` is of `W` (`Tx.SendsBy W`). | To whom, how much, how often. What of `m` is signed. Who can make the address write. An old signed message may be meant. |
+| Whoever sets off a payment, all of it goes to the address in ... | Every message sent in `T` goes to the bits that `d` has at one of these places (`Tx.SendsTo`). | What the one who gets it does with it. Who sets it off, how often. |
+| Whoever writes to it gets at most one message back, with no more TON than came with theirs. | If `m` is not of `W`: every message sent goes to the source address of `m` and carries at most the value of `m`, and there is at most one (`Tx.SendsBack`/`AnswersBy`, `SendsWithin`, `SendsOnce`). | The fees of that message and the gas may come on top, out of the contract's own TON. What the message says. |
+| For any message it gets it sends one at most, with no more TON than came. | If `m` is not of `W`: at most one message is sent and it carries at most the value of `m` (`Tx.SendsWithin`, `SendsOnce`). | To whom, and what it says (tokens move by messages with hardly any TON). Fees and gas on top. |
+| Each message goes back to whoever wrote, with no more TON than they sent. | If `m` is not of `W`: every message sent goes to the source address of `m` and carries at most the value of `m` (`Tx.SendsBack`, `SendsWithin`). | How many there are: the sum may be more than came. |
+| Whatever the contract sends goes back to whoever wrote, to no other contract. | If `m` is not of `W`: every message sent goes to the source address of `m` (`Tx.SendsBack`/`AnswersBy`). | What the answer says, and whether the contract that wrote, perhaps at a stranger's word, obeys it. |
+| By these operations it only answers. | If `m` is an internal message with this operation and not of `W`: `d' = d`, no code is installed, at most one message is sent, to the source address of `m`, with at most the value of `m` (`Tx.Guarded`). | What the answer says: that is read off the code. |
+| The data of the contract never changes. | In every `T`: `d' = d` (`Tx.DataKept []`). | That the account stays: deleted and deployed anew it has the data it is deployed with. |
+| The data change only by ... | In every `T`: `d' = d`, or `m` is of `W` (`Tx.DataKept W`). | What is then written, and out of what. That those named are all the contract obeys. |
+| `field...` never changes. | In every `T` the bits of `d'` at the place are those of `d` (`Tx.FieldKept s []`). | The other fields. The account deleted and deployed anew. |
+| `field...` changes only by ... | In every `T`: the bits at the place are the same in `d'` and `d`, or `m` is of `W` (`Tx.FieldKept s W`). | The other fields; that this is the only owner or key (it is one the tool saw the contract ask for). What the new value is made of. |
+| The addresses the contract asks for are in the references of its data. | In every `T`: `d' = d`, or `m` is of `W` (`Tx.DataKept W`). | Who an address in a reference is, if a library cell stands in the way there (the name then says nothing). |
+| The code never changes, by anyone. | In every state that can be reached the code is `C`; or no `T` installs a code (`reachable`; `Tx.CodeBy []`). | The account deleted: at its address only the same first code and data can be deployed. |
+| Nothing replaces the code but ... | If `T` installs a code, `m` is of `W` (`Tx.CodeBy W`). | Which code. What of `m` is signed. |
+| The contract never pays for an external message, one that comes from outside the network. | No run on an external message, whatever its end, comes to an instruction that makes the account pay for gas (`Check.RunsPay`, nobody). | Messages of other contracts. |
+| The contract pays for an external message, one that comes from outside the network, only if it is signed ... | If a run on an external message `m`, whatever its end, comes to an instruction that makes the account pay for gas, `m` is of `W` (`Check.RunsPay`). | How often one signed message is paid for: a run that fails afterwards saves nothing, the counter neither. Messages of other contracts. |
+| It pays only if the message also carries the counter ... | As before, and `m` has at its place the number that `d` has at the counter's (`Tx.Counted`). | The same. |
+| A message from outside the network changes nothing here and makes the contract send nothing. | No external `m` is of any `W`, so it changes nothing, sends nothing and installs no code (`Tx.Guarded`). | Signatures inside messages of other contracts (that is asked apart). |
+| The contract accepts no message from outside the network. | No external message takes effect (`Tx.ExternalSigned []`). | The same. |
+| Each carries the counter in ... The counter then grows and never becomes smaller. | With `n` the number of `d` at the place: in every `T` it is no smaller in `d'`; if `m` is external, the bits of its body at the place named are `n`, and it is greater in `d'` (`Tx.CounterGuard`). So no external message takes effect twice in a series of transactions in which the account is not deployed (`no_replay`). | That these bits are signed (a condition, by where the signature is). The same message at another account of the key. The account deleted, or deployed by the first message itself. Messages of other contracts. |
+| The same holds of a signed message that another contract brings. | If `m` is internal, not of `W`, and does anything, it carries `n` and `n` grows (`Tx.InsideGuard`, `no_replay_inside`). | Messages of `W`, for whom no counter is asked; that no signature is checked on their way is what the tool met, no theorem. |
+| Who may add to the list, or take from it: only ... | In every `T`: `d' = d`, or `m` is of `W` (`Tx.DataKept W`). | A malformed dictionary: its names say nothing. |
+| That whoever writes, or signs, is the one named there (by the network's configuration) is proved. | `m` is of the name the configuration gives, the one `T` runs with (`Tx.Where.config`). | Who that is: whoever controls the configuration can name another. That the configuration is a dictionary of ordinary cells is assumed in the statement. |
+| Of external (internal) messages only it is proved: ... | One of the rules above, of the `T` with a message of this kind alone (`obeys_ext`, `obeys_int`). | The contract as a whole: what the other kind of message does. So such an answer is `not looked at`. |
+
 `shown`: the kernel checked it, on the three standard axioms, and the statement is read back from the compiled module.
 `NOT shown`: with the paths that do it unauthorised as far as the tool sees; no proof of a fault. What the messages do, path by
 path, is in the words of `tools/contract-map` and is no part of the proof. A line `rules standard` in an `Inv.lean` does the same
@@ -317,7 +371,8 @@ in them (`Tx.InitCells`). The page says whether they name this contract, and wha
 What such a contract asks for is up to its code, which is not looked at. A contract that asks for another of its own code (`MYCODE`: a jetton wallet) names it so (`Tx.Who.siblingOf`), and one whose code is a constant of its code by where that is. Not named: a code out of the message, an address compared by its hash alone, or hashed by `HASHEXT`.
 
 **Harmless answers**: an operation of everybody that is in the list `S` and in none of `D`, `K`, `T`, `B` changes nothing, and sends one message at most, back to whoever wrote, with no more than came. If the tool saw what
-the answers are, and none moves something by a standard, such operations are listed apart (`answers` in the JSON); if they are all TON, notices and the like by a standard, `orders` is `proved`.
+the answers are, and none moves something by a standard, such operations are listed apart (`answers` in the JSON); if they are all TON or answers by a standard, `orders` is proved under the condition that whoever wrote takes them for no orders. A notice that tokens
+or an NFT came is none of these (a contract may pay for one), nor is a value of the contract's own data that a stranger may have written.
 **The counter of what is signed** is a second rule of the same search, `Tx.CounterBy s w q w' q' who` (TvmLean/Proofs/Tx/Counter.lean, tools/contract-check/standard_counter.py):
 `CounterGuard` and `InsideGuard` in one, of data that are an ordinary cell, with the counter in the `w` bits at the bit `q` of the body of an external message, in the `w'` at `q'` of an
 internal one; the module has `no_replay` and `no_replay_inside` of it. The first run writes at every end which numbers of the data the message carried and whether they grew; if one is
@@ -340,7 +395,8 @@ leads to, or a parameter of the network's configuration (`Where.config`): the el
 **Of such a name the page says, beside every answer that rests on it, that whoever controls the configuration can name another, and what is assumed**: the
 configuration of the transaction is a dictionary of ordinary cells (`Dict.WF` in the statement itself; the network refuses another, `valid_config_data` in
 block.cpp); the same of a list in the data. An account in any workchain is `not proved`: its twin in another can be deployed by anybody. Who may add to a list
-is asked of the data as a whole, not of the bit the list is behind. Not named yet: a list behind another optional reference, whose number is no constant.
+is asked of the data as a whole, not of the bit the list is behind. A name that is an address stands in the lists as `fresh`, if every way that rests on it asks for the flag of a bounced message or for an operation: told by it, and the message did not come back (`Tx.Fresh`).
+Not named yet: a list behind another optional reference, whose number is no constant.
 Contracts: `counter.tolk` (a signed order from outside and inside a message), `counter-inside.tolk`, `counter-reset.tolk` with this guard broken; `configured.tolk`, `numbers.tolk`, `listed.tolk`, and `configured-faulty.tolk`, `listed-faulty.tolk` with each check broken.
 
 Each rule is broken by a contract of `tools/contract-check/examples/standard`: `guarded.tolk` has them all, `faulty.tolk` is the
