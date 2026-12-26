@@ -184,6 +184,44 @@ def contract : G Cell := do
   if ← one 12 then is := is ++ [.pushInt (.num (← oneOf #[500, 1000, 5000, 100000])), .tonEnvOp .setGasLimit]
   return asm is
 
+/-- Parameter 43 of any version, each field the usual one or small enough to be reached exactly by the transactions here. -/
+def sizeLimits : G Cell := do
+  let field (usual : Nat) (small : Array Nat) : G Nat := do if ← one 2 then return usual else oneOf small
+  let cells := #[0, 1, 2, 3, 4, 5, 6, 8]
+  let tag ← nat 1 3
+  let mut w := Configs.limitsV1 (({} : W).uint tag 8) (← field (2 ^ 21) #[0, 32, 33, 100, 300, 400, 500, 700, 1023, 1500]) (← field (2 ^ 13) cells)
+    (← field 1000 cells) (← field 512 #[0, 1, 2, 3]) (← field 65535 #[0, 64, 100, 300, 600]) (← field 512 #[0, 1, 2])
+  if tag ≥ 2 then
+    let loads ← nat 0 5
+    let v2 := Configs.limitsV2 w (← field (2 ^ 16) (cells ++ #[10, 12])) (← field (2 ^ 11) (cells ++ #[10, 12])) (← field 256 #[0, 1, 2]) 256
+      (← field 2 #[0, 1, 3]) (← field 8 #[0, 1, 30, 31]) (← field 26 cells)
+    w := if loads < 4 then { v2 with bits := v2.bits.pop ++ #[true] ++ natToBits loads 32 } else v2
+  if tag = 3 then w := (w.uint (← field (2 ^ 21) #[0, 300, 600, 900, 1300]) 32).uint (← field (2 ^ 13) cells) 32
+  return w.cell
+
+private def oddPrice : G Nat := oneOf #[0, 1, 65535, 65536, 26214400, 655360000, 2 ^ 40, 2 ^ 48, 2 ^ 63 - 1, 2 ^ 63, 2 ^ 64 - 1]
+
+/-- Gas prices (parameters 20, 21): the limits near what the contracts here use, the due limits near the debts, a flat price. -/
+def gasPrices : G Cell := do
+  let price ← if ← one 3 then oddPrice else oneOf #[65536, 26214400, 655360000]
+  let limit : G Nat := do if ← one 2 then return 1000000 else oneOf #[0, 1, 26, 100, 500, 1000, 3000, 10000, 2 ^ 63, 2 ^ 64 - 1]
+  let due : G Nat := oneOf #[0, 1, 6999, 7000, 7001, 100000000, 1000000000, 2 ^ 64 - 1]
+  let flat ← if ← one 3 then pure (some (← oneOf #[0, 1, 100, 1000, 10000, 2 ^ 64 - 1], ← oneOf #[0, 1, 40000, 1000000, 2 ^ 64 - 1])) else pure none
+  return Configs.gasExt price (← limit) (← limit) (← oneOf #[0, 1, 26, 100, 500, 1000, 10000]) 10000000 (← due) (← due) flat
+
+/-- Forwarding prices (parameters 24, 25). -/
+def fwdPrices : G Cell := do
+  let price : G Nat := do if ← one 3 then oddPrice else oneOf #[0, 1, 400000, 26214400]
+  return Configs.msgPrices (← price) (← price) (← price) (← oneOf #[0, 1, 98304, 2 ^ 32 - 1]) (← oneOf #[0, 1, 21845, 65535]) 21845
+
+/-- Storage prices (parameter 18) with entries about the time the account was paid until and the time of the transaction. -/
+def storage : G Cell := do
+  let mut es : List (Nat × Nat × Nat × Nat × Nat) := []
+  let price : G Nat := oneOf #[0, 1, 500, 65536, 2 ^ 32, 2 ^ 63]
+  for _ in [0:← nat 1 4] do
+    es := es ++ [(← oneOf #[0, 1, 1690000200, 1699900200, 1700000100, 1700000199, 1700000200, 1700000201, 2 ^ 32 - 1], ← price, ← price, ← price, ← price)]
+  return Configs.storagePrices es
+
 /-- The configuration of version `v`: a variant of the prices and limits, workchains, suspended addresses, the blackhole. -/
 def config (cfg0 : Cell) (v : Nat) : G Cell := do
   let vs := (configVariants cfg0 v).toArray.map (·.2)
@@ -192,6 +230,12 @@ def config (cfg0 : Cell) (v : Nat) : G Cell := do
   if ← one 8 then c := Cov.limitsSmall c
   if ← one 10 then c := Cov.limitsTotal c
   if ← one 10 then c := Cov.limitsNoPublicLibs c
+  if ← one 5 then c := withParam c 43 (← sizeLimits)
+  if ← one 6 then c := withParam c 21 (← gasPrices)
+  if ← one 10 then c := withParam c 20 (← gasPrices)
+  if ← one 6 then c := withParam c 25 (← fwdPrices)
+  if ← one 10 then c := withParam c 24 (← fwdPrices)
+  if ← one 8 then c := withParam c 18 (← storage)
   if ← one 5 then c := Cov.withClosedWorkchain c 1
   if ← one 5 then c := Cov.withWorkchain c 5 true
   if ← one 6 then
