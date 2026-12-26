@@ -263,7 +263,7 @@ def emulate (configRoot shardAccount inMsg : Cell) (now lt : Nat) (randSeed : Bi
       else (Reader.extInMsgInfo m).map (·.1.2.1)
   let some addrBits := addrBits? | return .failed "address"
   let some (wc, addr) := stdAddressOf addrBits | return .failed "address"
-  if cfg.fetchAborts wc addr (Account.load shardAccount wc addr false).isSome then
+  if cfg.fetchAborts wc addr acc (Account.load shardAccount wc addr false).isSome then
     return .unsupported "a malformed configuration: fetch_config_params throws (C++ aborts)"
   let (t, pricing, sl, gas, fwd) ← match newTx cfg shardAccount inMsg .ord wc addr addrBits lt now libs with
     | .ok r => pure r
@@ -350,7 +350,7 @@ def emulateTickTock (configRoot shardAccount : Cell) (isTock : Bool) (now lt : N
   if !(accS.haveBits 1 && (accS.readBits 1)[0]!) then return .failed "tick-tock on account_none"
   let some addrBits := (Reader.msgAddressInt (accS.advanceBits 1)).map (·.1) | return .failed "address"
   let some (wc, addr) := stdAddressOf addrBits | return .failed "address"
-  if cfg.fetchAborts wc addr (Account.load shardAccount wc addr false).isSome then
+  if cfg.fetchAborts wc addr acc (Account.load shardAccount wc addr false).isSome then
     return .unsupported "a malformed configuration: fetch_config_params throws (C++ aborts)"
   let (t, pricing, sl, gas, _) ← match newTx cfg shardAccount Cell.empty (if isTock then .tock else .tick) wc addr
       addrBits lt now libs with

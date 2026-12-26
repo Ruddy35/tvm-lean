@@ -1,4 +1,5 @@
 import TvmLean.Transaction.Config
+import TvmLean.Transaction.Message
 
 /-!
 # Configurations the transaction emulator aborts on
@@ -47,6 +48,25 @@ def forEach (f : BitString → Slice → Bool) : Nat → Cell → Nat → BitStr
         forEach f fuel rest.cell.refs[rest.refPos + 1]! (n - lbl.len - 1) (key.push true)
 
 end ConfigRead
+
+/-- `tlb::unpack` of an existing account into the generated record (`block::gen::Account::Record_account`, emulator-extern.cpp:149,
+247), before `Account::unpack` looks at it: the parts are only skipped, so an amount may have leading zero bytes, data may follow
+the record, and every tag of `StorageExtraInfo` but `000` counts as `storage_extra_info` (`CellSlice::bselect`). -/
+def Reader.accountRecord : Reader Unit := do
+  if !(← Reader.bool) then Reader.fail
+  let _ ← Reader.msgAddressInt
+  let _ ← Reader.varUInt 7
+  let _ ← Reader.varUInt 7
+  if (← Reader.uint 3) != 0 then
+    let _ ← Reader.bits 256
+  let _ ← Reader.uint 32
+  let _ ← Reader.maybe Reader.grams
+  let _ ← Reader.uint 64
+  let _ ← Reader.currencies
+  if ← Reader.bool then
+    let _ ← Account.Reader.stateInit
+  else if ← Reader.bool then
+    let _ ← Reader.bits 256
 
 namespace Config
 
@@ -99,11 +119,13 @@ def fetchRead (cfg : Config) (mc : Bool) : ConfigRead :=
 /-- Whether creating the emulator with the configuration `root` aborts. -/
 def decodeAborts (root : Cell) : Bool := decodeRead root == .aborts
 
-/-- Whether the emulator aborts reading the configuration for the account at `(wc, addr)`: looking up the address in
-parameter 31 (`is_special_smartcontract`, only in the masterchain, emulator-extern.cpp:169, 263), then, if the account can be
-read (`accountOk`), in `fetch_config_params`. -/
-def fetchAborts (cfg : Config) (wc : Int) (addr : BitString) (accountOk : Bool) : Bool :=
-  (wc == -1 && (match dictLookup cfg.specialSmc addr with | .error _ => true | .ok _ => false)) ||
+/-- Whether the emulator aborts reading the configuration for the account at `(wc, addr)`, in the cell `acc`: looking up the
+address in parameter 31 (`is_special_smartcontract`, only in the masterchain, emulator-extern.cpp:169, 263), unless the account
+exists and cannot be unpacked (149, 247: an error before that), then, if the account can be read (`accountOk`), in
+`fetch_config_params`. -/
+def fetchAborts (cfg : Config) (wc : Int) (addr : BitString) (acc : Cell) (accountOk : Bool) : Bool :=
+  (wc == -1 && (!(acc.bits[0]?.getD false) || (Reader.run Reader.accountRecord acc).isSome) &&
+      (match dictLookup cfg.specialSmc addr with | .error _ => true | .ok _ => false)) ||
     (accountOk && cfg.fetchRead (wc == -1) == .aborts)
 
 end Config

@@ -38,6 +38,32 @@ def deepCases (x : Cov.Ctx) : Array (Bool × TxCase) := Id.run do
     out := out.push (n = 21 || n = 22, x.case s!"deep/out{1001 + n}" (acc (grow n ++ send)) msg cfg)
   return out
 
+/-- Parameter 31 malformed and an account of the masterchain: (whether C++ aborts, the case). The lookup of the address there throws
+(emulator-extern.cpp:169, 263), but an account whose generated record cannot be unpacked is an error before it (149, 247). That
+unpacking only skips: it allows data after the record and takes any tag of `StorageExtraInfo` but `000` for `001`. -/
+def badSpecialCases (x : Cov.Ctx) : Array (Bool × TxCase) := Id.run do
+  let mut out : Array (Bool × TxCase) := #[]
+  let cfg := withParam x.cfg 31 (Cell.mkOrdinary #[true] #[Cell.empty])
+  let act (h : Option BitString) := mkAccount (-1) Cov.a1 (.active Cov.accept Cov.data0) 1000000000 1700000000 0 1000 (dictHash := h)
+  let uninit := mkAccount (-1) Cov.a1 .uninit 1000000000 1700000000 0 1000
+  let change (acc : Cell) (f : BitString → BitString) : Cell :=
+    let a := acc.refs[0]!
+    Cell.mkOrdinary acc.bits #[Cell.mkOrdinary (f a.bits) a.refs]
+  -- the tag of `StorageExtraInfo` made `010`: after `account$1`, the address and two `VarUInteger 7`
+  let retag (b : BitString) : BitString :=
+    let skip (p : Nat) := p + 3 + 8 * bitsToNat (b.extract p (p + 3))
+    let t := skip (skip 268)
+    ((b.set! t false).set! (t + 1) true).set! (t + 2) false
+  let accs : List (String × Bool × Cell) :=
+    [("whole", true, act none), ("cut", false, change (act none) (·.pop)), ("tail", true, change (act none) (·.push true)),
+      ("uninit-cut", false, change uninit (·.pop)), ("tag", true, change (act (some Cov.a1)) retag),
+      ("tag-short", false, change (act none) retag)]
+  for (name, aborts, acc) in accs do
+    out := out.push (aborts, x.case s!"special31/{name}" acc (intMsg (-1) Cov.a1 100000000 true none #[]) cfg)
+    out := out.push (aborts, x.case s!"special31/{name}/ext" acc (extMsg (-1) Cov.a1 none #[]) cfg)
+    out := out.push (aborts, x.tt s!"special31/{name}/tick" acc (config := cfg))
+  return out
+
 /-- A message whose root is a special cell. `transaction_emulator_emulate_transaction` reads it with
 `vm::load_cell_slice` (emulator/emulator-extern.cpp:117), outside any `try`, and that throws
 `vm::VmError` on a special cell (crypto/vm/cells/CellSlice.cpp:1099-1139: a library cell without a
@@ -69,7 +95,7 @@ def abortCases (cfg0 : Cell) (versions : List Nat) : Array TxCase := Id.run do
         let msg := Cov.intMsgX (Cov.stdA 0 Cov.a1) 100000000
         out := out.push { x.case "" a msg with name := s!"v{v}/abort/special-{aname}/{mname}" }
         out := out.push { x.tt "" a with name := s!"v{v}/abort/special-{aname}/{mname}/tick" }
-    for (aborts, c) in deepCases x do
+    for (aborts, c) in deepCases x ++ badSpecialCases x do
       if aborts then out := out.push { c with name := s!"v{v}/abort/{(c.name.splitOn "cov/")[1]!}" }
     -- from version 10 a reserve with mode 4 reads the grams of `original_balance`, null if the message has an amount of a
     -- currency that `block::tlb` does not take: zero, or with a leading zero byte (transaction.cpp:3191, 3197)
@@ -81,10 +107,11 @@ def abortCases (cfg0 : Cell) (versions : List Nat) : Array TxCase := Id.run do
           out := out.push { x.case "" acc msg with name := s!"v{v}/abort/reserve-{aname}/mode{m}" }
   return out
 
-/-- The cases of `deepCases` C++ runs. -/
+/-- The cases of `deepCases` and `badSpecialCases` C++ runs. -/
 def deepBelow (cfg0 : Cell) (versions : List Nat) : Array TxCase :=
   versions.toArray.flatMap fun v =>
-    (deepCases { v, cfg := withVersion cfg0 v 46, cfgAddr := Cov.a1 }).filterMap fun (aborts, c) => if aborts then none else some c
+    let x : Cov.Ctx := { v, cfg := withVersion cfg0 v 46, cfgAddr := Cov.a1 }
+    (deepCases x ++ badSpecialCases x).filterMap fun (aborts, c) => if aborts then none else some c
 
 /-- The answer of the model to a case the emulator aborts on: `unsupported`, with a reason that says
 so. -/
