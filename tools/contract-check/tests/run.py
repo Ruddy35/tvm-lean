@@ -528,7 +528,7 @@ def as_library_assumption_used():
     init, _ = cell_hash("00110", (code, data))
     # a configuration of the mainnet, version 15 (fixtures/replay)
     config = REPO / "fixtures" / "replay" / "cells" / "99fbe9086d88a4a5828aecbc2373987087c8ee8540c9fb8e72b1209ee1f0e0a0.boc"
-    text = out.read_text() + (HERE / "library.lean").read_text().replace("ADDRESS", str(int.from_bytes(init, "big"))).replace(
+    text = out.read_text().replace("-- #print axioms", "#print axioms") + (HERE / "library.lean").read_text().replace("ADDRESS", str(int.from_bytes(init, "big"))).replace(
         "CONFIG", str(config))
     mods = ["TvmLean.Proofs.Tx.MsgState", "TvmLean.Proofs.Tx.Example"]
     subprocess.run(["lake", "build", *mods], cwd=REPO, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

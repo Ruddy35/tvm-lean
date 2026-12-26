@@ -50,9 +50,36 @@ def ownModules (env : Environment) (mod : Name) : Array (Name × ModuleData) :=
   (env.header.moduleNames.zip env.header.moduleData).filter fun (m, _) =>
     m == mod || (!mod.getPrefix.isAnonymous && m.getPrefix == mod.getPrefix)
 
+/-- The constants a declaration uses, as `CollectAxioms` goes over them. -/
+def usedBy (ci : ConstantInfo) : Array Name :=
+  ci.type.getUsedConstants ++ (match ci.value? (allowOpaque := true) with | some v => v.getUsedConstants | none => #[]) ++
+    (match ci with | .inductInfo v => v.ctors.toArray | _ => #[])
+
+/-- The axioms constants of the module rest on, with one walk over what they use of other modules (the library: most of the time of a walk). `lib`: those reached by way
+of a constant of another module that is no axiom itself, whichever of `own` uses it; `rest`: what that walk has seen, but for the axioms. -/
+structure Rests where
+  lib : Array Name
+  rest : NameSet
+
+def restsOf (env : Environment) (own : Array Name) : Rests := Id.run do
+  let mine : NameSet := own.foldl (·.insert ·) {}
+  let isAxiom (n : Name) : Bool := match env.find? n with | some (.axiomInfo _) => true | _ => false
+  let mut others : NameSet := {}
+  for n in own do
+    if let some ci := env.find? n then
+      for u in usedBy ci do unless mine.contains u || isAxiom u do others := others.insert u
+  let s := ((others.toList.forM CollectAxioms.collect).run env |>.run {}).2
+  return { lib := s.axioms, rest := s.visited.toList.foldl (fun t n => if isAxiom n then t else t.insert n) {} }
+
+/-- The axioms the constant `n` of the module rests on: those it reaches by its own module, with all of `lib`: no fewer than `axiomsOf`, and more only by some of `lib`; if there is one
+of these that is not allowed, `axiomsOf`. -/
+def axiomsBy (env : Environment) (r : Rests) (n : Name) : Array Name :=
+  if r.lib.any (!allowedAxioms.contains ·) then axiomsOf env n
+  else ((CollectAxioms.collect n).run env |>.run { visited := r.rest }).2.axioms.foldl (fun l a => if l.contains a then l else l.push a) r.lib
+
 /-- What of the constants `own` rests on `sorry`, if anything does: those that use `sorryAx` themselves are named. -/
-def restsOnSorry (env : Environment) (own : Array Name) : Option String := Id.run do
-  let axs := ((own.forM CollectAxioms.collect).run env |>.run {}).2.axioms
+def restsOnSorry (env : Environment) (r : Rests) (own : Array Name) : Option String := Id.run do
+  let axs := r.lib ++ ((own.forM CollectAxioms.collect).run env |>.run { visited := r.rest }).2.axioms
   unless axs.contains ``sorryAx do return none
   let direct := own.filter fun n => match env.find? n with
     | some ci => ci.type.getUsedConstants.contains ``sorryAx ||
@@ -235,6 +262,10 @@ def run (args : List String) : IO UInt32 := do
   initSearchPath (← findSysroot)
   let env ← importModules #[{ module := toName mod }] {} (trustLevel := 0)
   let mut bad := false
+  let own := ownModules env (toName mod)
+  if own.isEmpty then throw <| IO.userError s!"no module {mod}"
+  let names := own.flatMap (·.2.constNames)
+  let rests := restsOf env names
   for thm in thms do
     let n := ns ++ toName thm
     let fail (why : String) : IO Unit := IO.println s!"bad {thm} {why.replace "\n" " "}"
@@ -247,7 +278,7 @@ def run (args : List String) : IO UInt32 := do
         bad := true
         fail why
       | none =>
-        let axs := axiomsOf env n
+        let axs := axiomsBy env rests n
         let extra := axs.filter (!allowedAxioms.contains ·)
         if !extra.isEmpty then
           bad := true
@@ -261,10 +292,7 @@ def run (args : List String) : IO UInt32 := do
               IO.println s!"value {x} {((toString s.1).replace "\n" " ").take 400}"
     | some _ => bad := true; fail "it is not a theorem"
     | none => bad := true; fail "there is no such theorem"
-  let own := ownModules env (toName mod)
-  if own.isEmpty then throw <| IO.userError s!"no module {mod}"
-  let names := own.flatMap (·.2.constNames)
-  match restsOnSorry env names with
+  match restsOnSorry env rests names with
   | some why => bad := true; IO.println s!"bad module {why}"
   | none => IO.println s!"ok module {names.size} declarations, none on `sorry`"
   if recheck then

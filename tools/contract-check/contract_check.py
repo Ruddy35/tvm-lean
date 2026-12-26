@@ -659,7 +659,7 @@ theorem {name}{pbind} :
             for k in kinds:
                 out.append(kind_tail(k, N, pbind, args_app, Pfull, rule_fun, code_k, library))
             out.append(f"end {ns}\n")
-            out += [f"#print axioms {ns}.{t}" for t in [f"obeys_{k}" for k in kinds] + parts["payers"]]
+            out += [f"{AXIOMS}{ns}.{t}" for t in [f"obeys_{k}" for k in kinds] + parts["payers"]]
             parts["kinds"] = [f"obeys_{k}" for k in kinds]
             return joined() + "\n", ns, parts
         tail_start = len(out)
@@ -714,7 +714,7 @@ theorem reachable{pbind} {states}
 
 end {ns}
 
-#print axioms {ns}.reachable
+{AXIOMS}{ns}.reachable
 """)
         if not args.single:
             parts["tail"] = joined(tail_start)
@@ -735,7 +735,7 @@ theorem reachable{pbind} {states}
 
 end {ns}
 
-#print axioms {ns}.reachable
+{AXIOMS}{ns}.reachable
 """)
     if not args.single:
         parts["tail"] = joined(tail_start)
@@ -779,6 +779,11 @@ def inside_rule(rules: list[str]) -> tuple[str, str, str] | None:
     if not m:
         die(f"the rule `{rules[i]}`: `Tx.InsideGuard ⟨place⟩ width bit [who]` expected")
     return ".2" * i + ("" if i == len(rules) - 1 else ".1"), f"{m[3]} {m[2]}", m[4]
+
+
+# The end of a module names its theorems so: `Verify.lean` reads what they rest on in the compiled module, whatever is printed; printed for each theorem it is a walk over the whole
+# library, 7 s of 8 (by hand: without the two dashes).
+AXIOMS = "-- #print axioms "
 
 
 def counter_rule(rules: list[str]) -> tuple[str, str] | None:
@@ -891,10 +896,10 @@ theorem no_replay⟪B⟫ {configRoot sa inMsg : Cell} (hg : Good (fun code' data
         "HCODE2": "\n    (hcode : Good (fun code' _ => code' = some ⟪CELL⟫) sa')", "LEMMA": "TvmLean.Tx.no_replay_while", "GIVEN2": " hcode"}
     end = """end ⟪NS⟫
 
-#print axioms ⟪NS⟫.reachable
-#print axioms ⟪NS⟫.obeys
-#print axioms ⟪NS⟫.obeys_tickTock
-""" + ("#print axioms ⟪NS⟫.no_replay\n" if counter else "") + ("#print axioms ⟪NS⟫.no_replay_inside\n" if inside else "")
+⟪AXIOMS⟫⟪NS⟫.reachable
+⟪AXIOMS⟫⟪NS⟫.obeys
+⟪AXIOMS⟫⟪NS⟫.obeys_tickTock
+""" + ("⟪AXIOMS⟫⟪NS⟫.no_replay\n" if counter else "") + ("⟪AXIOMS⟫⟪NS⟫.no_replay_inside\n" if inside else "")
     hyps = """(hstart : ∀ sa, Start sa → Good ⟪GOOD⟫ sa)
     (hdeploy : ∀ c si, Init c → Reader.runExact Account.Reader.stateInit c = some si →
       si.code = some ⟪CELL⟫ ∧ ⟪P⟫ si.data)
@@ -902,7 +907,7 @@ theorem no_replay⟪B⟫ {configRoot sa inMsg : Cell} (hg : Good (fun code' data
     return rule_text(keeps + reach + obeys + replay + end, N, code_k, library,
                      never | {"HYPS": hyps, "GOOD": good, "REACHED": reached, "HCODE": hcode, "OVER": over + "With" if library else over, "GIVEN": given, "WHERE": where,
                       "SAME": "(fun _ _ h => h.elim)" if code_k is None else "(fun _ _ h => h)"},
-                     {"P": P, "R": rules, "B": pbind, "A": args_app, "S": runs, "NS": ns} | ({"COUNTER": counter[0], "COUNTERBIT": counter[1]} if counter else {}) | (
+                     {"AXIOMS": AXIOMS, "P": P, "R": rules, "B": pbind, "A": args_app, "S": runs, "NS": ns} | ({"COUNTER": counter[0], "COUNTERBIT": counter[1]} if counter else {}) | (
                          {"INCOUNTER": inside[0], "INCOUNTERBIT": inside[1], "INSIDE": inside[2]} if inside else {}))
 
 
@@ -952,7 +957,7 @@ theorem obeys_⟪KIND⟫⟪B⟫ {configRoot : Cell} {Init : Cell → Prop}
   Good.emulate_obeys_for (keepsRuleFor_of ⟪RUNSCODE⟫ ⟪ACTS⟫ (runs_⟪KIND⟫⟪A⟫) (runs_⟪KIND⟫Old⟪A⟫)) hdeploy hg he hdep ⟪LIB⟫
 
 """
-    return rule_text(text, N, code_k, library, {}, {"P": P, "R": rules, "B": pbind, "A": args_app, "KIND": kind,
+    return rule_text(text, N, code_k, library, {}, {"AXIOMS": AXIOMS, "P": P, "R": rules, "B": pbind, "A": args_app, "KIND": kind,
                                            "MSG": {"ext": "external", "int": "internal"}[kind],
                                            "WHAT": {"ext": "an external message", "int": "an internal message"}[kind]})
 
