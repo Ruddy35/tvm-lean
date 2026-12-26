@@ -26,6 +26,8 @@ mode `f` in `0..15`: the amount `x` must be non-negative (range_chk), of fewer t
           if Cell.refsDepthOk #[st.regs.c5] then
             (.ok (), { st with stack := s, gas := st.gas.consume cellCreateGasPrice,
                                regs := { st.regs with c5 := OutAction.reserve f.toNat x.toNat st.regs.c5 } })
+          else if ({ st with stack := s, gas := st.gas.consume cellCreateGasPrice } : VmState).gasExhaustedNow then
+            (.error .outOfGas, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
           else (.error .cellOv, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
         else (.error .cellOv, { st with stack := s })
       else (.error .rangeChk, { st with stack := s }) := by

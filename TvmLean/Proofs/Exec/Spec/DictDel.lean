@@ -96,10 +96,6 @@ def pushDictRoot (c? : Option Cell) : VM Unit := do
   | none => VM.push .null
   | some c => VM.push (.cell c)
 
-/-- `consumeCreatedGas` of `TvmLean/Semantics/Exec/Dict/Ext.lean` (private there). -/
-def consumeCreatedGas (created : Nat) : VM Unit :=
-  VM.chargeCellCreates created
-
 /-- `registerLoaded` of `TvmLean/Semantics/Exec/Dict/Ext.lean` (private there). -/
 def registerLoaded (loaded : Array Cell) : VM Unit := do
   for c in loaded do
@@ -127,7 +123,7 @@ def delTail (dictCell? : Option Cell) (keyBits : BitString) : VM Unit := do
   | .ok (oldVal?, newRoot?, created, loaded) =>
       let loaded := loadedWithoutRoot dictCell? loaded
       registerLoaded loaded
-      consumeCreatedGas created
+      VM.chargeDictDeleteCreates newRoot? created (dictKeyPath · keyBits)
       pushDictRoot newRoot?
       pushBool (oldVal?.isSome)
 
@@ -277,14 +273,14 @@ resolver); never unfolded by `vm_run`: known through `Dict.value_delRes` and `Di
   | .error (e, loaded) => .error (e, Dict.withoutRoot root loaded)
 
 /-- **A delete on a well-formed dictionary**, as `DICTDEL` runs it: the root and the cells on the
-key's path loaded (`VM.loadOrd`), the cells created charged, the new root (`null` if empty) and the
+key's path loaded (`VM.loadOrd`), the cells created charged (cell_ov at one too deep), the new root (`null` if empty) and the
 flag of the key found pushed. -/
 def Dict.delRun (root : Option Cell) (key : BitString) : VM Unit :=
   match Dict.delRes root key with
   | .error (e, rest) => do VM.loadOrd (Dict.loadsOf root rest); throw e
   | .ok (found, newRoot?, created, rest) => do
       VM.loadOrd (Dict.loadsOf root rest)
-      VM.chargeCellCreates created
+      VM.chargeDictDeleteCreates newRoot? created (dictKeyPath · key)
       match newRoot? with
       | none => VM.push .null
       | some c => VM.push (.cell c)
@@ -375,7 +371,7 @@ theorem DictTail.delTail_run (st : VmState) (root : Option Cell) (key : BitStrin
       · rfl
       · simp only [VM.bindRes_ok, VM.cellResolver, VM.run_bind, VM.run_get, VM.run_pure, hdr, hdel,
           DictTail.registerLoaded, VM.forIn_registerCellLoad,
-          VM.run_registerCellLoadList_ord _ hord', VM.bindRes_bindRes_pure, DictTail.consumeCreatedGas,
+          VM.run_registerCellLoadList_ord _ hord', VM.bindRes_bindRes_pure,
           DictTail.pushDictRoot, DictTail.pushBool]
         cases r <;> rfl
 

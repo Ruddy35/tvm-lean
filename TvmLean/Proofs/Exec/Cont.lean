@@ -127,6 +127,7 @@ priority: without saved registers it is `VmState.enter_empty`. -/
 @[vm_run low] theorem VmState.enter_eq (st : VmState) (cregs : OrdCregs) (cc : Continuation) :
     st.enter cregs cc =
       { (st.applyCregsCdata cregs OrdCdata.empty).countJump with
-        cc := cc, chainJumps := 0, steps := (st.applyCregsCdata cregs OrdCdata.empty).countJump.steps + 1 } := rfl
+        cc := cc, chainJumps := 0, handlingExc := false,
+        steps := (st.applyCregsCdata cregs OrdCdata.empty).countJump.steps + 1 } := rfl
 
 end TvmLean

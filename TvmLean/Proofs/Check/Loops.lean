@@ -157,7 +157,14 @@ def closeUserFact (g : MVarId) (args : Array Syntax) : TacticM Bool := do
             let t0 ← IO.monoMsNow
             let s ← saveState
             let left ← closeData (← g'.replaceTargetDefEq ty'.headBeta) sepArgs
-            if left.isEmpty then closed := true else s.restore
+            if left.isEmpty then closed := true
+            else
+              if check.progress.get (← getOptions) then
+                for l in left do
+                  if ← l.isAssigned then continue
+                  let f ← l.withContext do ppExpr (← instantiateMVars (← l.getType))
+                  progressLine s!"  not shown of the data: {(toString f).take 600}"
+              s.restore
             debugLine t0 s!"closeUserFact: {n} unfolded, closeData: {closed}"
     for c in lastClosers do
       if closed then break
@@ -252,18 +259,18 @@ invariant there by `solveInvUser`. -/
   throwError "check_loop_close_user: no loop head to close"
 
 /-- The holes of a loop head `S` for a loop invariant of the user: those of `loopHolesX` (the gas,
-the loaded cells and libraries, the counters of jumps and steps, `c5`), the top `k` stack entries
+the loaded cells and libraries, the counters of jumps, steps and signature checks, `c5`), the top `k` stack entries
 as values (the deepest first), which the iterations may change in any way, with `data` the data
 `c4` (next), and of a `REPEAT` loop the count of its iterations left (the last). -/
 def loopHolesV (S : Expr) (k : Nat) (data : Bool := false) :
     MetaM (Array Expr × (Array Expr → Expr) × Nat × Nat) := do
-  unless S.isAppOfArity ``VmState.mk 20 do throwError "check_loop: the state is not written out"
+  unless TvmLean.Exec.isVmStateMk S do throwError "check_loop: the state is not written out"
   let fields := getStructureFields (← getEnv) ``VmState
   let idx (n : Name) : MetaM Nat := do
     let some i := fields.idxOf? n | throwError "check_loop: no field {n}"
     return i
   let args := S.getAppArgs
-  let plainNames := [`gas, `loadedCells, `loadedLibraries, `chainJumps, `steps]
+  let plainNames := [`gas, `loadedCells, `loadedLibraries, `chainJumps, `steps, `chksgnCounter, `freeGasConsumed]
   let plain ← plainNames.mapM idx
   let mut vals : Array Expr := plain.toArray.map (args[·]!)
   let iRegs ← idx `regs
@@ -303,14 +310,10 @@ def loopHolesV (S : Expr) (k : Nat) (data : Bool := false) :
     return mkAppN S.getAppFn a
   return (vals, fill, 3, nPlain)
 
-/-- `check_loop_user k P [hints]` (`check_loop_any`): the loop rule at the loop head of the run in
-the goal, with the invariant of `check_loop` (the state is the loop head but for the gas, the loaded
-cells and libraries, the counters, `c5` satisfying `SafeActs`) where the top `k` stack entries may
-be any values `x₁ … xₖ` (the deepest first) with `P x₁ … xₖ`: `P` a loop invariant the user gives
-(`-- contract-check: loop k P` in the invariant's file). Fails if `P` is not shown of the entries at
-the loop head (`closeUserFact`). Leaves the run out of fuel and the run with one more step, the
-parts of `P` as hypotheses (`destructUser`). -/
-def checkLoopUser (k : Nat) (p : Syntax) (args : Array Syntax) (names : Array Name) :
+/-- The loop rule (`check_loop_user`) at the loop head of the run in the goal with the invariant `P` of the
+top `k` stack entries, and of the data with `data`: `solve` proves the invariant of the state at the
+head; the definitions `names` are unfolded in its hypotheses. -/
+def loopRuleWith (k : Nat) (P : Expr) (data : Bool) (names : Array Name) (solve : MVarId → TacticM Unit) :
     TacticM Unit := withMainContext do
   let g ← getMainGoal
   let t ← instantiateMVars (← g.getType)
@@ -318,21 +321,6 @@ def checkLoopUser (k : Nat) (p : Syntax) (args : Array Syntax) (names : Array Na
   let exec := r.getArg! 0
   let n := r.getArg! 1
   let S := r.getArg! 2
-  let P ← Term.elabTerm p none
-  Term.synthesizeSyntheticMVarsNoPostponing
-  -- a loop invariant `ran_case` bound before the invariant was taken apart (`loopInv0`): its value,
-  -- the parameters of the invariant as they are now
-  let P ← zetaReduce (← instantiateMVars P)
-  -- `P` of the `k` values, or of the `k` values and the data `c4` (a loop that sets the data)
-  let mut expected : Expr := mkSort levelZero
-  let mut expectedD : Expr := mkForall `d .default (mkConst ``Cell) (mkSort levelZero)
-  for _ in [0:k] do
-    expected := mkForall `x .default (mkConst ``Value) expected
-    expectedD := mkForall `x .default (mkConst ``Value) expectedD
-  let pTy ← inferType P
-  let data ← if ← isDefEq pTy expected then pure false
-    else if ← isDefEq pTy expectedD then pure true
-    else throwError "check_loop: the loop invariant is not a predicate on {k} values (and the data)"
   let (vals, fill, iChain, iC5) ← loopHolesV S k data
   let tys ← vals.mapM fun v => (inferType v : MetaM Expr)
   let mut names := names
@@ -340,7 +328,7 @@ def checkLoopUser (k : Nat) (p : Syntax) (args : Array Syntax) (names : Array Na
   -- with the data: the predicates of the data in `P` (`Inv … (some d)`) unfolded too when its
   -- hypotheses are taken apart, so that the run reads the data
   if data then
-    let found ← forallTelescopeReducing pTy fun ys _ => do
+    let found ← forallTelescopeReducing (← inferType P) fun ys _ => do
       let some e ← unfoldDefinition? (mkAppN P ys) | return #[]
       let d := ys.back!.fvarId!
       let r ← IO.mkRef (#[] : Array Name)
@@ -370,7 +358,7 @@ def checkLoopUser (k : Nat) (p : Syntax) (args : Array Syntax) (names : Array Na
       (mkApp motive (← mkAppM ``VmState.runWith #[exec, mkNatLit 0, st])).headBeta)
   let hz ← mkFreshExprSyntheticOpaqueMVar hzTy
   let hinv ← mkFreshExprMVar (mkApp inv S).headBeta
-  solveInvUser hinv.mvarId! args
+  solve hinv.mvarId!
   let rule ← mkAppOptM ``runWith_invLe #[exec, inv, motive, n, hz]
   let .forallE _ hsTy _ _ ← whnf (← inferType rule) | throwError "check_loop: the loop rule"
   let hs ← mkFreshExprSyntheticOpaqueMVar hsTy
@@ -389,9 +377,38 @@ def checkLoopUser (k : Nat) (p : Syntax) (args : Array Syntax) (names : Array Na
   let gss ← destructUser (← Exec.destructInv gs h1) names old
   replaceMainGoal (gzs ++ gss)
 
-/-- `check_loop_any [hints] (loop k := P)*`: at a loop head, the loop rule with the first loop
-invariant of the user that holds there (`check_loop_user`), else with that of `check_loop`. -/
-@[tactic checkLoopAny] def evalCheckLoopAny : Tactic := fun stx => do
+/-- `check_loop_user k P [hints]` (`check_loop_any`): the loop rule at the loop head of the run in
+the goal, with the invariant of `check_loop` (the state is the loop head but for the gas, the loaded
+cells and libraries, the counters, `c5` satisfying `SafeActs`) where the top `k` stack entries may
+be any values `x₁ … xₖ` (the deepest first) with `P x₁ … xₖ`: `P` a loop invariant the user gives
+(`-- contract-check: loop k P` in the invariant's file). Fails if `P` is not shown of the entries at
+the loop head (`closeUserFact`). Leaves the run out of fuel and the run with one more step, the
+parts of `P` as hypotheses (`destructUser`). -/
+def checkLoopUser (k : Nat) (p : Syntax) (args : Array Syntax) (names : Array Name) :
+    TacticM Unit := withMainContext do
+  let g ← getMainGoal
+  let t ← instantiateMVars (← g.getType)
+  if (t.find? (·.isAppOfArity ``VmState.runWith 3)).isNone then throwError "check_loop: no run in the goal"
+  let P ← Term.elabTerm p none
+  Term.synthesizeSyntheticMVarsNoPostponing
+  -- a loop invariant `ran_case` bound before the invariant was taken apart (`loopInv0`): its value,
+  -- the parameters of the invariant as they are now
+  let P ← zetaReduce (← instantiateMVars P)
+  -- `P` of the `k` values, or of the `k` values and the data `c4` (a loop that sets the data)
+  let mut expected : Expr := mkSort levelZero
+  let mut expectedD : Expr := mkForall `d .default (mkConst ``Cell) (mkSort levelZero)
+  for _ in [0:k] do
+    expected := mkForall `x .default (mkConst ``Value) expected
+    expectedD := mkForall `x .default (mkConst ``Value) expectedD
+  let pTy ← inferType P
+  let data ← if ← isDefEq pTy expected then pure false
+    else if ← isDefEq pTy expectedD then pure true
+    else throwError "check_loop: the loop invariant is not a predicate on {k} values (and the data)"
+  loopRuleWith k P data names (solveInvUser · args)
+
+/-- The loop rule with the first loop invariant of the user that holds at the loop head (`check_loop_user`),
+of the syntax of `check_loop_any` or `check_loop_given`; whether one does. -/
+def checkLoopGivenCore (stx : Syntax) : TacticM Bool := do
   let args := stx[2].getSepArgs
   let mut names : Array Name := #[]
   for a in args do
@@ -405,12 +422,20 @@ invariant of the user that holds there (`check_loop_user`), else with that of `c
     let s ← saveState
     try
       checkLoopUser k l[4] args names
-      return
+      return true
     catch ex =>
       s.restore
       -- with `check.debug`, why the loop invariant of the user does not apply here
       if check.debug.get (← getOptions) then
         progressLine s!"  check_loop_any: (loop {k}) not used: {← ex.toMessageData.toString}"
-  evalTactic (← `(tactic| check_loop))
+  return false
+
+/-- `check_loop_any [hints] (loop k := P)*`: at a loop head, the loop rule with the first loop
+invariant of the user that holds there (`check_loop_user`), else with that of `check_loop`. -/
+@[tactic checkLoopAny] def evalCheckLoopAny : Tactic := fun stx => do
+  unless ← checkLoopGivenCore stx do evalTactic (← `(tactic| check_loop))
+
+@[tactic checkLoopGiven] def evalCheckLoopGiven : Tactic := fun stx => do
+  unless ← checkLoopGivenCore stx do throwError "check_loop_given: no loop invariant given holds here"
 
 end TvmLean.Check

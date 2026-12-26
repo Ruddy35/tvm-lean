@@ -60,24 +60,24 @@ again with the libraries refused (`VmState.stepRefusingWith_eq`). -/
 @[vm_run] theorem VmState.stepFinish_continue_sendMsg (exec : Instr → VM Unit) (st t : VmState)
     (stack : Stack) (regs : Regs) (cc : Continuation) (cp : Int) (gas : GasLimits) (chk : Nat)
     (lc : Array (Array UInt8)) (libs : Array Cell) (cs : Array CallFrame) (cst : CommittedState)
-    (mdd gv : Nat) (fgc : Int) (gebc cj steps : Nat) (mll : Option Nat) (ll lr : Array BitString) :
+    (mdd gv : Nat) (fgc : Int) (gebc cj : Nat) (he : Bool) (steps : Nat) (mll : Option Nat) (ll lr : Array BitString) :
     VmState.stepFinish exec st (.continue
       { stack := stack, regs := regs, cc := cc, cp := cp, gas := gas, chksgnCounter := chk,
         loadedCells := lc, libraries := libs, callStack := cs, cstate := cst, maxDataDepth := mdd,
         globalVersion := gv, freeGasConsumed := fgc, getExtraBalanceCounter := gebc, chainJumps := cj,
-        steps := steps, maxLibraryLoads := mll, loadedLibraries := ll, librariesRefused := lr,
+        handlingExc := he, steps := steps, maxLibraryLoads := mll, loadedLibraries := ll, librariesRefused := lr,
         librariesMissed := (sendMsgRun t).2.librariesMissed }) =
       if st.maxLibraryLoads.isNone then .continue
         { stack := stack, regs := regs, cc := cc, cp := cp, gas := gas, chksgnCounter := chk,
           loadedCells := lc, libraries := libs, callStack := cs, cstate := cst, maxDataDepth := mdd,
           globalVersion := gv, freeGasConsumed := fgc, getExtraBalanceCounter := gebc, chainJumps := cj,
-          steps := steps, maxLibraryLoads := mll, loadedLibraries := ll, librariesRefused := lr,
+          handlingExc := he, steps := steps, maxLibraryLoads := mll, loadedLibraries := ll, librariesRefused := lr,
           librariesMissed := (sendMsgRun t).2.librariesMissed }
       else if (sendMsgRun t).2.librariesMissed.isEmpty then .continue
         { stack := stack, regs := regs, cc := cc, cp := cp, gas := gas, chksgnCounter := chk,
           loadedCells := lc, libraries := libs, callStack := cs, cstate := cst, maxDataDepth := mdd,
           globalVersion := gv, freeGasConsumed := fgc, getExtraBalanceCounter := gebc, chainJumps := cj,
-          steps := steps, maxLibraryLoads := mll, loadedLibraries := ll, librariesRefused := #[],
+          handlingExc := he, steps := steps, maxLibraryLoads := mll, loadedLibraries := ll, librariesRefused := #[],
           librariesMissed := #[] }
       else (VmState.stepOnceWith exec { st with
           librariesRefused := st.refusedAfter exec (#[] ++ (sendMsgRun t).2.librariesMissed) 7,
@@ -91,24 +91,24 @@ again with the libraries refused (`VmState.stepRefusingWith_eq`). -/
 @[vm_run] theorem VmState.stepFinish_halt_sendMsg (exec : Instr → VM Unit) (st t : VmState) (ec : Int)
     (stack : Stack) (regs : Regs) (cc : Continuation) (cp : Int) (gas : GasLimits) (chk : Nat)
     (lc : Array (Array UInt8)) (libs : Array Cell) (cs : Array CallFrame) (cst : CommittedState)
-    (mdd gv : Nat) (fgc : Int) (gebc cj steps : Nat) (mll : Option Nat) (ll lr : Array BitString) :
+    (mdd gv : Nat) (fgc : Int) (gebc cj : Nat) (he : Bool) (steps : Nat) (mll : Option Nat) (ll lr : Array BitString) :
     VmState.stepFinish exec st (.halt ec
       { stack := stack, regs := regs, cc := cc, cp := cp, gas := gas, chksgnCounter := chk,
         loadedCells := lc, libraries := libs, callStack := cs, cstate := cst, maxDataDepth := mdd,
         globalVersion := gv, freeGasConsumed := fgc, getExtraBalanceCounter := gebc, chainJumps := cj,
-        steps := steps, maxLibraryLoads := mll, loadedLibraries := ll, librariesRefused := lr,
+        handlingExc := he, steps := steps, maxLibraryLoads := mll, loadedLibraries := ll, librariesRefused := lr,
         librariesMissed := (sendMsgRun t).2.librariesMissed }) =
       if st.maxLibraryLoads.isNone then .halt ec
         { stack := stack, regs := regs, cc := cc, cp := cp, gas := gas, chksgnCounter := chk,
           loadedCells := lc, libraries := libs, callStack := cs, cstate := cst, maxDataDepth := mdd,
           globalVersion := gv, freeGasConsumed := fgc, getExtraBalanceCounter := gebc, chainJumps := cj,
-          steps := steps, maxLibraryLoads := mll, loadedLibraries := ll, librariesRefused := lr,
+          handlingExc := he, steps := steps, maxLibraryLoads := mll, loadedLibraries := ll, librariesRefused := lr,
           librariesMissed := (sendMsgRun t).2.librariesMissed }
       else if (sendMsgRun t).2.librariesMissed.isEmpty then .halt ec
         { stack := stack, regs := regs, cc := cc, cp := cp, gas := gas, chksgnCounter := chk,
           loadedCells := lc, libraries := libs, callStack := cs, cstate := cst, maxDataDepth := mdd,
           globalVersion := gv, freeGasConsumed := fgc, getExtraBalanceCounter := gebc, chainJumps := cj,
-          steps := steps, maxLibraryLoads := mll, loadedLibraries := ll, librariesRefused := #[],
+          handlingExc := he, steps := steps, maxLibraryLoads := mll, loadedLibraries := ll, librariesRefused := #[],
           librariesMissed := #[] }
       else (VmState.stepOnceWith exec { st with
           librariesRefused := st.refusedAfter exec (#[] ++ (sendMsgRun t).2.librariesMissed) 7,

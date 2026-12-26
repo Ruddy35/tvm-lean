@@ -49,8 +49,17 @@ def VM.loadLibrary (hash : BitString) : VM (Option Cell) := do
 
 /-- C++ `DataCell::create` (cells/DataCell.cpp:78) of a new ordinary cell with references `refs`,
 its creation already charged: cell_ov if it would be deeper than `Cell.maxDepth` (`CellBuilder::
-finalize` throws `CellWriteError`, `VmState::run_inner` turns it into cell_ov). -/
+finalize` throws `CellWriteError`, `VmState::run_inner` turns it into cell_ov). The charge comes before
+(`register_cell_create`, CellBuilder.cpp:45-66, 85-98), and from version 4 it throws at once where it exhausts the
+gas: out of gas then, not cell_ov. -/
 def VM.checkNewCellDepth (refs : Array Cell) : VM Unit := do
+  if !Cell.refsDepthOk refs then
+    if (← get).gasExhaustedNow then
+      throw .outOfGas
+    throw .cellOv
+
+/-- `VM.checkNewCellDepth` where the creation is not charged (`CellBuilder::finalize_novm`: `BTOS`, `HASHBU`): cell_ov. -/
+def VM.checkNovmCellDepth (refs : Array Cell) : VM Unit := do
   if !Cell.refsDepthOk refs then
     throw .cellOv
 
@@ -76,12 +85,24 @@ def VM.chargeDictSetCreates (newRoot? : Option Cell) (created : Nat) (path : Cel
   | none => pure ()
   VM.chargeCellCreates created
 
+/-- Gas for the `created` cells of a dictionary delete (C++ `dict_lookup_delete`,
+`pfx_dict_lookup_delete`, dict.cpp:1117-1187, 913-998) whose new root is `newRoot?`: the edge merged with
+the child left, then the forks of the path of the deleted key up to the root, the first `created` nodes
+of `path`. The merged edge and the forks take the content of the nodes loaded, so where a node is a library
+cell (of depth 0) the new cells are as deep as its library: C++ fails at the first one deeper than
+`Cell.maxDepth` (`CellBuilder::finalize`, cell_ov), as for a set. -/
+abbrev VM.chargeDictDeleteCreates (newRoot? : Option Cell) (created : Nat) (path : Cell → Array Cell) : VM Unit :=
+  VM.chargeDictSetCreates newRoot? created fun root => (path root).extract 0 created
+
 /-- C++ `VmState::throw_exception` called by an instruction: `raise` makes the exception stack and
-continuation, then the exception gas is charged (out of gas at once) and the jump to `c2` fails with
-stk_und if `c2` expects more arguments than the stack holds (`adjust_jump_cont`). -/
+continuation, then the exception gas is charged (`consume_gas_chk`, vm.cpp:389, 399: out of gas at once
+in every version) and the jump to `c2` fails with stk_und if `c2` expects more arguments than the stack
+holds (`adjust_jump_cont`). -/
 def VM.throwToHandler (raise : VmState → VmState) : VM Unit := do
   modify raise
-  VM.consumeGas exceptionGasPrice
+  modify fun st => st.consumeGas exceptionGasPrice
+  if (← get).gas.remaining < 0 then
+    throw .outOfGas
   if (← get).excHandlerNeedsMoreArgs then
     throw .stkUnd
 
@@ -159,8 +180,13 @@ def VM.getGasPrices (isMasterchain : Bool) : VM (Nat × Nat × Nat) := do
   let unpacked ← VM.getUnpackedConfigTuple
   let idx : Nat := if isMasterchain then 2 else 3
 
-  let parseTail (tag : Nat) (s : Slice) : Except Excno Nat := do
+  let parseTail (tag : Nat) (flat : Bool) (s : Slice) : Except Excno Nat := do
     if tag == 0xdd then
+      -- `do_get_gas_limits_prices` (mc-config.cpp:795-806) tries `gas_prices_ext#de` on what follows
+      -- `gas_flat_pfx#d1`, but `gas_prices#dd` on the whole slice (`cs = cs0`): after the prefix it is
+      -- not read
+      if flat then
+        throw .cellUnd
       let (gasPrice, s2) ← s.takeBitsAsNatCellUnd 64
       let (_, s3) ← s2.takeBitsAsNatCellUnd 64 -- gas_limit
       let (_, s4) ← s3.takeBitsAsNatCellUnd 64 -- gas_credit
@@ -186,10 +212,10 @@ def VM.getGasPrices (isMasterchain : Bool) : VM (Nat × Nat × Nat) := do
       let (flatLimit, s2) ← s1.takeBitsAsNatCellUnd 64
       let (flatPrice, s3) ← s2.takeBitsAsNatCellUnd 64
       let (tag1, s4) ← s3.takeBitsAsNatCellUnd 8
-      let gasPrice ← parseTail tag1 s4
+      let gasPrice ← parseTail tag1 true s4
       return (gasPrice, flatLimit, flatPrice)
     else
-      let gasPrice ← parseTail tag0 s1
+      let gasPrice ← parseTail tag0 false s1
       return (gasPrice, 0, 0)
 
   match unpacked[idx]? with
@@ -241,6 +267,13 @@ def VM.extractCc (saveCr : Nat) (stackCopy : Int := -1) (ccArgs : Int := -1) : V
       ({ st with stack := newStack }).consumeStackGas newStack.size
     else
       { st with stack := newStack }
+
+  -- `consume_stack_gas(new_stk)` (vm.cpp:359) throws out of gas at once: the jump after it, which may
+  -- charge the stack of the callee, is not made (`CALLCCVARARGS` splits off up to 254 values; the
+  -- first 32 are free)
+  if chargeSplitGas && st.gasExhaustedNow then
+    set st
+    throw .outOfGas
 
   let mut ccCregs : OrdCregs := OrdCregs.empty
   let mut regs := st.regs

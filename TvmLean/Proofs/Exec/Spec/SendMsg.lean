@@ -31,7 +31,7 @@ the stack, the registers, the gas and the loads (cells, libraries, refused libra
 refused libraries noted too without `max_library_loads` (none is refused then). -/
 def VmState.sendMsgFixed (st : VmState) :=
   (st.cc, st.cp, st.chksgnCounter, st.libraries, st.callStack, st.cstate, st.maxDataDepth,
-    st.globalVersion, st.freeGasConsumed, st.getExtraBalanceCounter, st.chainJumps, st.steps,
+    st.globalVersion, st.freeGasConsumed, st.getExtraBalanceCounter, st.chainJumps, st.handlingExc, st.steps,
     st.maxLibraryLoads, st.librariesRefused,
     (match st.maxLibraryLoads with
       | none => some st.librariesMissed
@@ -41,7 +41,7 @@ def VmState.sendMsgFixed (st : VmState) :=
 theorem VmState.maxLibraryLoads_of_sendMsgFixed {a b : VmState} (h : a.sendMsgFixed = b.sendMsgFixed) :
     a.maxLibraryLoads = b.maxLibraryLoads := by
   simp only [VmState.sendMsgFixed, Prod.mk.injEq] at h
-  exact h.2.2.2.2.2.2.2.2.2.2.2.2.1
+  exact h.2.2.2.2.2.2.2.2.2.2.2.2.2.1
 
 /-- `m` changes only the gas and the loads of the state: from any state, its run ends with the same
 stack, registers and `VmState.sendMsgFixed`, normally or by an exception. -/
@@ -369,6 +369,13 @@ theorem sendMsg_end (next : VM Unit) (s : Stack) (msg : Cell) (m : Int) (hm : 0 
     split <;> ends_leaf hjpC
   intro myAddr
   unfold jpC
+  extract_lets -underBinder +onlyGivenNames jpV
+  have hjpV : ∀ v, VM.EndsSendMsg msg (m.toNat &&& 0x3ff) (decide ((m.toNat &&& 1024) = 0)) s
+      (· = s) (jpV v) := ?jpV
+  · clear_value jpV
+    split <;> ends_leaf hjpV
+  intro msgValue
+  unfold jpV
   refine VM.EndsSendMsg.bind (hpaw myAddr) fun _ => ?_
   extract_lets -underBinder +onlyGivenNames jpD
   have hjpD : ∀ destWc, VM.EndsSendMsg msg (m.toNat &&& 0x3ff) (decide ((m.toNat &&& 1024) = 0)) s
@@ -456,6 +463,14 @@ theorem sendMsg_end (next : VM Unit) (s : Stack) (msg : Cell) (m : Int) (hm : 0 
       · refine VM.EndsSendMsg.bind (hgp 7) fun _ => ?_
         split
         · split
+          · exact VM.EndsSendMsg.bind (hextraOf _) fun _ =>
+              VM.EndsSendMsg.pure_bind _ (hjpH _)
+          · ends_leaf hjpH
+          · ends_leaf hjpH
+        · ends_leaf hjpH
+      · split
+        · refine VM.EndsSendMsg.bind (hgp 11) fun _ => ?_
+          split
           · split
             · exact VM.EndsSendMsg.bind (hextraOf _) fun _ =>
                 VM.EndsSendMsg.pure_bind _ (hjpH _)
@@ -463,37 +478,16 @@ theorem sendMsg_end (next : VM Unit) (s : Stack) (msg : Cell) (m : Int) (hm : 0 
             · ends_leaf hjpH
           · ends_leaf hjpH
         · ends_leaf hjpH
-      · split
-        · refine VM.EndsSendMsg.bind (hgp 11) fun _ => ?_
-          split
-          · split
-            · split
-              · exact VM.EndsSendMsg.bind (hextraOf _) fun _ =>
-                  VM.EndsSendMsg.pure_bind _ (hjpH _)
-              · ends_leaf hjpH
-              · ends_leaf hjpH
-            · ends_leaf hjpH
-          · ends_leaf hjpH
-        · ends_leaf hjpH
   -- the fees and the root of the message
   intro ve
   unfold jpH
-  extract_lets -underBinder +onlyGivenNames storedGramsLenBits ihrDisabled computeFees cellsI bitsI
-  have hsgl : ∀ x, VM.KeepsLoads (storedGramsLenBits x) := by
-    intro x
-    unfold storedGramsLenBits
-    keeps_loads
+  extract_lets -underBinder +onlyGivenNames ihrDisabled computeFees cellsI bitsI
   extract_lets -underBinder +onlyGivenNames fwdFee ihrFee msgRootBits msgRootRefs initRef bodyRef jpI
-  have hmrb : ∀ a b c d, VM.KeepsLoads (msgRootBits a b c d) := by
-    intro a b c d
-    unfold msgRootBits
-    keeps_loads
   have hjpI : ∀ a b c d e f y, VM.EndsSendMsg msg (m.toNat &&& 0x3ff) (decide ((m.toNat &&& 1024) = 0)) s
       (· = s) (jpI a b c d e f y) := ?jpI
   · clear_value jpI
     split
-    · refine VM.EndsSendMsg.bind (hmrb _ _ _ _) fun _ => ?_
-      extract_lets -underBinder +onlyGivenNames rr
+    · extract_lets -underBinder +onlyGivenNames rb rr
       split
       · extract_lets -underBinder +onlyGivenNames initRef' cellsI' bitsI'
         extract_lets -underBinder +onlyGivenNames fwdFee' ihrFee'
@@ -507,8 +501,7 @@ theorem sendMsg_end (next : VM Unit) (s : Stack) (msg : Cell) (m : Int) (hm : 0 
       (· = s) (jpJ a b c d e y) := ?jpJ
   · clear_value jpJ
     split
-    · refine VM.EndsSendMsg.bind (hmrb _ _ _ _) fun _ => ?_
-      extract_lets -underBinder +onlyGivenNames rr
+    · extract_lets -underBinder +onlyGivenNames rb rr
       split
       · extract_lets -underBinder +onlyGivenNames bodyRef' cellsI' bitsI'
         extract_lets -underBinder +onlyGivenNames fwdFee' ihrFee'
@@ -525,14 +518,14 @@ theorem sendMsg_end (next : VM Unit) (s : Stack) (msg : Cell) (m : Int) (hm : 0 
     by_cases hs : send = true
     · have hs' : decide ((m.toNat &&& 1024) = 0) = true := hs
       rw [if_pos hs]
-      simp only [VM.run_bind, VM.run_modify, VM.bindRes_ok, VM.run_get, VM.checkNewCellDepth, VM.run_ite,
+      simp only [VM.run_bind, VM.run_modify, VM.bindRes_ok, VM.run_get, VM.run_checkNewCellDepth, VM.run_ite,
         VM.run_throw, VM.run_pure]
       split
-      · exact ⟨rfl, rfl⟩
       · simp only [VM.bindRes_ok, VM.run_set]
         refine ⟨rfl, ⟨⟨d + e, by simp only [VmState.consumeGas, hp]⟩, ?_⟩⟩
         simp only [hs', if_true]
         rfl
+      · split <;> exact ⟨rfl, rfl⟩
     · have hs' : decide ((m.toNat &&& 1024) = 0) = false := Bool.eq_false_iff.mpr hs
       rw [if_neg hs]
       simp only [VM.run_pure]
@@ -552,7 +545,7 @@ theorem VmState.eq_of_sendMsgFixed {st st' : VmState} (h : st'.sendMsgFixed = st
   cases st
   cases st'
   simp only [VmState.sendMsgFixed, Prod.mk.injEq] at h
-  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, -⟩ := h
+  obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, -⟩ := h
   rfl
 
 /-- The run of the handler of `SENDMSG` from `st` (C++ `exec_send_message`): a term, which symbolic
@@ -621,7 +614,7 @@ too without `max_library_loads` (none is refused then), else the run notes them.
     have hmll' : (sendMsgRun st).2.maxLibraryLoads = none := by
       rw [VmState.maxLibraryLoads_of_sendMsgFixed hfix, hmll]
     simp only [VmState.sendMsgFixed, Prod.mk.injEq, hmll, hmll'] at hfix
-    exact Option.some.inj hfix.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+    exact Option.some.inj hfix.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
   have hgoal : sendMsgRun st = sendMsgResult st s msg m (sendMsgRun st).2.librariesMissed := by
     unfold sendMsgResult sendMsgFee
     generalize sendMsgRun st = r at hend ⊢

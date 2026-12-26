@@ -3,6 +3,13 @@ import Tests.Harness.OracleHarness
 import Tests.Harness.FuzzHarness
 import Tests.Harness.Gen.CellDepth
 import Tests.Harness.Gen.Loops
+import Tests.Harness.Gen.Closures
+import Tests.Harness.Gen.Reading
+import Tests.Harness.Gen.SharedCells
+import Tests.Harness.Gen.DictShape
+import Tests.Harness.Gen.LibraryNodes
+import Tests.Harness.Gen.Addresses
+import Tests.Harness.Gen.Digits
 import Tests.Harness.Gen.Dict
 import Tests.Harness.Gen.OwnOpcode
 import Tests.Harness.Gen.Versions
@@ -27,6 +34,10 @@ structure RunnerOpts where
   dumpCases? : Option String := none
   /-- `--cases-file <path>`: run the cases of a case file (`Tests.CaseFile`). -/
   casesFile? : Option String := none
+  splice? : Option (Nat × Nat) := none
+  shape? : Option (Nat × Nat) := none
+  digits? : Option (Nat × Nat) := none
+  spliceTx? : Option (Nat × Nat) := none
   /-- `--shard k/n`: only the selected suites whose index (in registration order, after `--filter`)
   is `k` modulo `n`. -/
   shard? : Option (Nat × Nat) := none
@@ -164,7 +175,7 @@ def hasSuitePrefix (pfxs? : Option (Array TvmLean.BitString)) (i : TvmLean.Instr
       | .error _ => false
 
 /-- Every oracle case run for `suite`: its own, the short stacks, and the generators run for every
-suite (`Tests.Gen.CellDepth`, `Tests.Gen.OwnOpcode`, `Tests.Gen.Loops`, the overflow, label and library cases of `Tests.Gen.Dict`,
+suite (`Tests.Gen.CellDepth`, `Tests.Gen.OwnOpcode`, `Tests.Gen.Loops`, `Tests.Gen.Closures`, `Tests.Gen.Reading`, `Tests.Gen.SharedCells`, `Tests.Gen.DictShape`, `Tests.Gen.LibraryNodes`, `Tests.Gen.Addresses`, `Tests.Gen.Digits`, the overflow, label and library cases of `Tests.Gen.Dict`,
 `Tests.Gen.Versions`, `Tests.Gen.Klee`), its own cases on advanced slices
 (`Tests.Gen.AdvancedSlices`) and with small gas limits (`Tests.Gen.GasSweep`). Its own gas cases and
 their variants run at the exact budget of their run (`Tests.Gen.ExactGas`). -/
@@ -173,6 +184,9 @@ def suiteOracleCases (suite : InstrSuite) : Array OracleCase :=
   (suite.oracle ++ Tests.Gen.AdvancedSlices.casesOf suite.oracle).map Tests.Gen.ExactGas.fix ++ shortStackCases suite ++
     Tests.Gen.CellDepth.casesFor suite.id.name ++
     Tests.Gen.OwnOpcode.casesFor suite.id.name ++ Tests.Gen.Loops.casesFor suite.id.name ++
+    Tests.Gen.Closures.casesFor suite.id.name ++ Tests.Gen.Reading.casesFor suite.id.name ++
+    Tests.Gen.SharedCells.casesFor suite.id.name ++ Tests.Gen.DictShape.casesOf suite.id.name suite.oracle ++
+    Tests.Gen.LibraryNodes.casesFor suite.id.name ++ Tests.Gen.Addresses.casesFor suite.id.name ++ Tests.Gen.Digits.casesOf suite.oracle ++
     Tests.Gen.Dict.overflowCasesFor suite.id.name ++ Tests.Gen.Dict.labelCasesFor suite.id.name ++
     Tests.Gen.Dict.libCasesFor suite.id.name ++
     Tests.Gen.Versions.casesFor suite.id.name ++ Tests.Gen.Klee.casesFor suite.id.name ++
@@ -205,6 +219,11 @@ private def runSuite (opts : RunnerOpts) (suite : InstrSuite) : IO SuiteRunResul
     for spec in suite.fuzz do
       let fuzzOut ← runFuzzSpec spec suite.oracle
       out := { out with fuzzCases := out.fuzzCases + fuzzOut.total + fuzzOut.advanced }
+      if fuzzOut.total < fuzzOut.count then
+        out := { out with
+          failures := out.failures + 1
+          failureLines := out.failureLines.push
+            s!"[FAIL][fuzz] {suite.id.name}: seed={fuzzOut.seed.toNat} ran {fuzzOut.total} of its {fuzzOut.count} cases" }
       if fuzzOut.failures.size > 0 then
         out := { out with failures := out.failures + fuzzOut.failures.size }
         for fail in fuzzOut.failures do

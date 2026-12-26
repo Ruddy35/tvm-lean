@@ -1,4 +1,5 @@
-import TvmLean.Model.Basics.Bytes
+import TvmLean.Model.Basics.Sha256
+import TvmLean.Model.Basics.Bits
 
 namespace TvmLean
 
@@ -114,6 +115,95 @@ def bitsToPaddedLastByte (bs : BitString) (start usedBits : Nat) : UInt8 :=
         acc := acc ||| (1 <<< (7 - j))
     acc := acc ||| (1 <<< (7 - usedBits))
     UInt8.ofNat acc
+
+/-! `bitsToByte` and `bitsToPaddedLastByte` for compiled code: the bits of a byte in a line, no lists of indices. The
+`csimp` lemmas make the compiler use them from here on; the kernel and the proofs do not see them. -/
+
+namespace Compiled
+
+/-- The bit `i` of `bs` as `v` or 0. -/
+@[inline] def bitAt (bs : BitString) (i : Nat) (v : UInt8) : UInt8 := if bs[i]! then v else 0
+
+/-- `bitsToByte bs start 8`. -/
+def byteAt (bs : BitString) (start : Nat) : UInt8 :=
+  bitAt bs start 128 ||| bitAt bs (start + 1) 64 ||| bitAt bs (start + 2) 32 ||| bitAt bs (start + 3) 16 |||
+    bitAt bs (start + 4) 8 ||| bitAt bs (start + 5) 4 ||| bitAt bs (start + 6) 2 ||| bitAt bs (start + 7) 1
+
+/-- `n` bits from the bit `j` of a byte on, or-ed into `acc`. -/
+def bitsLoop (bs : BitString) (start : Nat) : Nat → Nat → Nat → Nat
+  | 0, _, acc => acc
+  | n + 1, j, acc => bitsLoop bs start n (j + 1) (if bs[start + j]! then acc ||| (1 <<< (7 - j)) else acc)
+
+def bitsToByte (bs : BitString) (start len : Nat) : UInt8 :=
+  if len = 8 then byteAt bs start else UInt8.ofNat (bitsLoop bs start len 0 0)
+
+/-- `bitsToPaddedLastByte bs start n` for `n < 8`. -/
+def lastByte (bs : BitString) (start n : Nat) : UInt8 :=
+  if n = 0 then 128 else
+  let b := bitAt bs start 128
+  if n = 1 then b ||| 64 else
+  let b := b ||| bitAt bs (start + 1) 64
+  if n = 2 then b ||| 32 else
+  let b := b ||| bitAt bs (start + 2) 32
+  if n = 3 then b ||| 16 else
+  let b := b ||| bitAt bs (start + 3) 16
+  if n = 4 then b ||| 8 else
+  let b := b ||| bitAt bs (start + 4) 8
+  if n = 5 then b ||| 4 else
+  let b := b ||| bitAt bs (start + 5) 4
+  if n = 6 then b ||| 2 else b ||| bitAt bs (start + 6) 2 ||| 1
+
+def bitsToPaddedLastByte (bs : BitString) (start usedBits : Nat) : UInt8 :=
+  if usedBits < 8 then lastByte bs start usedBits
+  else UInt8.ofNat (bitsLoop bs start usedBits 0 0 ||| (1 <<< (7 - usedBits)))
+
+/-- The model's loop is `bitsLoop`. -/
+theorem forIn_eq_bitsLoop (bs : BitString) (start n j acc : Nat) :
+    (forIn (m := Id) (List.range' j n) acc fun j acc =>
+      if bs[start + j]! then pure (ForInStep.yield (acc ||| (1 <<< (7 - j)))) else pure (ForInStep.yield acc)) =
+      pure (bitsLoop bs start n j acc) := by
+  induction n generalizing j acc with
+  | zero => rfl
+  | succ n ih =>
+    rw [List.range'_succ, List.forIn_cons, bitsLoop]
+    split <;> exact ih _ _
+
+theorem byteAt_eq (bs : BitString) (start : Nat) : byteAt bs start = UInt8.ofNat (bitsLoop bs start 8 0 0) := by
+  simp only [byteAt, bitAt, bitsLoop, Nat.reduceAdd, Nat.reduceSub, Nat.add_zero]
+  generalize bs[start]! = b0, bs[start + 1]! = b1, bs[start + 2]! = b2, bs[start + 3]! = b3, bs[start + 4]! = b4,
+    bs[start + 5]! = b5, bs[start + 6]! = b6, bs[start + 7]! = b7
+  revert b0 b1 b2 b3 b4 b5 b6 b7
+  decide +kernel
+
+theorem lastByte_eq (bs : BitString) (start n : Nat) (h : n < 8) :
+    lastByte bs start n = UInt8.ofNat (bitsLoop bs start n 0 0 ||| (1 <<< (7 - n))) := by
+  have hn : n = 0 ∨ n = 1 ∨ n = 2 ∨ n = 3 ∨ n = 4 ∨ n = 5 ∨ n = 6 ∨ n = 7 := by omega
+  rcases hn with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    simp only [lastByte, bitAt, bitsLoop, Nat.reduceAdd, Nat.reduceSub, Nat.add_zero, Nat.reduceEqDiff, if_true, if_false,
+      Nat.succ_ne_zero, Nat.one_ne_zero] <;>
+    generalize bs[start]! = b0, bs[start + 1]! = b1, bs[start + 2]! = b2, bs[start + 3]! = b3, bs[start + 4]! = b4,
+      bs[start + 5]! = b5, bs[start + 6]! = b6 <;>
+    revert b0 b1 b2 b3 b4 b5 b6 <;> decide +kernel
+
+@[csimp] theorem bitsToByte_eq : @TvmLean.bitsToByte = @bitsToByte := by
+  funext bs start len
+  have h : TvmLean.bitsToByte bs start len = UInt8.ofNat (bitsLoop bs start len 0 0) :=
+    congrArg (fun r : Nat => UInt8.ofNat r) (forIn_eq_bitsLoop bs start len 0 0)
+  rw [h, bitsToByte]
+  split
+  · subst len; rw [byteAt_eq]
+  · rfl
+
+@[csimp] theorem bitsToPaddedLastByte_eq : @TvmLean.bitsToPaddedLastByte = @bitsToPaddedLastByte := by
+  funext bs start n
+  have h : TvmLean.bitsToPaddedLastByte bs start n = UInt8.ofNat (bitsLoop bs start n 0 0 ||| (1 <<< (7 - n))) :=
+    congrArg (fun r : Nat => UInt8.ofNat (r ||| (1 <<< (7 - n)))) (forIn_eq_bitsLoop bs start n 0 0)
+  rw [h, bitsToPaddedLastByte]
+  split
+  · rename_i hn; rw [lastByte_eq _ _ _ hn]
+  · rfl
+
+end Compiled
 
 def bytesToNatBE (bs : Array UInt8) : Nat :=
   bs.foldl (fun acc b => (acc <<< 8) + b.toNat) 0

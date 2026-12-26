@@ -65,10 +65,76 @@ the code runs symbolically from every state the compute phase may start it from 
 message, an internal message, tick-tock; global version from 4 and below; any gas, `c7`,
 libraries, loaded cells), every path to its end (`ran_case`, TvmLean/Proofs/Check/Tactic.lean).
 It checks the module (`lake env lean`, under `--wrap`, e.g. a memory cap) and prints `PROVED` with
-the axioms of the theorem, or `NOT PROVED` with every path where the invariant is not shown: the
-kind of transaction, the code position (cell, bit, instruction), the exit code, the path condition
-and the goal left. `--only runs_ext,...` checks some kinds of transaction only, `--cut N` sets
-how often a path is cut into auxiliary theorems.
+the axioms of the theorem and the code's hash (hex and base64, to compare with the network), or `NOT
+PROVED` with every path not proved: the kind of transaction, the code position (cell, bit,
+instruction), the exit code, the path condition and the goal left. The paths a budget stopped
+(`--step-heartbeats`, `--max-steps`, `--timeout`), those where no rule takes the next step, and those
+that end with the invariant not shown are counted apart: only the last say anything of the
+invariant. Every step and every check has a bound, and a line every 5 minutes says where the runs
+stand. `--only runs_ext,...` checks some kinds of transaction only, `--cut N` sets how often a path is
+cut into auxiliary theorems. The runs of a kind of transaction are proved for every global version at once
+(`--by-version`: from version 4 on and below it by themselves, twice the time).
+
+A step is taken by the specification of its instruction and one theorem for its exceptions and gas
+(TvmLean/Proofs/Check/FastStep.lean); where that does not apply, or everywhere with `--no-fast`, by
+`simp` over the goal, several times slower. The end of a loop's condition or body, a write, a lookup, the first or
+last key of a dictionary known well-formed (TvmLean/Proofs/Exec/FineDict.lean, FineMinMax.lean) and the address
+`REWRITESTDADDR` reads (`Slice.stdAddr`, TvmLean/Proofs/Exec/FineAddr.lean) are such steps too: each by its few
+outcomes, what it made a variable of which the run keeps what it is.
+What the bits of the code say at a place comes from the theorem of
+their first byte (TvmLean/Proofs/Fast/Decode.lean): some 10 ms of the kernel, where the whole decoder takes 150.
+
+`--engine` runs the code by the engine (TvmLean/Proofs/Engine/): a run of the VM from a symbolic state is a
+proposition (what is left to show of it) that the kernel computes, some milliseconds for an instruction, and one theorem
+(`run_sound`, TvmLean/Proofs/Engine/Run.lean) says that it implies the statement of the run. The search
+(TvmLean/Proofs/Engine/Search.lean) follows the forks and proves the loops by induction; the ends of the paths are closed as
+without it. A state whose next instruction the engine has no rule for goes on by the steps above, and a kind of transaction
+the engine leaves something of is run again without it, so that the verdict is never less than without `--engine`; with
+`--engine-only` what is left is reported. It is not available with `--single`.
+Where paths come together again the engine does not go on once for each: a state whose shape (the code about to run, the
+continuations, the kinds of the values) it has met before is proved for any values of that shape, one theorem of which both are
+instances (TvmLean/Proofs/Engine/General.lean). What the invariant speaks of stays: values made of the fields of the data, what
+the path knows of them. If the general state fails, for a fact it has lost, the state is proved as it is: nothing is lost but
+the time (`engine.general`: 0 never, 1 as described, 2 at once).
+
+`lake build checkNative` compiles the tactics of the runs into a shared library (lakefile.lean; two minutes on 4
+cores once the modules are built, seconds after a change), which `contract-check` loads if it is built of the sources
+as they are (`--no-native`: not). Without it `lean` interprets them; the steps then take about 15% longer. The kernel
+checks the proofs either way.
+
+The verdict for programs is one JSON object in `<out>.json` (`--verdict FILE`), its fields and causes in
+`tools/contract-check/verdict.py`, and the exit status:
+
+| status | `verdict` | what it says | read |
+|---|---|---|---|
+| 0 | `PROVED` | the theorems are in the compiled module, on the standard axioms | `theorems`, `data`, `assumed` (what is to be shown beside the verdict) |
+| 1 | `NOT PROVED` | a path ran to its end and the invariant (a rule) was not shown there | `paths` with `end` = `invariant` |
+| 3 | `STOPPED` | no such path, but some path was not followed to its end: nothing is said of the invariant | `cause` = `{"kind", "text"}`: `no-rule`, `step-budget`, `max-steps`, `timeout`, `memory`, `checker` |
+| 2 | `ERROR` | the question is wrong: usage, an Inv file that does not compile, no BOC | `cause`: `usage`, `inv` |
+
+Each of `paths` has the kind of transaction (`run`), how it ended (`end`: `invariant`, `budget`, `no-rule`, `joined`),
+the place in the code (`cell`, `bit`, `instr`), the exit code, the path condition and the goal left.
+
+`--as-library`: the code of the account is not CODE but its library cell (exotic, `02` and the hash of CODE: 23 of the 200
+codes the mainnet runs most), and the VM runs what the libraries of the transaction have under this hash. Nothing in the
+model says what that is, so the theorem assumes it, and the verdict says so beside `PROVED` (`assumed` in the JSON): *in the
+libraries of every transaction the hash ... is that of this code or absent (anything else is a SHA-256 collision)*. In the
+statement it is `TvmLean.Tx.LibHolds code` (in `keptInLibrary code`) of each collection the VM may be given (`LibsOf`: the masterchain's public
+libraries, the account's own, those of the message's `StateInit`), a premise of every step of `ReachableWith`; a lookup gives
+a cell only under its own hash (`lookupLibraryIn?_hash`), so only a second cell with the hash of the code violates it. That
+the library is there is not assumed: where it is absent the run fails and commits nothing, which is proved. The global
+version is 9 or later (assumed and said too): before it the VM started in a cell with a reference to the library cell.
+
+`--data BOC` gives the account's data: that it satisfies the invariant is proved first and the values
+of the parameters are printed. Without it the tool warns: of an account whose data does not satisfy
+the invariant the theorem says nothing. What was proved is read from the compiled module by
+`tools/contract-check/Verify.lean` (the statements, the axioms, with `--only` too), not from printed
+messages; `--recheck` sends the module to the kernel again. `python3
+tools/contract-check/tests/run.py [--full]` tests the tool itself.
+
+`tools/contract-check/tolk/` has contracts of Tolk 1.4 (sources, BOCs by the reference compiler,
+`compile.sh`, invariants): the code current contracts are made of.
+
 Paths that meet share the theorem of the rest of their run: a cut states the run with what the rest
 does not need written out as variables (the gas, the loaded cells, the steps run, the libraries
 loaded, the actions written once shown safe, the fuel outside a loop's induction), paths are also
@@ -79,16 +145,190 @@ The runs of a message are stated for an ordinary message cell (`msg.special = fa
 `CTOS` of the message needs): `Ran` records it of every compute phase of a transaction of the
 model, as in C++ (TvmLean/Proofs/Tx/InMsg.lean); `reachable` is the same theorem.
 
+The invariant speaks of the data by its layout (TvmLean/Proofs/Layout/Field.lean): `Layout.Starts data
+[f₁, f₂, ...]`, the data is an ordinary cell that starts with these fields, whatever follows, or
+`Layout.Is data [...]`, these fields and nothing more; a field is what an instruction reads, with its
+value: `.uint 64 x`, `.int 32 x`, `.stdAddr a`, `.optStdAddr a`, `.msgAddr b`, `.coins x`, `.raw b`,
+`.ref c`, `.dict r`. "The owner never changes", for a contract that keeps the owner first, is the whole
+file:
+
+```lean
+-- contract-check: invariant Inv owner
+-- contract-check: params (owner : Layout.Addr)
+def Inv (owner : Layout.Addr) (data : Option Cell) : Prop := Layout.Starts data [.stdAddr owner]
+```
+
+What follows the fields named is not needed: the run finds it from the code's own reads
+(TvmLean/Proofs/Check/Layout.lean). The bits of the data are the fields known and an unknown rest; a read
+at the start of the rest succeeds, and the rest is the field read, a new variable within its width, and a
+new rest (theorems about every bit string), or fails, as the instruction does on a cell too short. The
+report of a path so shows the data it read as `c.bits = owner.bits ++ (natToBits x 64 ++ rest)`, and a
+field stored back is the same term. A definition of the data as a term (`Data.encode` among the hints, the
+older examples) still works; `examples/layout/` has the invariants of wallet v3 and the simple wallet in this
+vocabulary, and test contracts in Tolk: `vault` (with `vaultbug`, where anyone may set the owner: `NOT PROVED`,
+that one path), `registry` (a field of each kind), `ledger` and `tariffs` (below).
+
+* **Cells inside the data** (a field `Cell<T>`, a storage split over references): `Layout.At c [...]`, `Layout.Exactly
+  c [...]` say the same of a cell `c` that a field `.ref c` names, and the run reads and splits its bits as those of
+  the data. `ledger`: "the fee, in the cell `config`, is never above 1000".
+* **Dictionaries**: `.dict r` with `Dict.WF r 64` (a well-formed dictionary of 64-bit keys, what the instructions
+  need to be read as a map) and `Dict.Vals P r 64` (every value satisfies `P`, a predicate on its cell, such as a
+  layout). Both are facts the run keeps as the code sets and deletes, if the value set satisfies `P`
+  (TvmLean/Proofs/Check/DictVals.lean); a value a lookup finds is what the map has under the key, `P` holds of it,
+  and it is read by its layout. `tariffs`: "no tariff of the dictionary has a fee above 1000". Without them a
+  dictionary is any, and every outcome of an instruction on it is a case. A set or a delete on a well-formed
+  dictionary fails with a cell overflow only (`Dict.setRes_codes`, `Dict.delRes_codes`, TvmLean/Proofs/Exec/DictCodes.lean).
+* **Bits the invariant names only as bits** (`.raw b`: the owner of an NFT collection, an address of any length)
+  and the code reads as a field: read anew from there, what the invariant says of them kept for the end.
+* **Any other slice** (a message, a cell the run loaded without knowing it) gets a layout at its first read too
+  (`check_slice_view`, TvmLean/Proofs/Check/SliceView.lean): a field of a message is a variable within its width, not
+  a term over the reads before it (the option `check.sliceView` turns it off). A cut counted from its end (the
+  signature of wallet v5, the last 512 bits: `SDCUTLAST`, `SDSKIPLAST`) splits its unknown rest too
+  (`check_layout_tail`, TvmLean/Proofs/Check/TailView.lean).
+
 A contract whose code may change (`SETCODE`) adds the line `-- contract-check: code K`: `K` is the
 condition on a code a committed run installs, a predicate on the body of the message (`none` for
 tick-tock) and the code (e.g. "the body is signed with the owner's key"). The runs are then stated
 with the action lists `Acts K` (TvmLean/Proofs/Tx/Acts.lean: the actions of every instruction of the
-model, `SETCODE` with a code satisfying `K`), and `reachable` holds while the code is the checked
+model, the last `SETCODE` with a code satisfying `K`), and `reachable` holds while the code is the checked
 one (`TvmLean.Tx.ReachableWhile.good_codes`, TvmLean/Proofs/Tx/Upgrade.lean): the data satisfies the
 invariant while the code is the checked one, and every code the account has is the checked one or
 one that `K` admits for the body of some message (`Installable K`; what an installed code does is
-not known). `code self` (every `SETCODE` installs the code itself) keeps the statement of a code
+not known). `code self` (the last `SETCODE` installs the code itself; with a line `rule` where it comes from `MYCODE`) keeps the statement of a code
 that never changes (`TvmLean.Tx.Reachable.code_self`, by `Reachable.spec`).
+
+A rule on the transactions, not only on the data ("only the owner withdraws", "the seqno grows by one, and only with a
+signature"), is a line `-- contract-check: rule R`: `R env old new actions` relates what the contract sees of the
+transaction (`Tx.Env`, TvmLean/Proofs/Tx/Env.lean: the kind, the sender, the body, the value, the time, ...), the data
+cell before (the empty cell if the account has none), and the data and the action list a run commits. The data is spoken
+of by its fields, as in an invariant: `Layout.At old [.stdAddr owner]`, and `Layout.Changes old new [.uint 32 n]
+[.uint 32 (n + 1)]`, "these fields change so and nothing after them does" (TvmLean/Proofs/Layout/Change.lean). The module
+then also has `obeys` and `obeys_tickTock` (TvmLean/Proofs/Tx/Rules.lean): every transaction from a reachable shard
+account either applies no committed run (code and data as they were, nothing sent but the bounce) or applies one in the
+environment `msgEnv configRoot sa inMsg now lt prevBlocks`, a function of the very inputs of the transaction
+(TvmLean/Proofs/Tx/Inputs.lean: the body and the sender are those of `inMsg`, the balance that of the account after the
+fees and the credit, ...), of which `R` holds. A path where a rule is not shown is reported with the rule's name.
+
+The messages sent: `∀ o, Tx.Sent env actions o → ...` speaks of every message `o : Tx.OutMsg` that a `SENDRAWMSG` of the
+action list sends (`o.dest`, `o.value`, `o.bounce`, `o.body`, ...; TvmLean/Proofs/Tx/OutMsg.lean), and `obeys` says that the
+transaction's messages are these and the bounce, bit for bit (`Tx.Sends`). At the end of a path the header is read from the
+bits the contract wrote (TvmLean/Proofs/Check/Sent.lean); of a message it did not build itself (one a signed body carries)
+nothing is known. With a line `code K` beside the rules (a contract that installs codes) `obeys` is of the transactions
+while the code is the checked one.
+
+Examples, without a lemma or a hint: `layout/wallet3-rules.lean`, `layout/vault/vault-rules.lean` (a Tolk contract; every
+message goes to the owner with at most the amount asked for), `layout/upgradable-wallet-rules.lean` (with `code K`), and
+three that must fail, `NOT PROVED` with the rule named: `layout/vault/vaultbug-rules.lean`, where anyone may set the owner,
+`layout/vault/vaultleak-rules.lean`, which pays to an address of the message, and `layout/vault/vault-sent-false.lean`, false
+rules on the messages of the sound contract.
+
+### The rules for any contract: `--standard`
+
+```sh
+tools/contract-check/contract-check CODE --standard --name Vault --out DIR/Vault.lean
+```
+
+No file is asked for: the bytecode is enough. The tool finds where in the data the contract keeps its keys, counters and
+addresses, and states and proves who may do what (TvmLean/Proofs/Tx/Standard.lean, tools/contract-check/standard.py):
+
+* an external message takes effect only if signed with a key of the data; one that took effect once never does again, nor any
+  other with the same counter: the same body in another envelope, which anybody can make (`no_replay`, over any later
+  transactions, while the account is not deployed anew);
+* **who pays for the gas**: a run on an external message comes to an `ACCEPT` or a `SETGASLIMIT` only if the message is so signed,
+  and carries the counter (`pays_ext`: `Check.RunsPay`, TvmLean/Proofs/Exec/PaysIf.lean). This is about every run, those that
+  fail too, of which the other rules say nothing: a wallet that accepts before it checks keeps them all and is emptied by fees;
+* of a wallet that reads signatures in internal messages too (v5): such a message does something once (`no_replay_inside`);
+* each field of the data, the rest of it, the code: never changes, or only by a message signed with such a key or sent from
+  such an address (`Tx.Authorised`), and which; the address may be one of a list in the data (plugins), or that of a contract
+  deployed with a code of the data and with the data the code here gives it (a jetton wallet for its minter);
+* who makes the contract send messages; to whom it sends (an address of the data, back to the sender), and whether a stranger
+  can take out more than he brought, and with how many messages;
+* the data always keeps the form the code reads, so that no message leaves data the contract cannot read.
+
+The exit status is 0 if a rule is proved, 1 if none is, and 2 (`ERROR`, with the reason, and no page) if CODE is no BOC or cannot be read, or if every run ended by a fault of
+the tool before it looked at anything: that says nothing of the contract.
+
+The runs are followed twice at least. The first time (`Tx.Probe`, TvmLean/Proofs/Check/Standard.lean) every path that commits
+is asked which of this holds of it with which places; the places decide nothing, a rule with wrong ones is not proved. Then the
+rules that all paths allow are proved as any `rule`, with the form of the data as the invariant. A rule not shown there is
+dropped, named, and the rest proved again. If the tool cannot follow one kind of message to its end, or tick-tock, nothing is
+said of the contract as a whole, but the rules of the other kind are proved of every transaction with such a message
+(`obeys_ext`, `obeys_int`; TvmLean/Proofs/Tx/KindRules.lean), whatever the data. `--timeout` is the time for all of it.
+
+The result, in `DIR`: `Vault.lean` (`VaultExt.lean`, `VaultInt.lean`: of one kind), the module with the theorems;
+`Vault.standard.html` (English and Russian; `Vault.standard.md`, `Vault.standard.ru.md`: the same text), a page for people;
+`Vault.standard.json` (`answers`: the verdicts by their topics, `questions`: with their words). The page is for somebody who does not program: it begins with how many
+of six answers are proved and a table of them, each `proved`, `not proved` or `not looked at` (standard_answers.py). Then, for each answer that is not proved: that this is
+no hole found but something the tool could not confirm to be safe; in one line what to read in the code by hand (`look` in the JSON); and the places, as operations. The words never say
+that a stranger can do something, only that the tool did not see the contract check who wrote: more it does not show. The names of the rules, the places in the code, the hashes
+are under the line. An answer that rests on an owner or a key is `proved` only if who can change that one is proved too. A question asks what the theorem behind its `proved` says, no more:
+
+| topic | the question: can a stranger | `proved` rests on | said beside it, not proved |
+|---|---|---|---|
+| `ton` | take its TON | `SendsBy`, or `SendsTo`, or `SendsWithin` + `SendsOnce` (+ `SendsBack`): the TON of its messages | tokens; the fees of what it sends |
+| `orders` | give orders in its name: move its tokens, mint, pay out | `SendsBy` of those the data name; or `SendsBack` (of a large code `AnswersBy`), if no answer the tool saw is an order by a standard | what it sends at the word of others than those named, message by message |
+| `owner` | change the owner or the key | `FieldKept` of the addresses and keys the contract asks for | which other fields change at the word of others: balances, reserves, prices |
+| `code` | replace the code | `CodeBy`, or a code that never changes | what a new code does |
+| `replay` | have a signed message work twice | `CounterGuard` (`no_replay`), or external messages that do nothing | internal messages, which can be repeated |
+| `gas` | burn its TON on the fees of external messages | `RunsPay` | what it pays beyond an internal message's own TON |
+
+**The tokens of an exchange, a vault, a lending contract move by its messages** to its token wallets and other contracts, which carry hardly any TON: that a stranger
+cannot take its TON says nothing of them. So `orders` names every message it sends at the word of somebody the tool did not see checked (standard_orders.py): to whom, with which operation, what that
+does by TEP-74 or TEP-62 (`transfer`: **this moves tokens**), whether the amount and the new owner come out of the message, and whether the tool saw a condition on who wrote.
+`SendsBack` alone is no `proved`: a stranger can write by way of the contract's own token wallet (`transfer_notification`), and that one gets the answer
+(`examples/standard/orders-back.tolk`). What the messages say is read off the code, not proved; so is which fields change.
+`shown`: the kernel checked it, on the three standard axioms, and the statement is read back from the compiled module.
+`NOT shown`: with the paths that do it unauthorised as far as the tool sees; no proof of a fault. What the messages do, path by
+path, is in the words of `tools/contract-map` and is no part of the proof. A line `rules standard` in an `Inv.lean` does the same
+with that file's invariant.
+
+**A large code** (its BOC over 800 bytes, or the paths not all followed in half of the time; `STANDARD_LARGE=0` or `1` in the environment decides otherwise) has too many
+paths to be asked one by one, and goes another way (tools/contract-check/standard_large.py). One statement says all, `Tx.Guarded F M D S T K B`
+(TvmLean/Proofs/Tx/ActsBy.lean): the data change only by a message of one of `D`, a message leaves only by one of `S`, a code comes only by one of
+`K`, the fields `F`, where the addresses and keys of these lists are, change only by one of `M`; but for the messages of `T` the contract sends one
+message at most, with no more money than came; and but for those of `B` it only answers: what it sends goes back to whoever wrote (`Tx.AnswersBy`: to the address the message
+came from, as the action phase writes it). The lists are found by a first run, which
+proves nothing: at each place where the contract changes its data, sends or installs a code the engine notes what the path knows of whom
+the message is (TvmLean/Proofs/Engine/Master.lean); the second run proves the statement, over every kind of transaction, for any data. What anybody
+may do is in the lists too, by the operation, the first 32 bits of the body (`Tx.Who.op`): so the page has a complete list of what is done at the word of others than those named ("where in the code to look"), with the
+places in the code. Where nothing is known of the message the list says `anyInternal` or `anyExternal`, and the answer that rests on it is not `proved`. **A run is never given up because of
+one place**: an instruction without a rule, a loop the engine does not close, code out of a message or of the data (a new code that runs at once), an end that is not shown,
+the time that is over: from there on the run may do anything, and whoever told it to is in every list. The page says of such an operation that the tool could not
+follow what it does, and why; so the lists stay true, only longer than they need be. (States of one shape are proved at once, for any values: a place only such a
+state comes to lets go of nothing, the states are then followed as they are.) When the time of the first run is over (0.4 of `--timeout`; an external message and tick-tock have 30 % of what is left each at most, and go first) every
+run still open is such a place, "the time is over", and the second run proves with what was found, without another look at the places let go of. For the operations the page also says what is sent: to whom, with which operation,
+how much, as far as the first run saw it. A sender whose address the contract computes from a code in its data (another wallet of the same jetton, a pool of a router, an account of an exchange) is one of the named,
+by what it is deployed with (`Tx.Who.siblingIn`, TvmLean/Proofs/Engine/Siblings.lean): the code, a reference of the data; and its data taken apart into what the contract that asks puts there, also in the cells
+in them (`Tx.InitCells`). The page says whether they name this contract, and what of them is free: whoever deploys such a contract chooses it. A part the tool cannot name is said to be free.
+What such a contract asks for is up to its code, which is not looked at. A contract that asks for another of its own code (`MYCODE`: a jetton wallet) names it so (`Tx.Who.siblingOf`), and one whose code is a constant of its code by where that is. Not named: a code out of the message, an address compared by its hash alone, or hashed by `HASHEXT`.
+
+**Harmless answers**: an operation of everybody that is in the list `S` and in none of `D`, `K`, `T`, `B` changes nothing, and sends one message at most, back to whoever wrote, with no more than came. If the tool saw what
+the answers are, and none moves something by a standard, such operations are listed apart (`answers` in the JSON); if they are all TON, notices and the like by a standard, `orders` is `proved`.
+The rule speaks of data that are an ordinary cell. What this way does not look
+at: the counter of external messages, the form of the data; an address in a cell the data refer to is named as the one there, said if the
+references to it are ordinary cells, no libraries. Times (one core, 3 to 10 GB): 459 instructions 3 min
+in all, 3619 instructions (a router of a DEX) 6 min for each of the two runs.
+
+What is not stated: that the contract accepts any message at all; that the holder of a key means well. Two things are said without a
+theorem: that no instruction but `ACCEPT` and `SETGASLIMIT` makes the account pay for an external message (read off the model:
+`GasLimits.changeLimit` has no other caller), and with which exit codes a run may fail after it has paid (a list of what the probe met:
+nothing is saved then, the counter neither, and the signed message can be sent again).
+
+Besides an address or a key that lies in the data as it is, the way for large codes names (`Tx.Who`; tools/contract-check/standard_names.py has the words):
+an account by its number, in its workchain or in any (`account`), one of a list the data keeps, as the extensions and plugins of wallets (`listedIn`), who signs
+with a key of a cell or of a dictionary (`signerAt`, `signerIn`; `CHKSIGNU` or `CHKSIGNS`, whose signature covers no references). The cell is one the data
+leads to, or a parameter of the network's configuration (`Where.config`): the elector (1), the config contract (0), the validators of the current set (34).
+**Of such a name the page says, beside every answer that rests on it, that whoever controls the configuration can name another, and what is assumed**: the
+configuration of the transaction is a dictionary of ordinary cells (`Dict.WF` in the statement itself; the network refuses another, `valid_config_data` in
+block.cpp); the same of a list in the data. An account in any workchain is `not proved`: its twin in another can be deployed by anybody. Who may add to a list
+is asked of the data as a whole, not of the bit the list is behind. Not named yet: a list behind another optional reference, whose number is no constant.
+Contracts: `configured.tolk`, `numbers.tolk`, `listed.tolk`, and `configured-faulty.tolk`, `listed-faulty.tolk` with each check broken.
+
+Each rule is broken by a contract of `tools/contract-check/examples/standard`: `guarded.tolk` has them all, `faulty.tolk` is the
+same without the checks, `wallet3-noseqno.fif` is wallet v3 without the comparison of the seqno (only the replay is not shown),
+`wallet3-accept-first.fif` with `ACCEPT` before the checks (only who pays is not shown); `orders.tolk` moves its tokens at anybody's word, `orders-owner.tolk` asks for
+its owner first, `orders-back.tolk` sends the tokens on that anybody says have come; `child.tolk` and `children.tolk` obey contracts they know by what these are deployed with, and the second three that are none (an address out of the
+message, a code out of the message, the hash of something else than a `StateInit`); `answers.tolk` has two harmless answers and one of each kind that is none.
 
 `--precheck` prints, before a proof, which instructions and control-flow patterns of the code
 symbolic execution does not cover (`tools/spec-coverage`, below).
@@ -107,33 +347,55 @@ TvmLean/Proofs/Check/Loops.lean):
   an invariant can speak of a dictionary of the data through its map (`Dict.value`, `Dict.WF`);
 * calls with arguments and return values (`CALLXARGS`, `RETARGS`, `CALLDICT`), configuration
   parameters (`CONFIGPARAM` of an unknown configuration);
-* a loop is closed with the invariant "the state is the loop head but for the gas, the loaded cells
-  and libraries, the counters, the action list (`SafeActs`) and the top stack entry"; a loop whose
-  state is more of the stack takes a line `-- contract-check: loop k Q`: the top `k` entries may
-  change in any way that keeps `Q` (a predicate of `k` values in which the parameters may appear;
-  with a last argument of type `Cell`, of the data too, which the loop may then set);
+* fees (`GETGASFEE`, `GETFORWARDFEE`, `GETSTORAGEFEE`, ...): any integer, or an exception
+  (TvmLean/Proofs/Exec/FramedFees.lean): the run does not know the prices of the configuration;
+* a write to a dictionary known to be well formed: the root it leaves, with the equation that says what it maps
+  (TvmLean/Proofs/Exec/FineDict.lean); to the empty one, if the invariant speaks of no map: any root;
+* after a `COMMIT` the state committed is shown good once: an exception of any later instruction ends the path there
+  (TvmLean/Proofs/Check/Committed.lean), and at a cut the data committed is a variable that satisfies the invariant, so the
+  paths a wallet has before it commits meet after it;
+* the invariant of a loop is found by running it (`exploreLoop`, TvmLean/Proofs/Check/Tactic.lean, and
+  TvmLean/Proofs/Check/AutoLoop.lean): first every stack entry is taken to be the same at every iteration; an
+  entry a path brings back changed becomes any value of the shapes seen (`null`, an integer, a cell, a slice, ...),
+  with the facts about a cell that every path keeps (`Dict.WF`, `Dict.Vals`, `SafeActs`), the data, if the loop
+  sets it, any that satisfies the invariant, and the loop is run again, until every path back fits. The gas, the
+  loaded cells and libraries, the counters and the action list (`SafeActs`) may always change. Of a cell the loop
+  walks down one relation to the cell it started at is tried, that of a walk over an action list (below). What is not
+  found: another relation of two entries, or of an entry and the data, and the bounds of an integer. For those a line
+  `-- contract-check: loop k Q`, tried first: the top `k` entries may change in any way that keeps `Q` (a predicate
+  of `k` values in which the parameters may appear; with a last argument of type `Cell`, of the data too, which the
+  loop may then set). The option `check.autoLoop` turns the search off (a loop then changes its top entry only);
 * an action list the code takes from a message after checking each node's tag (wallet v5) is a
-  `SafeActs` list too (`SafeActs.sendTag`, `SafeActs.terminal`): a loop invariant
-  `SafeActs node → SafeActs c` of the walk, the hints `SafeActs.walk_start` and
-  `SafeActs.walk_sdbegins`, and its end closed by `SafeActs.of_walk_end`.
+  `SafeActs` list too (`SafeActs.sendTag`, `SafeActs.terminal`): the loop's invariant is
+  `SafeActs node → SafeActs c`, "the list is good if what is left of it is", found by the run (`walkFact`,
+  TvmLean/Proofs/Check/AutoLoop.lean), and its end is closed by `SafeActs.of_walk_end`.
 
 `--progress` writes each step to the checker's log (`<out>.log`) as it goes.
+
+`tools/contract-check/corpus/` has invariants of codes that much of the mainnet runs (`tools/corpus`): wallet v3 (r1 and
+r2), the highload wallet v2r2, the jetton wallet `jetton_wallet_v1`, the highload
+wallet v3r1 (its external messages proved; its internal ones not: it takes an action list from a message of its own and
+puts `SETCODE` of its code after it, and that the last `SETCODE` decides is not in the statement) and the governed jetton
+wallet (its code, a library, checked by itself).
 
 `tools/contract-check/examples/` has the invariants of wallet v3, wallet v2 and the simple wallet
 (the code and the key never change), and a false one of wallet v3 (the seqno is always 0: `NOT
 PROVED`, the path of an accepted external message); of the highload wallet v1 (`DICTIGETNEXT` over a
 dictionary of the message), the simple wallet with procedures (`CALLDICT`), the restricted wallet v1
 (calls with arguments, `CONFIGPARAM`), the highload wallet v2 (a dictionary in the data and a loop
-over it with a loop invariant) and an upgradable wallet (`upgradable-wallet.fif`, assembled into
+over it) and an upgradable wallet (`upgradable-wallet.fif`, assembled into
 `upgradable-wallet.boc` by the reference Fift: an external message signed with the key may install a
 new code; the condition `Signed key`). The modules TvmLean/Proofs/Check/Contracts/*.lean were
 generated from some of them (`--out` there). It also has the invariants of the corpus of mainnet
-contracts (`Tests/Tx/Corpus.lean`): wallet v4r2 and v5r1 (`wallet4.lean`, `wallet5.lean`: the code,
-the key and the subwallet or wallet id never change, the seqno never decreases), the jetton wallet
-of TEP-74 (`jetton-wallet.lean`: the owner, the master and the wallet code never change, the balance
-stays a `Coins` amount) and the NFT item of TEP-62 (`nft-item.lean`: the index and the collection
-never change), all `NOT PROVED` for now (docs/audit/README.md, section 4). The script's docstring
-has the details.
+contracts (`Tests/Tx/Corpus.lean`). The jetton wallet and the jetton minter of TEP-74, the NFT item and
+the NFT collection of TEP-62 (`jetton-wallet.lean`: the owner, the master and the wallet code never
+change, the balance stays a `Coins` amount; `jetton-minter.lean`: the code of the wallets never changes;
+`nft-item.lean`: the index and the collection; `nft-collection.lean`: the content, the code of the items
+and the royalty) state the layout of the data and nothing else: no definition of the data, hint, lemma or
+loop invariant; so do wallet v4r2, wallet v5r1 and the highload wallet v2 (`wallet4.lean`, `wallet5.lean`,
+`highload-wallet-v2.lean`: the code, the key and the subwallet or wallet id never change, the seqno never
+decreases), the invariants of their loops found by the runs. `highload-wallet.lean` (v1) has a definition of the data
+and lemmas about its reads, the other way to write an invariant. The script's docstring has the details.
 
 `examples/storage.lean` is TON Storage (`list:tools/txoracle/contracts.txt#storage.code`, the code
 of `storage-contract-code.boc`): the data is `Contracts.Storage.Data.encode d` within its widths (the
@@ -151,6 +413,77 @@ out too (the jetton minter's `(natLenBits d.supply + 7) / 8 < 16`, not `coinsLen
 else a closer may not match the goal with the hypothesis). Its two runs of internal
 messages take nearly all the time; `--split` checks the six runs at once, in processes of their own
 (in one module Lean checks them one after another).
+
+## The behaviour map of a contract from its bytecode
+
+```sh
+tools/contract-map/contract-map code.boc --name MyContract --lang en,ru --out map/
+tools/contract-map/contract-map list:tools/txoracle/contracts.txt#wallet3.code --name Wallet3 \
+  --check 200 --state list:tools/txoracle/contracts.txt#wallet3.data \
+  --message list:tools/txoracle/contracts.txt#wallet3.msg.ok
+```
+
+Every path of a run of the code, for each kind of transaction, with no invariant: the conditions of the
+path, the exit code, the new data and the output actions as terms of the old data and the message. Writes
+
+* `<name>.md`, the page for people (`--lang en|ru`, several: one page each): first the answers for a reader who is no
+  programmer (who can change what, who can take money out, whether the code can be replaced, what happens with a wrong
+  message); then in short what the contract stores, who can do what (one line per right and message, what its paths have in common first),
+  what can leave the account, what can change the code, what to look at (flags), which messages it
+  understands; then the exact table, a row per path; the runs that fail, by exit code; what is not covered;
+* `<name>.json`, the same for tools: conditions and terms as small trees (described at the top of
+  TvmLean/Proofs/Check/MapReport.lean), each with its Lean term;
+* `<name>.lean`, the module it checks, kept as `<name>.olean`: `--again` reads the JSON, the page and `--check`
+  out of it without a new run; `--report MAP.json` makes the page only.
+
+The command `contract_map` (TvmLean/Proofs/Check/Map.lean) runs the code symbolically as contract-check does and
+collects the ends of the paths into an inductive predicate `<kind>.Path`, a constructor per path, with the theorem
+`<kind>.complete`: whatever a run commits, from any message, gas and libraries, is an instance of a
+constructor. The map is stated over the environment of the run (`Tx.Env`, TvmLean/Proofs/Tx/Env.lean): the message with
+its header, the sender, the value, the balance, the time are those of the transaction. `complete` says that every
+committed run of the compute phase in an environment (`Tx.RanIn`) is on the map, `Complete.emulate` and
+`Complete.tickTock` (TvmLean/Proofs/Check/MapTx.lean) that every transaction of the account is, in the environment computed
+from its inputs (`msgEnv`). So a path cannot be missing: a path the exploration loses is a hole in the proof. In detail:
+
+* the data is any ordinary cell unless `--data` gives what is known of it (a file as contract-check's
+  `Inv.lean`; an account without data runs as one with the empty cell). The cells of the data and of the message get
+  their layouts from the reads of the code (TvmLean/Proofs/Check/Layout.lean): a field is a variable of the path, and
+  on the page `field0`, ..., `msg.arg1`, ..., or a name of a standard (TEP-62, TEP-74, ...) by the op code, marked
+  as a hint, or of a Tolk ABI (`--abi`);
+* a loop is a predicate of its own that refers to itself: one case per way around it ("again, from this
+  state") and per way out, whatever the number of rounds; no loop invariant is needed. The theorem holds
+  by induction on the steps left. A loop inside a loop, or a cut of a loop's body, has the predicate of the loop around it
+  as a parameter, for its paths that come back there (a nested inductive);
+* the header of an internal message is known as the transaction reads it (`IntHeader.layout`,
+  TvmLean/Proofs/Layout/Header.lean), so a contract that parses `in_msg_full` reads the sender, the value, `fwd_fee` of the
+  environment, as one that takes them from `c7` (`INMSG_SRC`) does; of `c7` it knows what the network puts there
+  (`Env.Params`);
+* an instruction on a dictionary the run does not know leaves any value its kind allows, and the path keeps what it was asked and
+  what it gave (`Framed.Found`: "`cell1` is the value of the dictionary `field3` at the key ..."): an address found in a
+  dictionary of the data is a right like a stored one. After a `COMMIT` its exceptions end the run with what was
+  committed, whichever they are: one path "the state of the `COMMIT` stays, with any exit code", not one for each;
+* a place the exploration does not go on from (an instruction without a specification, a step over
+  `--step-heartbeats`, the steps of `--max-steps` or the time of `--seconds` used up) is a path too, `unmapped`: "the
+  run commits what it commits from this state". The page and the last lines of the output say where. So a map cut short
+  is still one, with its theorem; with `--timeout S` the exploration ends after 3/5 of the time and leaves the rest for
+  the proof;
+* conditions on the gas and on the limit of library loads are not kept (a run that commits had enough of it; a
+  run that reads its gas says `GASCONSUMED`), nor facts true of every value;
+* the runs that commit nothing are listed, each end once, those after `ACCEPT` apart (they cost the contract its gas), but
+  the theorem is not about them; out of gas is not listed;
+* the words are a reading of the terms; the flags are heuristics on them, not proofs: data changed or
+  actions sent with no condition on the sender or a signature, `ACCEPT` before any such condition, send modes with 128 or
+  32 or chosen by the message, `SETCODE` and library changes, failures after `ACCEPT`;
+* `--check N`: N concrete runs of the model per kind of message against the map (from the data `--state`; messages at
+  random, or `--message` for external ones and `--body` for internal ones, as they are and changed a little; senders at
+  random, from the data and `--address`): each run that commits must be on exactly one path, with its exit code, data
+  and actions. A path with a variable that its equations do not give (what came out of a dictionary) is counted apart.
+* `--runs N`: N runs of the model for each path, built out of its conditions (tools/contract-map/cases.py: the equations
+  solved, a signature made with a key drawn there): which paths were taken. One never taken may need more than the page says, or never
+  happen.
+
+`python3 tools/contract-map/tests/run.py` tests the words, with `--full` also the maps of `vault` and of `vaultbug`, the same
+contract with a message that lets anyone set the owner: the page of the second must say so, that of the first must not.
 
 ## What symbolic execution covers: instructions, patterns, a contract's code
 
@@ -200,6 +533,56 @@ Run the extensive all-instruction multi-seed matrix:
 
 ```sh
 tools/run_oracle_validate_extensive.sh
+```
+
+## Replay of mainnet transactions
+
+`tools/replay` takes real transactions of the TON mainnet with everything their execution depends on (the
+account before them, the message, the configuration, the libraries, the block's time, logical time and random
+seed, the previous blocks) and runs them through the reference C++ and through the model:
+
+```bash
+python3 -m venv venv && venv/bin/pip install pynacl pycryptodomex
+curl -o global.config.json https://ton.org/global.config.json
+venv/bin/python tools/replay/collect.py --servers global.config.json --out DIR --plan plan.json
+venv/bin/python tools/replay/cpp.py --data DIR          # C++ against the chain; TVMLEAN_EMULATOR_LIB
+lake build tvm-lean-replay
+.lake/build/bin/tvm-lean-replay --data DIR DIR/cases/*.jsonl > DIR/model.jsonl
+venv/bin/python tools/replay/report.py --cases DIR/cases --model DIR/model.jsonl
+```
+
+`collect.py` asks public servers only: the liteservers of the global configuration that keep all blocks and
+states (2019 to October 2026 and the last day) and, for what they do not hold, the liteserver queries of
+tonapi.io. The hash of every block and account state is checked: the transaction names the hash of the state
+before and after it. `sample.py` makes a small fixture; the one of the repository, one configuration for every
+global version from 0 to 16, is checked against the hashes of the chain by
+
+```bash
+.lake/build/bin/tvm-lean-replay --check --data fixtures/replay fixtures/replay/cases.jsonl
+```
+
+## The contract codes the mainnet runs, and the tools on them
+
+`tools/corpus/corpus.jsonl`: the 200 codes (mainnet, both workchains) that ran the TVM most often from 2025-01-01 to 2026-12-22, 96 % of the
+1 839 562 446 such transactions; for each its BOC, the number of runs (by external, internal messages, tick-tock), gas and accounts,
+the interfaces and names tonapi.io knows, up to three real accounts with their data cells, and the libraries it needs (`libs.jsonl`). Made by
+
+```bash
+P=venv/bin/python     # as for tools/replay, with pyarrow
+$P tools/corpus/usage.py --out USE                                      # every transaction by code hash: 721 days, 25 minutes, goes on where it stopped
+$P tools/corpus/usage.py --out USE --codes codes.json --top 200
+$P tools/corpus/corpus.py --servers global.config.json --archive 14,15 --codes codes.json --out DIR --names
+```
+
+The counts come from a public index (AWS public blockchain data), codes and data from public liteservers; a code is checked by its hash, the data
+is what the server answers. The tools on every code, as a queue over several servers (`scripts/server/dispatch.py`), and what stops them, by the
+share of the real transactions behind it:
+
+```bash
+tools/corpus/run.py tasks --tag base1 --tree '~/ws/wt/T' --timeout 600 > q.jsonl     # T: a built tree on every server; tools/corpus and the corpus in ~/ws/corpus there
+scripts/server/dispatch.py --servers servers.txt --tasks q.jsonl --out logs/base1
+tools/corpus/run.py report logs/base1 --md docs/audit/corpus.md
+tools/corpus/run.py tasks --tag base2 --after logs/base1 --only 'JMPX|time' > q2.jsonl    # again only what this cause stopped
 ```
 
 ## Path-complete check of C++ handlers (KLEE)

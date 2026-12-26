@@ -64,7 +64,7 @@ theorem StepResult.mapState_ite (f : VmState → VmState) (c : Prop) [Decidable 
 `gas.check()` after it, or the exception handled. -/
 def VmState.instrEnd (r : Except Excno Unit × VmState) : StepResult :=
   match r with
-  | (.ok _, st1) => if decide (st1.gas.remaining < 0) then st1.outOfGasHalt else .continue st1
+  | (.ok _, st1) => if decide (st1.gas.remaining < 0) then st1.finishJump.outOfGasHalt else .continue st1
   | (.error e, st1) => if e = .outOfGas then st1.outOfGasHalt else st1.raiseException e.toInt
 
 theorem VmState.instrStep_eq (exec : Instr → VM Unit) (i : Instr) (st : VmState) :
@@ -76,9 +76,21 @@ theorem VmState.instrStep_eq (exec : Instr → VM Unit) (i : Instr) (st : VmStat
   · rcases ExceptT.run (exec i) st with ⟨r, st1⟩
     cases r <;> rfl
 
+/-- The end of the VM out of gas at the end of a step (`VmState.finishJump`), as a state written out: the
+gas and the steps are terms (`st.finishJump.gas`: from version 4 `st.gas`, `VmState.finishJump_of_le`). A
+rewrite of its own, not an `if` on the global version, which a run may not know: whatever the version the
+step halts, with what `st` has committed. -/
+@[vm_run high] theorem VmState.outOfGasHalt_finishJump (st : VmState) :
+    st.finishJump.outOfGasHalt =
+      .halt Excno.outOfGas.toInt { st with
+        stack := #[.int (.num st.finishJump.gas.gasConsumed)], gas := st.finishJump.gas,
+        steps := st.finishJump.steps + 1 } := by
+  conv => lhs; rw [VmState.finishJump_eq]
+  rfl
+
 theorem VmState.instrEnd_ok (st : VmState) :
     VmState.instrEnd (.ok (), st) =
-      if decide (st.gas.remaining < 0) then st.outOfGasHalt else .continue st := rfl
+      if decide (st.gas.remaining < 0) then st.finishJump.outOfGasHalt else .continue st := rfl
 
 theorem VmState.instrEnd_error (e : Excno) (st : VmState) :
     VmState.instrEnd (.error e, st) = if e = .outOfGas then st.outOfGasHalt else st.raiseException e.toInt := rfl
@@ -100,7 +112,7 @@ theorem VmState.instrEnd_dite (c : Prop) [Decidable c] (x : c → Except Excno U
 /-- How the step of an implicit `RET` ends once `VM.ret` ran with result `r` (`VmState.retStep`). -/
 def VmState.retEnd (r : Except Excno Unit × VmState) : StepResult :=
   match r with
-  | (.ok _, st1) => if decide (st1.gas.remaining < 0) then st1.outOfGasHalt else .continue st1
+  | (.ok _, st1) => if decide (st1.gas.remaining < 0) then st1.finishJump.outOfGasHalt else .continue st1
   | (.error e, st1) => st1.raiseException e.toInt
 
 theorem VmState.retStep_eq (st : VmState) :
@@ -113,7 +125,7 @@ theorem VmState.retStep_eq (st : VmState) :
     cases r <;> rfl
 
 theorem VmState.retEnd_ok (st : VmState) :
-    VmState.retEnd (.ok (), st) = if decide (st.gas.remaining < 0) then st.outOfGasHalt else .continue st := rfl
+    VmState.retEnd (.ok (), st) = if decide (st.gas.remaining < 0) then st.finishJump.outOfGasHalt else .continue st := rfl
 
 theorem VmState.retEnd_error (e : Excno) (st : VmState) :
     VmState.retEnd (.error e, st) = st.raiseException e.toInt := rfl

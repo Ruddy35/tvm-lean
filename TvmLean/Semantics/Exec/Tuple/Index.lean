@@ -9,6 +9,9 @@ def execTupleOpIndex (op : TupleInstr) (next : VM Unit) : VM Unit := do
       let v ← VM.pop
       match v with
       | .tuple items =>
+          -- C++ `pop_tuple_range(255)` (tupleops.cpp:101)
+          if items.size > 255 then
+            throw .typeChk
           if idx < items.size then
             VM.push (items[idx]!)
           else

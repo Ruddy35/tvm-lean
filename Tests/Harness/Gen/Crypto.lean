@@ -272,6 +272,8 @@ private def ecrecoverCases (suite : String) : Array OracleCase :=
       ("hash-neg", #[iv (-1), V, R, S]), ("r-nan", #[H, V, .int .nan, S]), ("hash-nan", #[.int .nan, V, R, S]),
       ("r-neg-s-neg", #[H, V, iv (-1), iv (-1)]), ("s-neg-hash-neg", #[iv (-1), V, R, iv (-1)]),
       ("v-256-r-neg", #[H, iv 256, iv (-1), S]), ("r-2^256-1", #[H, V, iv (2 ^ 256 - 1), S])]
+  -- `v` as the legacy signatures of Ethereum have it, 27 and 28 (from version 14: 0 and 1), and their neighbours
+  let legacy : Array (String × Array Value) := (#[1, 26, 27, 28, 29] : Array Int).map fun x => (s!"v-{x}", #[H, iv x, R, S])
   -- bit 1 of `v`: the abscissa `r + n`, for `r` below `p - n` (2 and 4: on the curve, 3: off it;
   -- `p - n`: refused); `R = ±G` with `s = h`: the key `r⁻¹ (s R − h G)` at infinity for `+G`
   let c := Secp256k1.curve
@@ -281,7 +283,7 @@ private def ecrecoverCases (suite : String) : Array OracleCase :=
       ("r-p-n-1-v3", #[H, iv 3, iv (Int.ofNat (c.p - c.n - 1)), S]),
       ("to-infinity", #[iv 5, iv 0, iv (Int.ofNat c.gx), iv 5]),
       ("minus-g", #[iv 5, iv 1, iv (Int.ofNat c.gx), iv 5])]
-  named suite #[ext .ecrecover] (vec ++ errs ++ small) ++
+  named suite #[ext .ecrecover] (vec ++ errs ++ legacy ++ small) ++
     gasLimitCases suite (ext .ecrecover) #[H, V, R, S] [1584, 1585, 1586, 1587]
 
 /-- `SECP256K1_XONLY_PUBKEY_TWEAK_ADD`: `key tweak` → `h x1 x2 -1` or `0`. -/

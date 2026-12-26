@@ -30,10 +30,10 @@ def withBlackhole (cfg : Cell) (addr : BitString) : Cell :=
 
 /-- The configuration with parameter 45 (`precompiled_contracts_config#c0`) listing the code hashes
 with their `gas_usage`. -/
-def withPrecompiled (cfg : Cell) (list : List (Cell × Nat)) : Cell := Id.run do
+def withPrecompiled (cfg : Cell) (list : List (Cell × Nat)) (tail : BitString := #[]) : Cell := Id.run do
   let mut root : Option Cell := none
   for (code, g) in list do
-    match dictSetBuilderWithCells root (bytesToBits code.hashBytes) { bits := natToBits 0xb0 8 ++ natToBits g 64, refs := #[] } .set with
+    match dictSetBuilderWithCells root (bytesToBits code.hashBytes) { bits := natToBits 0xb0 8 ++ natToBits g 64 ++ tail, refs := #[] } .set with
     | .ok (r, _, _, _) => root := r
     | .error _ => pure ()
   let p45 := (({} : W).uint 0xc0 8).maybeRef root |>.cell
@@ -695,6 +695,17 @@ def cases (cfg0 : Cell) (versions : List Nat) : Array TxCase := Id.run do
     out := out.push (withLibs (mk "lib-code/chain" (mkAccount 0 a (.active chain data) 1000000000 1700000000 0 1000)
       (intMsg 0 a 100000000 true none #[])) (globalLibsOf [inner, asm [.tonEnvOp .accept, .throw 9]]))
     out := out ++ libraryLoadCases mk a data
+    -- `SETLIBCODE`/`CHANGELIB` of a library the account already has, its value `simple_lib` as it should be, or
+    -- (the emulator does not validate an account's library) without the public bit, or with more bits
+    for (vname, val) in [("ok-private", #[false]), ("ok-public", #[true]), ("no-bit", #[]), ("long", #[true, false, true])] do
+      let accLib := libDict [libBody] fun c => { bits := val, refs := #[c] }
+      let acc := mkAccount 0 a (.active (asm [.tonEnvOp .accept, .pushRef libBody, .pushInt (.num 0), .pop 0,
+        .pushRef libBody, .pushInt (.num 1), .tonEnvOp .setLibCode]) data) 1000000000 1700000000 0 1000 (library := accLib)
+      let accH (m : Int) := mkAccount 0 a (.active (asm [.tonEnvOp .accept, .pushInt (.num (bitsToNat (bytesToBits libBody.hashBytes))),
+        .pushInt (.num m), .tonEnvOp .changeLib]) data) 1000000000 1700000000 0 1000 (library := accLib)
+      out := out.push (mk s!"library-value/{vname}/set" acc (intMsg 0 a 100000000 false none #[]))
+      for m in [0, 1, 2] do
+        out := out.push (mk s!"library-value/{vname}/change{m}" (accH m) (intMsg 0 a 100000000 false none #[]))
     if [3, 5, 9, 12, 16].contains v then out := out ++ configCases cfg0 v a data
     -- deploying a contract whose code is a library cell, the library in the message's StateInit
     let siLib := (((((({} : W).bool false).bool false).maybeRef (some libCode)).maybeRef (some data)).maybeRef
@@ -769,6 +780,9 @@ def cases (cfg0 : Cell) (versions : List Nat) : Array TxCase := Id.run do
     out := out.push (mk "padded-acc-extra" (mkAccount 0 a (.active code data) 1000000000 1700000000 0 1000
       (extraOf [(7, natToBits 2 5 ++ natToBits 5 16)])) (intMsg 0 a 100000000 false none #[]))
     out := out.push (mk "padded-msg-extra-zero" (mkAccount 0 a (.active code data) 1000000000 1700000000 0 1000)
+      (intMsg 0 a 100000000 false none #[] (extra := extraOf [(7, amt 0)])))
+    -- the currency is the account's too: `prepare_credit_phase` fails
+    out := out.push (mk "padded-msg-extra-zero-own" (mkAccount 0 a (.active code data) 1000000000 1700000000 0 1000 extra2)
       (intMsg 0 a 100000000 false none #[] (extra := extraOf [(7, amt 0)])))
     for k in [1, 2, 3] do
       out := out.push (mk s!"padded-msg{k}" (mkAccount 0 a (.active code data) 1000000000 1700000000 0 1000)

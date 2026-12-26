@@ -198,9 +198,8 @@ private def pfxSetGenAuxWithCells (root : Option Cell) (key : BitString) (n : Na
         let b0 ← withLoads #[cell] (storeVal b0)
         return (some b0.finalize, true, 1, #[cell])
 
-      -- Fork
-      if nRem = 0 then
-        throw (.dictErr, #[cell])
+      -- Fork. With no bits left after its label (`nRem = 0`) the key ends here too (`m ≤ n`): unchanged below, where
+      -- `lookup_prefix` throws (dict.cpp:868-879)
       if payload.bitsRemaining != 0 || payload.refsRemaining != 2 then
         throw (.dictErr, #[cell])
       if hm : mRem = 0 then
@@ -394,7 +393,7 @@ def execInstrDictExt (i : Instr) (next : VM Unit) : VM Unit := do
                 | .ok (oldVal?, newRoot?, created, loaded) =>
                     let loaded := DictExt.loadedWithoutRoot dictCell? loaded
                     DictExt.registerLoaded loaded
-                    DictExt.consumeCreatedGas created
+                    VM.chargeDictDeleteCreates newRoot? created (dictKeyPath · keyBits)
                     DictExt.pushDictRoot newRoot?
                     match oldVal? with
                     | none =>
@@ -412,7 +411,7 @@ def execInstrDictExt (i : Instr) (next : VM Unit) : VM Unit := do
                 | .ok (oldVal?, newRoot?, created, loaded) =>
                     let loaded := DictExt.loadedWithoutRoot dictCell? loaded
                     DictExt.registerLoaded loaded
-                    DictExt.consumeCreatedGas created
+                    VM.chargeDictDeleteCreates newRoot? created (dictKeyPath · keyBits)
                     DictExt.pushDictRoot newRoot?
                     match oldVal? with
                     | none =>
@@ -547,7 +546,7 @@ def execInstrDictExt (i : Instr) (next : VM Unit) : VM Unit := do
               | .ok (oldVal?, newRoot?, created, loaded) =>
                   let loaded := DictExt.loadedWithoutRoot dictCell? loaded
                   DictExt.registerLoaded loaded
-                  DictExt.consumeCreatedGas created
+                  VM.chargeDictDeleteCreates newRoot? created (dictKeyPath · keyBits)
                   DictExt.pushDictRoot newRoot?
                   DictExt.pushBool (oldVal?.isSome)
 
@@ -636,7 +635,7 @@ def execInstrDictExt (i : Instr) (next : VM Unit) : VM Unit := do
               | .ok (oldVal?, newRoot?, created, loaded) =>
                   let loaded := DictExt.loadedWithoutRoot dictCell? loaded
                   DictExt.registerLoaded loaded
-                  DictExt.consumeCreatedGas created
+                  VM.chargeDictDeleteCreates newRoot? created (dictKeyPath · keyBits)
                   DictExt.pushDictRoot newRoot?
                   match oldVal? with
                   | none => VM.push .null
@@ -735,7 +734,7 @@ def execInstrDictExt (i : Instr) (next : VM Unit) : VM Unit := do
             | .ok (oldVal?, newRoot?, created, loaded0) =>
                 let loaded := DictExt.loadedWithoutRoot dictCell? loaded0
                 DictExt.registerLoaded loaded
-                DictExt.consumeCreatedGas created
+                VM.chargeDictDeleteCreates newRoot? created (pfxDictKeyPath · keyBits n)
                 let ok := oldVal?.isSome
                 -- Update root only if deletion succeeded.
                 let outRoot? := if ok then newRoot? else dictCell?

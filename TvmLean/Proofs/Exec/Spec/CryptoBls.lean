@@ -33,7 +33,7 @@ set_option maxHeartbeats 4000000
         else (.error .intOv, { st with stack := s })
       else (.error .cellOv, { st with stack := s }) := by
   simp only [cellHash_eq]
-  vm_simp [hs, VM.checkNewCellDepth]
+  vm_simp [hs, VM.checkNovmCellDepth]
   generalize bytesToNatBE b.finalize.hashBytes = x
   split
   · by_cases hx : x < 2 ^ 256

@@ -46,11 +46,10 @@ def gen : VM Int := do
           let (params', tpay) := tupleExtendSetIndex params 6 (Value.int (.num newSeed))
           let outerSize := st.regs.c7.size
           let c7' := st.regs.c7.set! 0 (Value.tuple params')
-          let mut st' := { st with regs := { st.regs with c7 := c7' } }
+          set { st with regs := { st.regs with c7 := c7' } }
           if tpay > 0 then
-            st' := st'.consumeTupleGas tpay
-          st' := st'.consumeTupleGas outerSize
-          set st'
+            VM.consumeGas (Int.ofNat tpay * tupleEntryGasPrice)
+          VM.consumeGas (Int.ofNat outerSize * tupleEntryGasPrice)
           return rand
       | some (Value.int .nan) =>
           throw .rangeChk

@@ -1,0 +1,66 @@
+.	dump|print|::type\[|compute_len_|operator<<|instr_len|get_exception_msg|lambda\(auto:\d+&\)|StringLoggerTail|get_log|serialize\[abi	*	print	disassembler, printing, log
+.	.	/^(<<|sb <<|os <<|VM_LOG|LOG\(|FLOG|std::(ostringstream|stringstream) )/	print	text of the log
+.	.	/verbosity|log_mask|stack_trace|logger|timer\.elapsed|vm_debug_enabled/	print	log level, set by the caller
+^crypto/vm/(continuation|stack)	serialize	*	other	continuations and stacks as cells: get methods and the validator, not a transaction
+^crypto/vm/dict	DictIterator|Augment|iterator|::begin|::end|::cbegin|::cend|::rbegin|::rend|::crbegin|::crend|scan_diff|validate_check|validate_all|::map|dict_map|set_bit	*	other	dictionaries of blocks: iterators, augmented dictionaries, maps, differences
+^crypto/vm/cells/VirtualCell	.	*	other	virtualized cells: proofs, no instruction makes one
+^crypto/vm/(cellops|tonops|arithops).cpp	vm::util::	*	other	vm::util: for other callers than the instructions (cellops.cpp:1566, tonops.cpp:2489)
+^crypto/vm/dispatch	DummyDispatchTable|get_table	*	other	a codepage other than 0 does not exist
+^crypto/vm/opctable	OpcodeTable|OpcodeInstr|instr::	*	other	the table of the instructions, built once and checked for itself
+^crypto/block/block.cpp	unpack_std_smc_addr|StdAddress|parse_hex	*	other	addresses as text: the state of the burning address is compared once
+^emulator/	.	*	emulator	the interface of the library: options, other entry points (tvm_emulator, get methods), what tools/txoracle does not ask for
+^crypto/block/transaction	lookup_library|set_address|account_storage_dict|init_account_storage_stat|belongs_to_shard|get_next_part|public_libraries_diff_count|estimate_block|update_limits|extract_out_msg|create_account_block|libraries_changed|ConfigInfo	*	other	the collator and the validator
+^crypto/block/transaction	run_precompiled_contract	*	other	no precompiled contract has an implementation (PrecompiledSmartContract.cpp:148-163)
+^crypto/block/transaction	.	1947	other	no precompiled contract has an implementation (PrecompiledSmartContract.cpp:148-163)
+^crypto/block/transaction	.	3319,3665,4093	emulator	the storage statistics of an account start empty in a transaction of its own
+^crypto/block/transaction	.	894,915,1076,1067,1465,1480,3538,3781,4281,2842,2957,3524,540,553,566,569,344,230,227,714,731,441,144,141,463,484,3590,3824,3699	emulator	given by the emulator: IHR not delivered, frozen accounts always collected, ordinary and tick-tock transactions, a seed, a fresh account
+^crypto/block/transaction	.	/FAIL_UNLESS|store_|finalize_to|append_|csr_pack|clear\(\);|set_ref\(/	room	what is written has room: the parts were read from cells or have a fixed size
+^crypto/block/transaction	Account::(check_addr|parse_maybe|store_maybe|unpack|compute_my|recompute)|storage_without_extra	*	guard	the parts of the account after t_ShardAccount.validate_csr (transaction.cpp:474)
+^crypto/block/transaction	compute_storage_fees	*	guard	parameter 18 is a Hashmap, never empty; its keys grow
+^crypto/block/transaction	unpack_input_msg	877	guard	called once, for an ordinary transaction
+^crypto/block/transaction	prepare_storage_phase|prepare_credit_phase|gas_bought_for|parse_GasLimitsPrices|compute_gas_limits|prepare_vm_c7|prepare_vm_stack|prepare_in_msg_params	*	guard	amounts are there and not negative, the extra currencies null just before, the cell of the prices read before
+^crypto/block/transaction	unpack_msg_state|prepare_compute_phase|check_state_limits	*	guard	the StateInit was read in unpack_input_msg; the limits and the stack are always there; no log of the VM
+^crypto/block/transaction	prepare_action_phase|try_action|check_replace_src|check_rewrite_dest	1-2563,2565-2618,2620-2639,2641-2726,2728-3300	guard	the action list passed t_OutListNode.validate_ref (2169), a message its TL-B check; the flags of the versions follow one from another
+^crypto/block/transaction	check_rewrite_dest|try_action	2564,2619,2640,2727	guard	the address passed the TL-B check
+^crypto/block/transaction	prepare_bounce_phase|compute_state|::serialize|Transaction::commit	*	guard	each phase is there, called once; the state of the account written
+^crypto/block/transaction	fetch_config_params	*	guard	absent and malformed parameters are both taken; an amount of Grams always reads
+^crypto/vm/tonops	set_gas_generic	*	other	stop_on_accept_message: only the collator
+^crypto/vm/tonops	.	/import_bytes|export_bytes/	guard	32 bytes always fit
+^crypto/vm/tonops	.	/get_chksig_always_succeed/	emulator	ignore_chksig is off
+^crypto/vm/tonops	.	/store_|append_|finalize/	room	an action has room in a new cell
+^crypto/vm/tonops	exec_send_message.*	2159,2185	guard	the message passed its TL-B check (2141)
+^crypto/vm/tonops	is_valid_std_msg_addr	*	guard	its instructions are of version 12 and later
+^crypto/vm/tonops	anycast|parse_message_addr|do_rewrite|store_opt_std|ecrecover|exec_send_message	*	guard	the first bit of an anycast was seen; a prefix is not empty
+^crypto/vm/tonops	debug\(	*	other	debugging of the authors, called by nobody
+^crypto/vm/tonops	LocalVmState	*	guard	GETEXTRABALANCE makes no cell
+^crypto/vm/tonops	set_global_common|exec_set_rand|slice_to_bls|load_var_integer|store_var_integer	*	guard	the index is below 255; the quiet forms are not instructions; a tuple changed always pays
+^crypto/vm/(arithops|contops|tupleops|cellops|dictops|stackops).cpp	exec_(bless_pop_c3|dict_empty|load_optref|preload_optref)	*	other	not registered as instructions
+^crypto/vm/arithops	.	/switch \(d\)|default:/	guard	d = 0 is refused before
+^crypto/vm/contops	.	*	guard	the values of the mask are all taken; a cell loaded in a conditional expression
+^crypto/vm/tupleops	.	*	guard	the index is below 255: 4 bits, or a range
+^crypto/vm/cellops	exec_load_ref	*	guard	modes that are not registered
+^crypto/vm/cellops	.	*	guard	the bits and references of an instruction are checked when it is decoded
+^crypto/vm/dictops	.	*	guard	modes that are not registered, keys checked before; subtrees cut only to what was looked up
+^crypto/vm/dict	multiset|dict_build|dict_filter|::filter|combine|check_for_each	*	guard	called by transaction.cpp with dictionaries that are there, keys in order, values that fit; mode 2 and shuffle by nobody
+^crypto/vm/dict	LabelParser	*	guard	the label is not longer than the key: parse_label refused it; validation mode 2 by nobody
+^crypto/vm/dict	Dictionary(Base|Fixed)|Dictionary::|append_dict|finish_create|has_common|DictionaryFixed|PrefixDictionary	*	guard	the key has the length of the dictionary; the root is a cell or none; two references in an empty builder
+^crypto/vm/dict	dict_set|dict_lookup|pfx_dict	*	guard	an edge split has a shorter label than before (the "(?)" of the message); asserts
+^crypto/vm/cells/CellSlice	load_cell_slice|load_cell_nothrow|move_as_loaded	*	guard	quiet by nobody in the VM; a cell in memory loads; no virtualized cells
+^crypto/vm/cells/CellSlice	UsageCell|prefetch_ref|fetch_ref|prefetch_all	*	other	the tree of the cells used: proofs
+^crypto/vm/cells/(CellSlice|CellBuilder|DataCell|Cell\.|LevelMask|CellHash|CellTraits)	.	*	guard	the caller asked before for the bits, references or room; functions no instruction calls
+^crypto/vm/(Hasher|bls|box|excno|vmstate|log)	.	*	guard	a hasher is finished once; functions no instruction calls
+^crypto/vm/dispatch	.	*	guard	one codepage
+^crypto/vm/continuation	ControlRegs|ControlData	*	guard	the index of a register comes from the instruction; a value is there
+^crypto/vm/continuation	ArgContExt|OrdCont	*	guard	a codepage in a continuation only from its serialization
+^crypto/vm/continuation	RepeatCont|UntilCont|WhileCont|AgainCont|VmState::repeat	*	guard	a loop is in c0 only if its body had none, and continuations do not change
+^crypto/vm/continuation	.	*	other	serialization
+^crypto/vm/vm\.	run_vm_code|init_vm|VmState::VmState|~VmState|init_cregs|register_library_collection|set_limits|set_gas_limits	*	other	how the VM is started
+^crypto/vm/vm\.	run_inner	489	guard	CellCreateError: the instructions check the builder before they write
+^crypto/vm/vm\.	.	*	guard	c0-c5, the stack and the tuple are always there; one codepage; save and define always asked for
+^crypto/vm/stack	.	*	other	types of Fift and the text of the stack; a depth checked before
+^crypto/common/	parse_|to_dec|to_hex|to_binary|to_double|top_double|dump	*	other	numbers as text: Fift
+^crypto/common/	.	*	arith	a number of C++ is always normalized and in range here; the correction of an estimated quotient
+^crypto/block/block-parse	validate_skip|get_tag|::skip|store_|fetch_|extract	*	written	the transaction just written, read back (transaction.cpp:3733, 3850); types no transaction has
+^crypto/block/block-parse	.	*	other	types and functions a transaction does not use
+^crypto/block/account-storage-stat	.	*	emulator	one transaction: a statistics that starts empty, has no parent and no dictionary before it
+^crypto/block/(block|mc-config)	.	*	guard	null cells and numbers; functions of the collator, the validator and the client

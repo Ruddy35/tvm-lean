@@ -161,6 +161,14 @@ theorem execInstrMsgSendMsg_WF : FamilyWF execInstrMsgSendMsg := by
     apply VM.KeepsWFIf.of_keeps
     intro _
     unfold jpC
+    extract_lets -underBinder +onlyGivenNames jpV
+    have hjpV : ∀ v, VM.KeepsWFIf True (jpV v) := ?jpV
+    · clear_value jpV
+      split <;> keeps_leaf hjpV
+    intro msgValue
+    apply VM.KeepsWFIf.of_keeps
+    intro _
+    unfold jpV
     refine VM.Keeps.bind (hpaw myAddr) fun myWc _ => ?_
     extract_lets -underBinder +onlyGivenNames jpD
     have hjpD : ∀ destWc, VM.KeepsWFIf True (jpD destWc) := ?jpD
@@ -263,24 +271,20 @@ theorem execInstrMsgSendMsg_WF : FamilyWF execInstrMsgSendMsg := by
         · refine VM.Keeps.bind (hgp 7) fun _ _ => ?_
           split
           · split
-            · split
-              · exact VM.Keeps.bind (hextraOf _) fun _ _ =>
-                  VM.Keeps.bind (Q := fun _ => True) (VM.Keeps.pure' trivial) fun _ _ =>
-                    (hjpH _).keeps trivial
-              · keeps_leaf hjpH
-              · keeps_leaf hjpH
+            · exact VM.Keeps.bind (hextraOf _) fun _ _ =>
+                VM.Keeps.bind (Q := fun _ => True) (VM.Keeps.pure' trivial) fun _ _ =>
+                  (hjpH _).keeps trivial
+            · keeps_leaf hjpH
             · keeps_leaf hjpH
           · keeps_leaf hjpH
         · split
           · refine VM.Keeps.bind (hgp 11) fun _ _ => ?_
             split
             · split
-              · split
-                · exact VM.Keeps.bind (hextraOf _) fun _ _ =>
-                    VM.Keeps.bind (Q := fun _ => True) (VM.Keeps.pure' trivial) fun _ _ =>
-                      (hjpH _).keeps trivial
-                · keeps_leaf hjpH
-                · keeps_leaf hjpH
+              · exact VM.Keeps.bind (hextraOf _) fun _ _ =>
+                  VM.Keeps.bind (Q := fun _ => True) (VM.Keeps.pure' trivial) fun _ _ =>
+                    (hjpH _).keeps trivial
+              · keeps_leaf hjpH
               · keeps_leaf hjpH
             · keeps_leaf hjpH
           · keeps_leaf hjpH
@@ -290,56 +294,14 @@ theorem execInstrMsgSendMsg_WF : FamilyWF execInstrMsgSendMsg := by
     intro _
     unfold jpH
     split
-    extract_lets -underBinder +onlyGivenNames storedGramsLenBits ihrDisabled computeFees cellsI
-      bitsI
-    have hsgl : ∀ x, (storedGramsLenBits x).Keeps fun _ => True := by
-      intro x
-      unfold storedGramsLenBits
-      extract_lets -underBinder +onlyGivenNames jp
-      split
-      · exact VM.Keeps.bind (Q := fun _ => False) (VM.Keeps.throw' _) fun _ h => h.elim
-      · refine VM.Keeps.bind (Q := fun _ => True) (VM.Keeps.pure' trivial) fun _ _ => ?_
-        unfold jp
-        exact VM.Keeps.pure' trivial
+    extract_lets -underBinder +onlyGivenNames ihrDisabled computeFees cellsI bitsI
     split
     extract_lets -underBinder +onlyGivenNames fwdFee ihrFee msgRootBits msgRootRefs initRef bodyRef
       jpI
-    have hmrb : ∀ a b c d, (msgRootBits a b c d).Keeps fun _ => True := by
-      intro a b c d
-      unfold msgRootBits
-      split
-      · extract_lets -underBinder +onlyGivenNames mySz destSz total total' jp
-        split
-        · extract_lets -underBinder +onlyGivenNames total''
-          refine VM.Keeps.bind (Q := fun _ => True) (VM.Keeps.pure' trivial) fun _ _ => ?_
-          unfold jp
-          exact VM.Keeps.pure' trivial
-        · refine VM.Keeps.bind (Q := fun _ => True) (VM.Keeps.pure' trivial) fun _ _ => ?_
-          unfold jp
-          exact VM.Keeps.pure' trivial
-      · extract_lets -underBinder +onlyGivenNames mySz destSz total
-        refine VM.Keeps.bind (hsgl _) fun _ _ => ?_
-        extract_lets -underBinder +onlyGivenNames total' total'' fwdFeeFirst
-        refine VM.Keeps.bind (hsgl _) fun _ _ => ?_
-        extract_lets -underBinder +onlyGivenNames total3
-        refine VM.Keeps.bind (Q := fun _ => True) ?_ fun _ _ => ?_
-        · split
-          · exact VM.Keeps.pure' trivial
-          · exact hsgl _
-        extract_lets -underBinder +onlyGivenNames total4 total5 jp
-        split
-        · extract_lets -underBinder +onlyGivenNames total6
-          refine VM.Keeps.bind (Q := fun _ => True) (VM.Keeps.pure' trivial) fun _ _ => ?_
-          unfold jp
-          exact VM.Keeps.pure' trivial
-        · refine VM.Keeps.bind (Q := fun _ => True) (VM.Keeps.pure' trivial) fun _ _ => ?_
-          unfold jp
-          exact VM.Keeps.pure' trivial
     have hjpI : ∀ a b c d e f y, VM.KeepsWFIf True (jpI a b c d e f y) := ?jpI
     · clear_value jpI
       split
-      · refine VM.Keeps.bind (hmrb _ _ _ _) fun _ _ => ?_
-        extract_lets -underBinder +onlyGivenNames rr
+      · extract_lets -underBinder +onlyGivenNames rb rr
         split
         · extract_lets -underBinder +onlyGivenNames initRef' cellsI' bitsI'
           split
@@ -355,8 +317,7 @@ theorem execInstrMsgSendMsg_WF : FamilyWF execInstrMsgSendMsg := by
     have hjpJ : ∀ a b c d e y, VM.KeepsWFIf True (jpJ a b c d e y) := ?jpJ
     · clear_value jpJ
       split
-      · refine VM.Keeps.bind (hmrb _ _ _ _) fun _ _ => ?_
-        extract_lets -underBinder +onlyGivenNames rr
+      · extract_lets -underBinder +onlyGivenNames rb rr
         split
         · extract_lets -underBinder +onlyGivenNames bodyRef' cellsI' bitsI'
           split

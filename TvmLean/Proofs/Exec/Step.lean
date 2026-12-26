@@ -35,22 +35,22 @@ def Slice.opcode24 (code : Slice) : Nat :=
 /-- How a step ends once its instruction `i` is decoded and `st` is the state with the code
 advanced and the instruction's gas charged (`VmState.stepOnceWith`): out of gas at once from version
 4 (C++ `consume_gas` in `OpcodeInstr*::dispatch`); else `exec i` runs; the `gas.check()` after it
-ends the VM out of gas, an exception is handled by `VmState.raiseException` (an out of gas raised
+ends the VM out of gas (`VmState.finishJump`: before version 4 after the jump it makes), an exception is handled by `VmState.raiseException` (an out of gas raised
 inside the instruction ends the VM). -/
 def VmState.instrStep (exec : Instr → VM Unit) (i : Instr) (st : VmState) : StepResult :=
   if st.gasExhaustedNow then st.outOfGasHalt else
   let (res, st1) := (exec i).run st
   match res with
-  | .ok _ => if decide (st1.gas.remaining < 0) then st1.outOfGasHalt else .continue st1
+  | .ok _ => if decide (st1.gas.remaining < 0) then st1.finishJump.outOfGasHalt else .continue st1
   | .error e => if e = .outOfGas then st1.outOfGasHalt else st1.raiseException e.toInt
 
 /-- The state of the step that enters an ordinary continuation with the saved registers `cregs`
 and no closure data from `st` (`VmState.stepOnceWith`): the registers applied (`applyCregsCdata`),
-the jump counted (`countJump`), the current continuation `cc`, the jump chain ended and the step
-counted. -/
+the jump counted (`countJump`), the current continuation `cc`, the jump chain ended (`chainJumps`,
+`handlingExc`) and the step counted. -/
 def VmState.enter (st : VmState) (cregs : OrdCregs) (cc : Continuation) : VmState :=
   let st2 := (st.applyCregsCdata cregs OrdCdata.empty).countJump
-  { st2 with cc := cc, chainJumps := 0, steps := st2.steps + 1 }
+  { st2 with cc := cc, chainJumps := 0, handlingExc := false, steps := st2.steps + 1 }
 
 /-- The plain continuation running `code` that `VmState.stepOnceWith` leaves after an instruction. -/
 abbrev Continuation.plain (code : Slice) : Continuation :=
@@ -63,7 +63,7 @@ def VmState.retStep (st : VmState) : StepResult :=
   if decide (st.gas.remaining < 0) then st.outOfGasHalt else
   let (res, st1) := (VM.ret).run st
   match res with
-  | .ok _ => if decide (st1.gas.remaining < 0) then st1.outOfGasHalt else .continue st1
+  | .ok _ => if decide (st1.gas.remaining < 0) then st1.finishJump.outOfGasHalt else .continue st1
   | .error e => st1.raiseException e.toInt
 
 /-- How the step of an implicit `JMPREF` to the first reference of `code` ends once its gas is
@@ -111,6 +111,15 @@ theorem VmState.ranOutEntering_self_gas (st st' : VmState) (h : st'.gas = st.gas
 
 theorem VmState.countJump_steps (st : VmState) : st.countJump.steps = st.steps := by
   simp only [VmState.countJump]; split <;> rfl
+
+/-- From version 4 the step that runs out of gas ends before its jump (`VmState.finishJump`). -/
+theorem VmState.finishJump_of_le (st : VmState) (h : 4 ≤ st.globalVersion) : st.finishJump = st := by
+  simp only [VmState.finishJump, ge_iff_le, h, if_true]
+
+/-- `VmState.finishJump` changes the gas and the steps only. -/
+theorem VmState.finishJump_eq (st : VmState) :
+    st.finishJump = { st with gas := st.finishJump.gas, steps := st.finishJump.steps } := by
+  unfold VmState.finishJump; split <;> rfl
 
 /-- The rest of a step of `VmState.stepOnceWith` once the ordinary continuation running `code` is
 entered (`st`): the implicit `RET` (no bits, no references left), the implicit `JMPREF` (no bits
@@ -230,7 +239,7 @@ theorem VmState.countJump_of_lt (st : VmState) (h : st.chainJumps < freeNestedCo
 /-- Entering a continuation with no saved registers in a chain of fewer than
 `freeNestedContJump` jumps changes nothing but the continuation, the chain and the steps. -/
 theorem VmState.enter_empty (st : VmState) (cc : Continuation) (h : st.chainJumps < freeNestedContJump) :
-    st.enter OrdCregs.empty cc = { st with cc := cc, chainJumps := 0, steps := st.steps + 1 } := by
+    st.enter OrdCregs.empty cc = { st with cc := cc, chainJumps := 0, handlingExc := false, steps := st.steps + 1 } := by
   simp only [VmState.enter, VmState.applyCregsCdata_empty, VmState.countJump_of_lt st h]
 
 /-- A jump in a chain of fewer than `freeNestedContJump` jumps is not charged, so it checks no gas. -/

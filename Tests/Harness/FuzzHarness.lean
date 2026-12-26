@@ -17,7 +17,10 @@ structure FuzzFailure where
 
 structure FuzzRunResult where
   seed : UInt64
-  /-- The cases run (`count`, unless the generator gives too few the oracle can compare). -/
+  /-- The cases the spec asks for (`FuzzSpec.count`). -/
+  count : Nat
+  /-- The cases run: fewer than `count` if the generator gives too few the oracle can run
+  (`oracleCaseFuzzComparable`), a failure of the spec (`Tests.runSuites`). -/
   total : Nat
   /-- The variants run on advanced slices (`Tests.Gen.AdvancedSlices.advance`). -/
   advanced : Nat := 0
@@ -88,27 +91,33 @@ private def isFullCellSlice (s : Slice) : Bool :=
     && s.bitsRemaining = s.cell.bits.size
     && s.refsRemaining = s.cell.refs.size
 
-private def oracleTokenEncodable : Value → Bool
-  | .int (.num _) => true
-  | .int .nan => false
-  | .null => true
-  | .nullCell => false
-  | .cell _ => true
-  | .slice s => isFullCellSlice s
-  | .builder _ => true
-  | .tuple t => t.isEmpty
-  | .cont (.quit 0) => true
-  | .cont _ => false
+/-- Whether `v` is an integer of the VM (257 bits), or holds only such integers. -/
+private def intsFit257 (v : Value) : Bool :=
+  match v with
+  | .int (.num n) => (IntVal.num n).signedFits257
+  | .tuple t => t.attach.all fun ⟨x, _⟩ => intsFit257 x
+  | _ => true
+termination_by sizeOf v
+decreasing_by
+  all_goals
+    have h1 := Array.sizeOf_lt_of_mem (by assumption : x ∈ t)
+    simp_wf
+    omega
 
-private def normalizeOracleTokenValue : Value → Value
-  | .int .nan => .int (.num 0)
-  | .slice s =>
-      if isFullCellSlice s then
-        .slice s
-      else
-        .slice (Slice.ofCell s.cell)
+/-- Whether the oracle runs a case with `v` on its initial stack as it is. -/
+private def oracleTokenEncodable (v : Value) : Bool :=
+  oracleStackValueEncodable v && intsFit257 v &&
+    match v with
+    | .slice s => isFullCellSlice s
+    | _ => true
+
+private def normalizeOracleTokenValue (v : Value) : Value :=
+  if oracleTokenEncodable v then v else
+  match v with
+  | .slice s => .slice (Slice.ofCell s.cell)
   | .tuple _ => .tuple #[]
   | .cont _ => .cont (.quit 0)
+  | .int _ => .int (.num 0)
   | v => v
 
 private def normalizeOracleTokenStack (stack : Array Value) : Array Value :=
@@ -129,6 +138,16 @@ private def randSignedSmallInt (rng : StdGen) : Int × StdGen :=
   let (neg, rng2) := randBool rng1
   let n : Int := Int.ofNat mag
   (if neg && mag != 0 then -n else n, rng2)
+
+/-- An integer near a power of two, up to the ends of the 257-bit range, or NaN (1 in 16). -/
+private def randEdgeInt (rng : StdGen) : IntVal × StdGen :=
+  let (k, rng1) := randNat rng 0 256
+  let (d, rng2) := randNat rng1 0 4
+  let (neg, rng3) := randBool rng2
+  let (nan, rng4) := randNat rng3 0 15
+  let m : Int := 2 ^ k + Int.ofNat d - 2
+  let n : Int := if neg then -m else m
+  (if nan = 0 then .nan else .num (max (-(2 ^ 256)) (min (2 ^ 256 - 1) n)), rng4)
 
 private def valueKindTag (v : Value) : String :=
   match v with
@@ -166,8 +185,13 @@ private def sampleOracleTokenValue (basis0 : Array Value) (rng : StdGen) : Value
   let (mode, rng1) := randNat rng 0 7
   match mode with
   | 0 =>
-      let (n, rng2) := randSignedSmallInt rng1
-      (.int (.num n), "int", rng2)
+      let (edge, rng2) := randNat rng1 0 2
+      if edge = 0 then
+        let (n, rng3) := randEdgeInt rng2
+        (.int n, "int-edge", rng3)
+      else
+        let (n, rng3) := randSignedSmallInt rng2
+        (.int (.num n), "int", rng3)
   | 1 =>
       (.null, "null", rng1)
   | 2 =>
@@ -268,34 +292,15 @@ private def mutateNoisePrefixSuffix (stack : Array Value) (rng : StdGen) : Array
 private def intPerturbDeltas : Array Int :=
   #[-16, -7, -3, -2, -1, 1, 2, 3, 7, 16]
 
-private def oracleCliIntLimit : Int :=
-  1_000_000_000_000_000_000
-
-private def intSafeForOracleCli (n : Int) : Bool :=
-  n.natAbs ≤ oracleCliIntLimit.natAbs
-
-private def valueOracleCliCompatible (v : Value) : Bool :=
-  oracleTokenEncodable v &&
-    match v with
-    | .int (.num n) => intSafeForOracleCli n
-    | .int .nan => false
-    | _ => true
-
-private def stackOracleCliCompatible (stack : Array Value) : Bool :=
-  stack.foldl (init := true) fun ok v => ok && valueOracleCliCompatible v
-
-private def oracleCaseAsmCompatible (c : OracleCase) : Bool :=
-  match c.codeCell? with
-  | some _ => true
-  | none =>
-      match assembleCp0 c.program.toList with
-      | .ok _ => true
-      | .error _ => false
-
+/-- Whether the oracle can run the case `c`: its program assembles, with the prelude that pushes the
+NaNs of its stack it is a cell, its stack and `c7` have tokens, and their integers are integers of the VM.
+Nothing else is left out: a generator's case the oracle can run is run. -/
 private def oracleCaseFuzzComparable (c : OracleCase) : Bool :=
-  oracleCaseAsmCompatible c
-    && stackOracleCliCompatible c.initStack
-    && c.initC7.isEmpty
+  (match oracleCaseInvocation c with
+    | .ok (code, _, _) => code.bits.size ≤ 1023 && code.refs.size ≤ 4
+    | .error _ => false)
+    && stackAllOracleTokenEncodable c.initStack
+    && c.initC7.all intsFit257
 
 private def intValueIndices (stack : Array Value) : Array Nat := Id.run do
   let mut out : Array Nat := #[]
@@ -317,14 +322,11 @@ private def mutateIntPerturbation (stack : Array Value) (rng : StdGen) : Array V
         let (deltaIdx, rng2) := randNat rng1 0 (intPerturbDeltas.size - 1)
         match intPerturbDeltas[deltaIdx]?, stack[idx]? with
         | some delta, some (.int (.num n)) =>
-            if intSafeForOracleCli n then
-              let stack' := stack.set! idx (.int (.num (n + delta)))
-              let deltaTag := sanitizeFileToken (toString delta)
-              (stack', s!"int-perturb-{deltaTag}", rng2)
-            else
-              let (small, rng3) := randSignedSmallInt rng2
-              let stack' := stack.set! idx (.int (.num small))
-              (stack', "int-perturb-reseed-small", rng3)
+            -- at an end of the 257-bit range, away from it
+            let delta := if (IntVal.num (n + delta)).signedFits257 then delta else -delta
+            let stack' := stack.set! idx (.int (.num (n + delta)))
+            let deltaTag := sanitizeFileToken (toString delta)
+            (stack', s!"int-perturb-{deltaTag}", rng2)
         | _, _ =>
             (stack, "int-perturb-noop", rng2)
     | none =>
@@ -504,6 +506,7 @@ def runFuzzSpec (spec : FuzzSpec) (oraclePool : Array OracleCase := #[]) : IO Fu
         artifacts := artifacts.push p
   pure
     { seed := spec.seed
+      count := spec.count
       total := (steps.filter (!·.advanced)).size
       advanced := (steps.filter (·.advanced)).size
       failures := failures

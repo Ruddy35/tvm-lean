@@ -38,6 +38,12 @@ def varUIntSkip? (n : Nat) (s : Slice) : Option (Nat × Slice) := do
   if len > 0 && v >>> (8 * len - 8) == 0 then none
   return (v, s.advanceBits (8 * len))
 
+/-- `block::tlb::VarUIntegerPos::as_integer_skip` (block-parse.cpp:361-364): an amount of no bytes, zero, is not one either. -/
+def varUIntPosSkip? (n : Nat) (s : Slice) : Option (Nat × Slice) := do
+  let (v, r) ← varUIntSkip? n s
+  if v == 0 then none
+  return (v, r)
+
 /-- `as_integer` of the whole slice. -/
 def varUIntExact? (n : Nat) (s : Slice) : Option Nat := do
   let (v, r) ← varUIntSkip? n s
@@ -50,11 +56,14 @@ def varUIntBits? (n v : Nat) : Option BitString :=
   if len ≥ n then none else some ((({} : W).varUInt v n).bits)
 
 /-- The label of node `c` of a dictionary with `n + skip`-bit keys after its first `skip` bits
-(`LabelParser` with `n + skip`), and the payload after the label. -/
+(`LabelParser` with `n + skip`, which throws where a fork has not exactly its label and two references:
+`validate_ext`, dict.cpp:341-348), and the payload after the label. -/
 def dictNode (c : Cell) (n skip : Nat) : DictM (BitString × Slice) := do
   let lbl ← match parseDictLabel c (n + skip) with
     | .ok l => pure l
     | .error _ => throw .malformed
+  if lbl.len < n + skip && (lbl.remainder.bitsRemaining != lbl.storedBits || lbl.remainder.refsRemaining != 2) then
+    throw .malformed
   if lbl.len < skip then throw .malformed
   return ((dictLabelBits lbl).extract skip lbl.len, lbl.remainder.advanceBits lbl.storedBits)
 
@@ -158,15 +167,16 @@ def dictFilter (keep : Slice → StateT Nat DictM Bool) :
 
 /-! ## `ExtraCurrencyCollection` -/
 
-/-- `add_extra_currency`: `none` if the sum does not fit (`CombineError`). -/
+/-- `add_extra_currency`: `none` if the sum does not fit or one of the two amounts of a currency is not positive
+(`CombineError`; `add_values` of `VarUIntegerPos`). -/
 def extraAdd (a b : Option Cell) : DictM (Option (Option Cell)) :=
   match a, b with
   | a, none => pure (some a)
   | none, b => pure (some b)
   | a, b =>
       let leaf (x y : Slice) : DictM (Option BitString) := do
-        let some (u, _) := varUIntSkip? 32 x | throw .combine
-        let some (v, _) := varUIntSkip? 32 y | throw .combine
+        let some (u, _) := varUIntPosSkip? 32 x | throw .combine
+        let some (v, _) := varUIntPosSkip? 32 y | throw .combine
         let some bits := varUIntBits? 32 (u + v) | throw .combine
         return some bits
       match dictCombine leaf 0 33 a b 32 0 0 with
@@ -174,7 +184,8 @@ def extraAdd (a b : Option Cell) : DictM (Option (Option Cell)) :=
       | .error .combine => pure none
       | .error .malformed => throw .malformed
 
-/-- `sub_extra_currency`: `none` if `b` has a currency `a` lacks or more of one (`CombineError`);
+/-- `sub_extra_currency`: `none` if `b` has a currency `a` lacks or more of one, or one of the two amounts of a currency
+is not positive (`CombineError`; `sub_values` of `VarUIntegerPos`);
 currencies that become zero are removed. -/
 def extraSub (a b : Option Cell) : DictM (Option (Option Cell)) :=
   match a, b with
@@ -182,8 +193,8 @@ def extraSub (a b : Option Cell) : DictM (Option (Option Cell)) :=
   | none, some _ => pure none
   | a, b =>
       let leaf (x y : Slice) : DictM (Option BitString) := do
-        let some (u, _) := varUIntSkip? 32 x | throw .combine
-        let some (v, _) := varUIntSkip? 32 y | throw .combine
+        let some (u, _) := varUIntPosSkip? 32 x | throw .combine
+        let some (v, _) := varUIntPosSkip? 32 y | throw .combine
         if u < v then throw .combine
         if u == v then return none
         let some bits := varUIntBits? 32 (u - v) | throw .combine
@@ -216,32 +227,73 @@ def extraEntries (root : Option Cell) : DictM (Array (BitString × Slice)) :=
   | some es => pure es
   | none => throw .malformed
 
-/-- `block::tlb::t_ExtraCurrencyCollection` validation (`HashmapE 32 (VarUIntegerPos 32)`): ordinary
-cells, forks of exactly two references, amounts above zero without a leading zero byte, nothing after
-them (`validate_ref`: the cell is read to its end). -/
-def extraValidAux : Nat → Cell → Nat → Bool
-  | 0, _, _ => false
-  | fuel + 1, c, n =>
-    if c.special then false
-    else match dictNode c n 0 with
-      | .error _ => false
-      | .ok (lb, p) =>
-          if lb.size == n then
-            match varUIntExact? 32 p with
-            | some x => x > 0
-            | none => false
-          else if p.bitsRemaining != 0 || p.refsRemaining != 2 then false
-          else
-            extraValidAux fuel p.cell.refs[p.refPos]! (n - lb.size - 1) &&
-              extraValidAux fuel p.cell.refs[p.refPos + 1]! (n - lb.size - 1)
+/-! ## TL-B validation and its budget
 
-def extraValid (root : Option Cell) : Bool :=
+`TLB::validate_ref(cell)` and `TLB::validate_csr(slice)` without an explicit budget visit at most 1024
+cells (`default_validate_max_cells`, crypto/tl/tlblib.hpp:35): every reference validated costs one,
+its cell included, and the validation fails when nothing is left (`validate_ref_internal`,
+crypto/tl/tlblib.cpp:128-148). A slice given to `validate_csr` costs nothing itself; a `^Cell` of the
+type (`RefAnything`, tlblib.hpp:1026; `advance_refs`, `advance_ext` in the generated code) is skipped, not
+loaded, and costs nothing; a cell met twice is visited and paid for twice (a `ValidateCache`,
+tlblib.cpp:129-132, is installed only by the collator and the validator: collator.cpp:6177,
+validate-query.cpp:2819 and 7525, never by the transaction emulator). A validation here takes the
+budget (`ops`) and returns what is left of it, `none` where C++ returns `false`. -/
+
+/-- `TLB::default_validate_max_cells` (tlblib.hpp:35). -/
+def validateMaxCells : Nat := 1024
+
+/-- `TLB::validate_ref_internal` (tlblib.cpp:128-148) before it reads the contents of `c`: a budget
+that is not spent (133-138), an ordinary cell (`always_special() != is_special`, 144-146). What is left
+of the budget. -/
+def validateCell (c : Cell) (ops : Nat) : Option Nat :=
+  if ops == 0 || c.special then none else some (ops - 1)
+
+/-- `(Hashmap n X).validate_ref(ops, c)` (`Hashmap::validate_skip`, `HashmapNode::validate_skip`,
+block-parse.cpp:495-515, and the same in the code tlbc generates): the node's cell, then a label of at
+most `n` bits and either the value (`value`, given what is left of its cell, all of which it must take)
+or the left and then the right branch, with nothing else in the cell (`cs.empty_ext()`,
+tlblib.cpp:147). -/
+def validateDict (value : Slice → Nat → Option Nat) : Nat → Cell → Nat → Nat → Option Nat
+  | 0, _, _, _ => none
+  | fuel + 1, c, n, ops => do
+    let ops ← validateCell c ops
+    match dictNode c n 0 with
+    | .error _ => none
+    | .ok (lb, p) =>
+        if lb.size == n then value p ops
+        else if p.bitsRemaining != 0 || p.refsRemaining != 2 then none
+        else do
+          let ops ← validateDict value fuel p.cell.refs[p.refPos]! (n - lb.size - 1) ops
+          validateDict value fuel p.cell.refs[p.refPos + 1]! (n - lb.size - 1) ops
+
+/-- `(HashmapE n X).validate_skip(ops, cs)` of the dictionary `root` (block-parse.cpp:522-525): the
+empty one costs nothing, the root node is a reference as the others. -/
+def validateDictE (value : Slice → Nat → Option Nat) (n : Nat) (root : Option Cell) (ops : Nat) : Option Nat :=
   match root with
-  | none => true
-  | some c => extraValidAux 33 c 32
+  | none => some ops
+  | some c => validateDict value (n + 1) c n ops
 
-/-- `block::tlb::t_CurrencyCollection` validation. -/
-def Currencies.valid (c : Currencies) : Bool := c.gramsCanonical && extraValid c.extra
+/-- `block::tlb::t_ExtraCurrencyCollection` (`HashmapE 32 (VarUIntegerPos 32)`, block-parse.h:339-349;
+`VarUIntegerPos::validate_skip`, block-parse.cpp:356-359): amounts above zero without a leading zero
+byte. -/
+def validateExtra (root : Option Cell) (ops : Nat) : Option Nat :=
+  validateDictE (fun v ops => (varUIntExact? 32 v).bind fun x => if x > 0 then some ops else none) 32 root ops
+
+/-- `block::gen::t_ExtraCurrencyCollection` (`HashmapE 32 (VarUInteger 32)`, block.tlb:121-122): any
+amount, with a leading zero byte too. -/
+def validateExtraGen (root : Option Cell) (ops : Nat) : Option Nat :=
+  validateDictE (fun v ops =>
+    match Reader.varUInt 32 v with
+    | some (_, r) => if r.bitsRemaining == 0 && r.refsRemaining == 0 then some ops else none
+    | none => none) 32 root ops
+
+/-- `block::tlb::t_CurrencyCollection.validate_skip(ops, cs)` (block-parse.cpp:614-616): `Grams`
+without a leading zero byte, the extra currencies. -/
+def Currencies.validate (c : Currencies) (ops : Nat) : Option Nat :=
+  if c.gramsCanonical then validateExtra c.extra ops else none
+
+/-- `block::tlb::t_CurrencyCollection.validate_csr(c)` with the default budget (tlblib.hpp:61-63). -/
+def Currencies.valid (c : Currencies) : Bool := (c.validate validateMaxCells).isSome
 
 /-- `CurrencyCollection::check_extra_currency_limit`. -/
 def extraWithin (root : Option Cell) (max : Nat) : DictM Bool := do

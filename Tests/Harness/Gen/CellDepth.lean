@@ -218,8 +218,8 @@ private def dictCases (suite : String) : Array OracleCase :=
         | .slice => mk suite s!"dict-{name}" #[op] (#[slOf (Cell.mkOrdinary #[] #[chain (Nat.min d 1023)])] ++ below)
         | .builder => mk suite s!"dict-{name}" #[.newc, .stref, .blkSwap 3 1, op] (below ++ #[.cell (chain d)])
 
-/-- Oracle cases of the suite named `suite`. -/
-def casesFor (suite : String) : Array OracleCase :=
+/-- Oracle cases of the suite named `suite`, with gas to spare. -/
+private def plainCases (suite : String) : Array OracleCase :=
   match suite with
   | "ENDC" => refCases suite #[.endc] ++ proofSliceCases suite #[.newc, .stSlice false false, .endc]
   | "HASHSU" => proofSliceCases suite #[.cryptoOp .hashSU]
@@ -234,5 +234,13 @@ def casesFor (suite : String) : Array OracleCase :=
   | "BTOS" => refCases suite #[.cellExt .btos]
   | "HASHBU" => refCases suite #[.cellExt .hashbu]
   | _ => actionCases suite ++ dictCases suite
+
+/-- Oracle cases of the suite named `suite`: each also with a gas limit the creation of the cell exceeds (500, with the
+instructions before it), where from version 4 C++ is out of gas before it looks at the depth, and with limits only the
+exception exceeds, or nothing. -/
+def casesFor (suite : String) : Array OracleCase :=
+  let plain := plainCases suite
+  plain ++ (#[500, 560, 620] : Array Int).flatMap fun l =>
+    plain.map fun c => { c with name := s!"{c.name}/gas{l}", gasLimits := { gasLimit := l, gasMax := l, gasCredit := 0 } }
 
 end Tests.Gen.CellDepth

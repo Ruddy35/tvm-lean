@@ -9,10 +9,10 @@ that a contract checked with it never changes its code. `Acts K c5`: the action 
 from the empty list, of the actions the instructions of the model install (as their specifications
 write them: `SENDRAWMSG` and `SENDMSG`, `OutAction.sendMsg`; `RAWRESERVE` and `RAWRESERVEX`,
 `OutAction.reserve` and `OutAction.reserveExtra`; `SETCODE`, `OutAction.setCode`; `SETLIBCODE` and
-`CHANGELIB`, `OutAction.setLibCode` and `OutAction.changeLib`), each `SETCODE` with a code satisfying
-`K`. What the action phase makes of such a list (`ActionIn`, as `parseOutAction` reads the nodes):
-every `SETCODE` action in it installs a code satisfying `K` (`Acts.setCode_of_actionIn`); with `K`
-false there is none (`Acts.noSetCode`). A list of `SafeActs` is one of `Acts K` (`SafeActs.acts`).
+`CHANGELIB`, `OutAction.setLibCode` and `OutAction.changeLib`), its last `SETCODE` with a code satisfying
+`K`, whatever is before it. What the action phase makes of such a list (`Installs`, as `parseOutAction` reads the
+nodes): the code it installs satisfies `K` (`Acts.code_of_installs`); with `K` false there is no `SETCODE`
+(`Acts.noSetCode`). A list of `SafeActs` is one of `Acts K` (`SafeActs.acts`).
 -/
 
 namespace TvmLean.Tx
@@ -100,15 +100,15 @@ end TvmLean.Tx
 
 namespace TvmLean
 
-/-- An action list made, from the empty list, of the actions the instructions of the model install,
-every `SETCODE` with a code satisfying `K`. -/
+/-- An action list made, from the empty list, of the actions the instructions of the model install, its last `SETCODE` with
+a code satisfying `K`: before it the list may be any (a list taken from a message, as the highload wallet v3 takes it). -/
 inductive Acts (K : Cell → Prop) : Cell → Prop
   | empty : Acts K Cell.empty
   | send {prev : Cell} (mode : Nat) (msg : Cell) : Acts K prev → Acts K (OutAction.sendMsg mode prev msg)
   | reserve {prev : Cell} (mode x : Nat) : Acts K prev → Acts K (OutAction.reserve mode x prev)
   | reserveExtra {prev : Cell} (mode x : Nat) (extra : Cell) : Acts K prev →
       Acts K (OutAction.reserveExtra mode x prev extra)
-  | setCode {prev : Cell} (code : Cell) : Acts K prev → K code → Acts K (OutAction.setCode prev code)
+  | setCode {prev : Cell} (code : Cell) : K code → Acts K (OutAction.setCode prev code)
   | setLibCode {prev : Cell} (mode : Nat) (code : Cell) : Acts K prev →
       Acts K (OutAction.setLibCode mode prev code)
   | changeLib {prev : Cell} (mode hash : Nat) : Acts K prev → Acts K (OutAction.changeLib mode prev hash)
@@ -116,6 +116,8 @@ inductive Acts (K : Cell → Prop) : Cell → Prop
   | sendTag {c : Cell} : c.bits.extract 0 32 = natToBits 0x0ec3c86d 32 → Acts K c.refs[0]! → Acts K c
   /-- The end of a list, as in `SafeActs.terminal`. -/
   | terminal {c : Cell} : Tx.Terminal c → Acts K c
+  /-- Any list, if `K` holds of every code. -/
+  | any {c : Cell} : (∀ code, K code) → Acts K c
 
 /-- An action list that is not `SETCODE` at its first node and whose first reference is `prev`: a
 `SETCODE` in it is one of `prev`. -/
@@ -130,9 +132,50 @@ theorem Tx.actionIn_setCode_tail {x prev c : Cell} (h0 : Tx.parseOutAction x ≠
     have := hi (j + 1) (by omega)
     rwa [Tx.actionNode_succ_of_ref0 x prev href] at this
 
-/-- **A `SETCODE` of an action list of `Acts K` installs a code satisfying `K`.** -/
-theorem Acts.setCode_of_actionIn {K : Cell → Prop} {c5 c : Cell} (h : Acts K c5)
-    (hin : Tx.ActionIn c5 (.setCode c)) : K c := by
+/-- The code an action list installs whose first node is no `SETCODE` is that of the list before it. -/
+theorem Tx.installs_tail {x prev c : Cell} (h0 : ∀ c, Tx.parseOutAction x ≠ some (.setCode c))
+    (href : x.refs[0]! = prev) (h : Tx.Installs x c) : Tx.Installs prev c := by
+  obtain ⟨i, hi, hp, hl⟩ := h
+  cases i with
+  | zero => exact absurd hp (h0 c)
+  | succ k =>
+    rw [Tx.actionNode_succ_of_ref0 x prev href] at hp
+    refine ⟨k, fun j hj => ?_, hp, fun j hj c' => ?_⟩
+    · have := hi (j + 1) (by omega)
+      rwa [Tx.actionNode_succ_of_ref0 x prev href] at this
+    · have := hl (j + 1) (by omega) c'
+      rwa [Tx.actionNode_succ_of_ref0 x prev href] at this
+
+/-- **The code that an action list of `Acts K` installs satisfies `K`.** -/
+theorem Acts.code_of_installs {K : Cell → Prop} {c5 c : Cell} (h : Acts K c5) (hin : Tx.Installs c5 c) : K c := by
+  induction h with
+  | empty =>
+    obtain ⟨i, hi, _⟩ := hin
+    exact absurd ⟨rfl, rfl⟩ (hi 0 (Nat.zero_le _))
+  | send m msg _ ih => exact ih (Tx.installs_tail (Tx.parseOutAction_sendMsg m _ msg) rfl hin)
+  | reserve m x _ ih => exact ih (Tx.installs_tail (Tx.parseOutAction_reserve m x _) rfl hin)
+  | reserveExtra m x e _ ih =>
+    exact ih (Tx.installs_tail (Tx.parseOutAction_reserveExtra m x _ e) rfl hin)
+  | @setCode prev code hk =>
+    obtain ⟨i, _, hp, hl⟩ := hin
+    cases i with
+    | zero =>
+      rw [Tx.actionNode_zero, Tx.parseOutAction_setCode] at hp
+      cases hp
+      exact hk
+    | succ k => exact absurd (Tx.parseOutAction_setCode prev code) (hl 0 (by omega) code)
+  | setLibCode m code _ ih =>
+    exact ih (Tx.installs_tail (Tx.parseOutAction_setLibCode m _ code) rfl hin)
+  | changeLib m hash _ ih => exact ih (Tx.installs_tail (Tx.parseOutAction_changeLib m _ hash) rfl hin)
+  | sendTag htag _ ih => exact ih (Tx.installs_tail (fun _ => Tx.parseOutAction_sendTag htag) rfl hin)
+  | terminal ht =>
+    obtain ⟨i, hi, _⟩ := hin
+    exact absurd ht (hi 0 (Nat.zero_le _))
+  | any h => exact h _
+
+/-- An action list of `Acts` whose `SETCODE`s are excluded has none. -/
+theorem Acts.noSetCode {c5 : Cell} (h : Acts (fun _ => False) c5) : Tx.NoSetCode c5 := by
+  intro c hin
   induction h with
   | empty =>
     obtain ⟨i, hi, _⟩ := hin
@@ -141,18 +184,7 @@ theorem Acts.setCode_of_actionIn {K : Cell → Prop} {c5 c : Cell} (h : Acts K c
   | reserve m x _ ih => exact ih (Tx.actionIn_setCode_tail (Tx.parseOutAction_reserve m x _ c) rfl hin)
   | reserveExtra m x e _ ih =>
     exact ih (Tx.actionIn_setCode_tail (Tx.parseOutAction_reserveExtra m x _ e c) rfl hin)
-  | @setCode prev code _ hk ih =>
-    obtain ⟨i, hi, hp⟩ := hin
-    cases i with
-    | zero =>
-      rw [Tx.actionNode_zero, Tx.parseOutAction_setCode] at hp
-      cases hp
-      exact hk
-    | succ k =>
-      rw [Tx.actionNode_succ_of_ref0 _ prev rfl] at hp
-      refine ih ⟨k, fun j hj => ?_, hp⟩
-      have := hi (j + 1) (by omega)
-      rwa [Tx.actionNode_succ_of_ref0 _ prev rfl] at this
+  | setCode code hk => exact hk
   | setLibCode m code _ ih =>
     exact ih (Tx.actionIn_setCode_tail (Tx.parseOutAction_setLibCode m _ code c) rfl hin)
   | changeLib m hash _ ih => exact ih (Tx.actionIn_setCode_tail (Tx.parseOutAction_changeLib m _ hash c) rfl hin)
@@ -160,10 +192,7 @@ theorem Acts.setCode_of_actionIn {K : Cell → Prop} {c5 c : Cell} (h : Acts K c
   | terminal ht =>
     obtain ⟨i, hi, _⟩ := hin
     exact absurd ht (hi 0 (Nat.zero_le _))
-
-/-- An action list of `Acts` whose `SETCODE`s are excluded has none. -/
-theorem Acts.noSetCode {c5 : Cell} (h : Acts (fun _ => False) c5) : Tx.NoSetCode c5 :=
-  fun _ hin => h.setCode_of_actionIn hin
+  | any h => exact h Cell.empty
 
 /-- A list of `SENDRAWMSG` and `RAWRESERVE` actions is one of `Acts K`, whatever `K`. -/
 theorem SafeActs.acts {K : Cell → Prop} {c5 : Cell} (h : SafeActs c5) : Acts K c5 := by
@@ -181,10 +210,11 @@ theorem Acts.mono {K K' : Cell → Prop} (hk : ∀ c, K c → K' c) {c5 : Cell} 
   | send m msg _ ih => exact Acts.send m msg ih
   | reserve m x _ ih => exact Acts.reserve m x ih
   | reserveExtra m x e _ ih => exact Acts.reserveExtra m x e ih
-  | setCode code _ hc ih => exact Acts.setCode code ih (hk code hc)
+  | setCode code hc => exact Acts.setCode code (hk code hc)
   | setLibCode m code _ ih => exact Acts.setLibCode m code ih
   | changeLib m hash _ ih => exact Acts.changeLib m hash ih
   | sendTag htag _ ih => exact Acts.sendTag htag ih
   | terminal ht => exact Acts.terminal ht
+  | any h => exact Acts.any fun c => hk c (h c)
 
 end TvmLean

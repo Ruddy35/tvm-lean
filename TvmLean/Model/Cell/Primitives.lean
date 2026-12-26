@@ -265,7 +265,10 @@ def Slice.prefixCell (start stop : Slice) : Cell :=
 structure SendMsgParsed where
   extMsg : Bool
   dest : Slice
-  value : Int
+  /-- `value.grams` of an internal message, 0 for an external one; none if the message is valid as TL-B but
+  C++ `exec_send_message` does not unpack it: an amount written with a zero leading byte, or an external
+  message whose header starts with `10`. -/
+  value? : Option Int
   userFwdFee : Int
   /-- `ihr_disabled` of an internal message (true for an external one). -/
   ihrDisabled : Bool
@@ -482,8 +485,8 @@ def dictLookup (root : Option Cell) (key : BitString) (resolve : Cell → Except
 
 /-- C++ `lookup_library_in` (vm.cpp): the root stored under `hashBits` in a library collection
 (a dictionary of 256-bit hashes to a reference to the root) if its hash matches. C++ runs the lookup
-without a VM interface (`load_library`), so library cells inside the collection are not resolved;
-any error reads as not found. -/
+without a VM interface from version 4 on (`load_library`), so library cells inside the collection are not resolved
+(before: `libraryLookupLoads`); any error reads as not found. -/
 def lookupLibraryIn? (hashBits : BitString) (libCollection : Cell) : Option Cell :=
   match dictLookup (some libCollection) hashBits with
   | .error _ => none
@@ -626,10 +629,62 @@ inductive LibraryLoadStep where
   | cell (c : Cell)
   | library (hash : BitString)
 
-/-- Steps of `libraryResolveLoads`: `fuel` bounds the libraries followed in a row. -/
+/-- C++ `Dictionary::lookup` in a library collection with the VM's interface (before version 4, vm.cpp:657-661), below a node
+with `remaining` bits of `key` left: each node on the path is loaded and charged, and one that is a library cell is followed by
+`resolve`, which makes its loads and calls of `load_library` in turn. `.ok none`: no such key, or an exception, which
+`lookup_library_in` catches (vm.cpp:717); `.error .fatal`: `resolve` did not end. -/
+def libraryLookupLoads (resolve : Cell → Array LibraryLoadStep → Array LibraryLoadStep × Except Excno Cell) (key : BitString) :
+    Nat → Cell → Nat → Nat → Array LibraryLoadStep → Array LibraryLoadStep × Except Excno (Option Slice)
+  | 0, _, _, _, loads => (loads, .ok none)
+  | fuel + 1, cell, pos, remaining, loads =>
+      match resolve cell (loads.push (.cell cell)) with
+      | (loads, .error .fatal) => (loads, .error .fatal)
+      | (loads, .error _) => (loads, .ok none)
+      | (loads, .ok cell) =>
+          match parseDictLabel cell remaining with
+          | .error _ => (loads, .ok none)
+          | .ok lbl =>
+              match dictValidateNodeExt lbl remaining with
+              | .error _ => (loads, .ok none)
+              | .ok rem0 =>
+                  if !dictLabelMatches lbl key pos then (loads, .ok none)
+                  else if rem0 = 0 then (loads, .ok (some (lbl.remainder.advanceBits lbl.storedBits)))
+                  else if pos + lbl.len ≥ key.size then (loads, .ok none)
+                  else
+                    libraryLookupLoads resolve key fuel lbl.remainder.cell.refs[if key[pos + lbl.len]! then 1 else 0]!
+                      (pos + lbl.len + 1) (rem0 - 1) loads
+
+/-- The root the value of a library collection under `hashBits` refers to, if it has this hash (`lookup_library_in`,
+vm.cpp:708-715). -/
+def libraryRoot? (hashBits : BitString) (val : Slice) : Option Cell :=
+  if !val.haveRefs 1 then none
+  else
+    let root := val.cell.refs[val.refPos]!
+    if Cell.hashBytes root == bitStringToBytesBE hashBits then some root else none
+
+/-- The lookup of a library in the VM's collections, one after another (`VmState::load_library`, vm.cpp:660-665): from version 4
+without the VM's interface, so free and without following a library cell in a collection (`lookupLibraryIn?`), before it as
+`libraryLookupLoads`. -/
+def libraryFindLoads (resolve : Cell → Array LibraryLoadStep → Array LibraryLoadStep × Except Excno Cell) (gv : Nat)
+    (hashBits : BitString) : List Cell → Array LibraryLoadStep → Array LibraryLoadStep × Except Excno (Option Cell)
+  | [], loads => (loads, .ok none)
+  | lib :: rest, loads =>
+      if gv ≥ 4 then
+        match lookupLibraryIn? hashBits lib with
+        | some root => (loads, .ok (some root))
+        | none => libraryFindLoads resolve gv hashBits rest loads
+      else
+        match libraryLookupLoads resolve hashBits (hashBits.size + 1) lib 0 hashBits.size loads with
+        | (loads, .error e) => (loads, .error e)
+        | (loads, .ok val?) =>
+            match val?.bind (libraryRoot? hashBits) with
+            | some root => (loads, .ok (some root))
+            | none => libraryFindLoads resolve gv hashBits rest loads
+
+/-- Steps of `libraryResolveLoads`: `fuel` bounds the libraries followed one in another; `.error .fatal` past it. -/
 def libraryResolveLoadsAux (libs : Array Cell) (gv : Nat) (refused : Array BitString) :
     Nat → Cell → Array LibraryLoadStep → Array LibraryLoadStep × Except Excno Cell
-  | 0, _, loads => (loads, .error .cellUnd)
+  | 0, _, loads => (loads, .error .fatal)
   | fuel + 1, c, loads =>
       if !c.special then
         (loads, .ok c)
@@ -640,16 +695,10 @@ def libraryResolveLoadsAux (libs : Array Cell) (gv : Nat) (refused : Array BitSt
         let loads := loads.push (.library hashBits)
         -- `load_library` refuses the library before looking it up (`max_library_loads`, vm.cpp:646-652)
         if refused.contains hashBits then (loads, .error .cellUnd) else
-        -- before version 4 each lookup loads (and charges) the collection's nodes on its path
-        let (loads, found) := libs.foldl (init := (loads, (none : Option Cell))) fun (ls, found) lib =>
-          match found with
-          | some _ => (ls, found)
-          | none =>
-              let ls := if gv < 4 then ls ++ (dictLookupVisitedCells (some lib) hashBits).map .cell else ls
-              (ls, lookupLibraryIn? hashBits lib)
-        match found with
-        | none => (loads, .error .cellUnd)
-        | some root =>
+        match libraryFindLoads (fun c ls => libraryResolveLoadsAux libs gv refused fuel c ls) gv hashBits libs.toList loads with
+        | (loads, .error e) => (loads, .error e)
+        | (loads, .ok none) => (loads, .error .cellUnd)
+        | (loads, .ok (some root)) =>
             if gv ≥ 5 then
               (loads, Cell.rejectSpecial root)
             else
@@ -663,16 +712,29 @@ when it fails. An ordinary cell loads as itself; a library cell as the root of i
 other exotic cell, a missing library and a library of `refused` (refused by `load_library` once
 `max_library_loads` libraries are loaded, vm.cpp:646-652; the caller decides which) are cell_und.
 - Before version 4 the lookup in each library collection runs with the VM's interface (vm.cpp:657),
-  so the nodes of the collection it visits are charged; from version 4 it is free. (A library cell
-  as a node of a collection is not followed, as from version 4: the lookup fails there.)
+  so the nodes of the collection it visits are charged, and a library cell among them is followed in the same way
+  (`libraryLookupLoads`); from version 4 it is free, and fails there.
 - Before version 5 the root of a library is loaded and charged as the library cell was, and a root
   that is a library cell again is followed in turn; from version 5 the root is not charged and must
   not be exotic (`library_loaded`).
-A chain of libraries cannot repeat (each root's hash is the key that found it); it is followed at
-most `libraryChainBound` libraries deep, beyond which the model reads cell_und. -/
+Libraries are followed at most `libraryChainBound` deep. A chain cannot repeat (each root's hash is the key that found it), but
+before version 4 a collection whose root is a library cell is looked up in for ever: C++ overflows its stack, and the process
+dies. There the model reads cell_und and charges nothing.
+What a cell loads as does not depend on the libraries refused, if it loads: before version 4 the lookup in one collection may fail
+for a refused library in it and another collection have the library, but it is the same (but for two cells with one SHA-256
+hash). So the cell is that of the lookup without refusals: a function of the libraries and the version alone, which the proofs on
+runs use (`resolveAux_ok`, Proofs/Engine/Prims.lean). Where that lookup does not end, the answer is cell_und here too. -/
 def libraryResolveLoads (libs : Array Cell) (gv : Nat) (c : Cell) (refused : Array BitString := #[]) :
     Array LibraryLoadStep × Except Excno Cell :=
-  libraryResolveLoadsAux libs gv refused libraryChainBound c #[]
+  match libraryResolveLoadsAux libs gv refused libraryChainBound c #[] with
+  | (_, .error .fatal) => (#[], .error .cellUnd)
+  | (loads, .error e) => (loads, .error e)
+  | (loads, .ok root) =>
+      if gv < 4 && !refused.isEmpty then
+        match (libraryResolveLoadsAux libs gv #[] libraryChainBound c #[]).2 with
+        | .ok root => (loads, .ok root)
+        | .error _ => (loads, .error .cellUnd)
+      else (loads, .ok root)
 
 def dictMinMaxVisitedCellsAux (cell : Cell) (n pos : Nat) (firstBit restBit : Bool) (resolve : Cell → Except Excno Cell := Cell.rejectSpecial) : Array Cell :=
   let here : Array Cell := #[cell]

@@ -1,7 +1,7 @@
 import Std
 import TvmLean.Model.Basics.Bytes
 import TvmLean.Model.Cell.Bitstring
-import TvmLean.Model.Cell.Cell
+import TvmLean.Model.Cell.Shared
 import TvmLean.Model.Cell.Slice
 import TvmLean.Model.Cell.Builder
 import TvmLean.Model.Cell.Primitives
@@ -197,12 +197,73 @@ def cellSerializedSize (cellBytes : ByteArray) (refByteSize : Nat) : BocM Nat :=
     bocFail "BOC: cell truncated"
   return info.endOffset
 
+/-- The first `bits` bits of `data`, the highest bit of a byte first. -/
+def dataBits (data : ByteArray) (bits : Nat) : BitString :=
+  Array.ofFn (n := bits) fun i =>
+    let p := i.1
+    let b := (data.get! (p / 8)).toNat
+    let k := 7 - (p % 8)
+    ((b >>> k) &&& 1) = 1
+
+namespace Compiled
+
+/-- `n` bits of `data` after `a`: from the bit `7 - k` of its byte `j` on. -/
+def pushBitsOf (data : ByteArray) : (n j k : Nat) → (b : UInt8) → Array Bool → Array Bool
+  | 0, _, _, _, a => a
+  | n + 1, j, 0, b, a => pushBitsOf data n (j + 1) 7 (data.get! (j + 1)) (a.push (b &&& 1 != 0))
+  | n + 1, j, k + 1, b, a => pushBitsOf data n j k b (a.push ((b >>> UInt8.ofNat (k + 1)) &&& 1 != 0))
+
+/-- `dataBits` for compiled code: the byte is read once. -/
+def dataBits (data : ByteArray) (bits : Nat) : BitString := pushBitsOf data bits 0 7 (data.get! 0) (Array.mkEmpty bits)
+
+theorem shift_and_one (b : UInt8) (k : Nat) (hk : k < 8) :
+    ((b >>> UInt8.ofNat k) &&& 1 != 0) = decide (((b.toNat >>> k) &&& 1) = 1) := by
+  have h : ((b >>> UInt8.ofNat k) &&& 1).toNat = (b.toNat >>> k) &&& 1 := by
+    rw [UInt8.toNat_and, UInt8.toNat_shiftRight, UInt8.toNat_ofNat', Nat.mod_eq_of_lt (by omega : k < 2 ^ 8),
+      Nat.mod_eq_of_lt hk]
+    rfl
+  have h2 : (b.toNat >>> k) &&& 1 < 2 := by rw [Nat.and_one_is_mod]; omega
+  rw [← h] at h2 ⊢
+  generalize (b >>> UInt8.ofNat k) &&& 1 = x at *
+  have hx : x = 0 ↔ x.toNat = 0 := by rw [← UInt8.toNat_inj]; rfl
+  by_cases h0 : x = 0
+  · simp [h0]
+  · have : x.toNat = 1 := by rw [hx] at h0; omega
+    simp [h0, this]
+
+theorem pushBitsOf_toList (data : ByteArray) (n j k : Nat) (hk : k < 8) (a : Array Bool) :
+    (pushBitsOf data n j k (data.get! j) a).toList = a.toList ++ (List.range' (8 * j + 7 - k) n).map fun p =>
+      decide ((((data.get! (p / 8)).toNat >>> (7 - p % 8)) &&& 1) = 1) := by
+  induction n generalizing j k a with
+  | zero => simp [pushBitsOf]
+  | succ n ih =>
+    have hp : (8 * j + 7 - k) / 8 = j ∧ 7 - (8 * j + 7 - k) % 8 = k := by omega
+    rw [List.range'_succ, List.map_cons, hp.1, hp.2, ← shift_and_one _ _ hk]
+    cases k with
+    | zero =>
+      rw [pushBitsOf, ih _ _ (by omega), show 8 * (j + 1) + 7 - 7 = 8 * j + 7 - 0 + 1 by omega]
+      simp
+    | succ k =>
+      rw [pushBitsOf, ih _ _ (by omega), show 8 * j + 7 - k = 8 * j + 7 - (k + 1) + 1 by omega]
+      simp
+
+@[csimp] theorem dataBits_eq : @TvmLean.dataBits = @dataBits := by
+  funext data bits
+  apply Array.ext'
+  rw [dataBits, pushBitsOf_toList _ _ _ _ (by omega), TvmLean.dataBits]
+  apply List.ext_getElem <;> simp
+
+end Compiled
+
+/-- The cell written in `cellBytes`, its references among `cellsRev`, with its level information checked. `memo` holds
+the level information of the cells already read (`Cell.levelInfoM`: the value is that of `Cell.computeLevelInfo?`). -/
 def parseCellBytes
+    (memo : LevelMemo)
     (cellBytes : ByteArray)
     (refByteSize : Nat)
     (cellsRev : Array Cell)
     (revIdx : Nat)
-    (cellCount : Nat) : BocM Cell := do
+    (cellCount : Nat) : BocM (Cell × LevelMemo) := do
   let info ← parseCellSerInfo cellBytes refByteSize
   if info.endOffset ≠ cellBytes.size then
     bocFail "BOC: unused space in cell serialization"
@@ -226,12 +287,7 @@ def parseCellBytes
     bocFail "BOC: cell bitstring too large"
 
   let dataBytes := cellBytes.extract info.dataOffset (info.dataOffset + info.dataLen)
-  let bs : BitString :=
-    Array.ofFn (n := bits) fun i =>
-      let p := i.1
-      let b := (dataBytes.get! (p / 8)).toNat
-      let k := 7 - (p % 8)
-      ((b >>> k) &&& 1) = 1
+  let bs : BitString := dataBits dataBytes bits
 
   let idx : Nat := cellCount - 1 - revIdx
   let mut refs : Array Cell := #[]
@@ -247,8 +303,9 @@ def parseCellBytes
     refs := refs.push (cellsRev[refRevIdx]!)
 
   let cell : Cell := { bits := bs, refs := refs, special := info.special, levelMask := info.levelMask }
+  let (info?, memo) := cell.levelInfoM memo
   let infoComputed ←
-    match cell.computeLevelInfo? with
+    match info?.1 with
     | .ok i => pure i
     | .error e => bocFail s!"BOC: invalid cell: {e}"
 
@@ -287,7 +344,7 @@ def parseCellBytes
         bocFail "BOC: lower depth mismatch"
       hash_i := hash_i + 1
 
-  return cell
+  return (cell, memo)
 
 def stdBocDeserializeMulti (data : ByteArray) (maxRoots : Nat := 4) : BocM (Array Cell) := do
   if data.size = 0 then
@@ -320,7 +377,8 @@ def stdBocDeserializeMulti (data : ByteArray) (maxRoots : Nat := 4) : BocM (Arra
   else
     let mut offs : Nat := 0
     for _ in [0:h.cellCount] do
-      let remaining := cellData.extract offs cellData.size
+      -- no cell is longer: 2 descriptors, 4 hashes and depths, 128 bytes of data, 4 references
+      let remaining := cellData.extract offs (offs + 512 + 4 * h.refByteSize)
       let sz ← cellSerializedSize remaining h.refByteSize
       offs := offs + sz
       indexEntries := indexEntries.push offs
@@ -335,6 +393,7 @@ def stdBocDeserializeMulti (data : ByteArray) (maxRoots : Nat := 4) : BocM (Arra
       bocFail "BOC: invalid index table"
 
   let mut cellsRev : Array Cell := Array.replicate h.cellCount Cell.empty
+  let mut memo : LevelMemo := .empty
   for revIdx in [0:h.cellCount] do
     let idx := h.cellCount - 1 - revIdx
     let start := if idx = 0 then 0 else indexEntries[idx - 1]!
@@ -342,7 +401,8 @@ def stdBocDeserializeMulti (data : ByteArray) (maxRoots : Nat := 4) : BocM (Arra
     if stop < start ∨ stop > cellData.size then
       bocFail "BOC: invalid index table"
     let cellBytes := cellData.extract start stop
-    let cell ← parseCellBytes cellBytes h.refByteSize cellsRev revIdx h.cellCount
+    let (cell, memo') ← parseCellBytes memo cellBytes h.refByteSize cellsRev revIdx h.cellCount
+    memo := memo'
     cellsRev := cellsRev.set! revIdx cell
 
   let mut out : Array Cell := #[]
@@ -485,6 +545,49 @@ theorem Cell.keyed_snd (c : Cell) :
   rw [Cell.keyed] at hfst ⊢
   rw [Cell.hashBytes, ← hfst, hrefs refs]
   rfl
+
+mutual
+/-- `Cell.keyed` for compiled code, that of the cells in the memo not computed again: the keyed cell is as large in memory as
+the cell, its shared references shared. -/
+def Cell.keyedM : (c : Cell) → WalkMemo Cell.keyed → Val Cell.keyed c × WalkMemo Cell.keyed
+  | ⟨bits, ⟨refs⟩, special, levelMask⟩, m =>
+    let c : Cell := ⟨bits, ⟨refs⟩, special, levelMask⟩
+    m.get c fun m =>
+      let (kids, m) := Cell.keyedRefsM refs m
+      let info : Except String CellLevelInfo := do
+        if c.refs.size > 4 then
+          throw "Too many references"
+        if c.bits.size > 1023 then
+          throw "Too many data bits"
+        let childInfos ← kids.1.1
+        Cell.levelInfoFromChildren c childInfos
+      let hash : Array UInt8 :=
+        match info with
+        | .ok i => i.getHash Cell.maxLevel
+        | .error _ => Array.replicate 32 0
+      (⟨(info, { cell := c, key := ByteArray.mk hash, refs := kids.1.2.toArray }), by
+        rw [Cell.keyed]; simp only [info, hash, kids.2]; rfl⟩, m)
+termination_by structural c => c
+/-- `Cell.keyedRefs` with the memo. -/
+def Cell.keyedRefsM : (rs : List Cell) → WalkMemo Cell.keyed →
+    { r : Except String (Array CellLevelInfo) × List KeyedCell // r = Cell.keyedRefs rs } × WalkMemo Cell.keyed
+  | [], m => (⟨(pure #[], []), rfl⟩, m)
+  | r :: rs, m =>
+    let (k, m) := Cell.keyedM r m
+    let (ks, m) := Cell.keyedRefsM rs m
+    let infos : Except String (Array CellLevelInfo) := do
+      let i ← k.1.1
+      let is ← ks.1.1
+      pure (#[i] ++ is)
+    (⟨(infos, k.1.2 :: ks.1.2), by rw [Cell.keyedRefs]; simp only [infos, k.2, ks.2]⟩, m)
+termination_by structural rs => rs
+end
+
+/-- `Cell.keyed` for compiled code. -/
+def Cell.keyedCompiled (c : Cell) : Except String CellLevelInfo × KeyedCell := (c.keyedM .empty).1.1
+
+@[csimp] theorem Cell.keyed_eq_compiled : @Cell.keyed = @Cell.keyedCompiled :=
+  funext fun c => (c.keyedM .empty).1.2.symm
 
 mutual
 /-- C++ `BagOfCells::import_cell` (crypto/vm/boc.cpp:213) of a keyed cell: a cell already imported

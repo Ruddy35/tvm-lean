@@ -25,6 +25,12 @@ import TvmLean.Proofs.Exec.Spec.LoopBrk
 import TvmLean.Proofs.Exec.Closure
 import TvmLean.Proofs.Check.Attr
 import TvmLean.Proofs.Check.Closers
+import TvmLean.Proofs.Check.CodeEq
+import TvmLean.Proofs.Check.Conds
+import TvmLean.Proofs.Check.Disch
+import TvmLean.Proofs.Check.CodeValue
+import TvmLean.Proofs.Check.AppendMatch
+import TvmLean.Proofs.Check.MapsTo
 import TvmLean.Proofs.Tx.Acts
 import TvmLean.Proofs.Exec.Spec.SendMsg
 import TvmLean.Proofs.Exec.Spec.Runvm
@@ -116,7 +122,7 @@ path that commits.
   (`tools/contract-check` states them as six theorems instead, which Lean elaborates in parallel).
 * A contract whose code may change: `RunsKeepActs`/`KeepsActs` state the runs with the action list
   described by a predicate `A` instead of `SafeActs`, `Acts K` (TvmLean/Proofs/Tx/Acts.lean: the
-  actions of every instruction of the model, each `SETCODE` installing a code that satisfies `K`);
+  actions of every instruction of the model, the last `SETCODE` installing a code that satisfies `K`);
   `ran_case` proves them the same way, the action list closed by `acts_close` and the conditions
   `K` it leaves closed as the data is (TvmLean/Proofs/Check/Upgrade.lean: the induction). A loop
   head keeps the invariant `SafeActs` of `c5`, so an action other than `SENDRAWMSG` and `RAWRESERVE`
@@ -154,18 +160,28 @@ def RunsKeep (code : Cell) (P : Option Cell → Prop) (stack : Stack) (G : Nat �
       Keeps P (VmState.runWith execInstr fuel
         (start code (data.getD Cell.empty) stack c7 gl gm gc gv libs mdd mll lc))
 
-/-- `Keeps P r` with the committed action list described by `A` instead of `SafeActs` (for a contract
-that may change its code: `Acts K`, TvmLean/Proofs/Tx/Acts.lean). -/
-def KeepsActs (P : Option Cell → Prop) (A : Cell → Prop) (r : StepResult) : Prop :=
-  r.state.cstate.committed = true → P (some r.state.cstate.c4) ∧ A r.state.cstate.c5
+/-- `Keeps P r` with what the run committed, the data `c4` and the action list `c5`, described by `A c4 c5`
+instead of `SafeActs c5`: the action list of a contract that may change its code (`Acts K`,
+TvmLean/Proofs/Tx/Acts.lean), the rules on a transaction (`RunsRule`, TvmLean/Proofs/Check/Rules.lean). -/
+def KeepsActs (P : Option Cell → Prop) (A : Cell → Cell → Prop) (r : StepResult) : Prop :=
+  r.state.cstate.committed = true → P (some r.state.cstate.c4) ∧ A r.state.cstate.c4 r.state.cstate.c5
 
 /-- `RunsKeep code P stack G` with the committed action lists described by `A` (`KeepsActs`). -/
 def RunsKeepActs (code : Cell) (P : Option Cell → Prop) (A : Cell → Prop) (stack : Stack) (G : Nat → Prop) :
     Prop :=
   ∀ data : Option Cell, P data → ∀ (c7 : Value) (gl gm gc : Int) (gv : Nat), G gv →
     ∀ (libs : Array Cell) (mdd : Nat) (mll : Option Nat) (lc : Array (Array UInt8)) (fuel : Nat),
-      KeepsActs P A (VmState.runWith execInstr fuel
+      KeepsActs P (fun _ c5 => A c5) (VmState.runWith execInstr fuel
         (start code (data.getD Cell.empty) stack c7 gl gm gc gv libs mdd mll lc))
+
+/-- The runs of any global version, of some. -/
+theorem RunsKeep.anyVersion {code : Cell} {P : Option Cell → Prop} {stack : Stack} {G : Nat → Prop}
+    (h : RunsKeep code P stack (0 ≤ ·)) : RunsKeep code P stack G :=
+  fun data hP c7 gl gm gc gv _ => h data hP c7 gl gm gc gv (Nat.zero_le gv)
+
+@[inherit_doc RunsKeep.anyVersion] theorem RunsKeepActs.anyVersion {code : Cell} {P : Option Cell → Prop} {A : Cell → Prop}
+    {stack : Stack} {G : Nat → Prop} (h : RunsKeepActs code P A stack (0 ≤ ·)) : RunsKeepActs code P A stack G :=
+  fun data hP c7 gl gm gc gv _ => h data hP c7 gl gm gc gv (Nat.zero_le gv)
 
 /-- The stack of a tick-tock transaction (`ComputeStack`). -/
 def tickTockStack (bal addr tock : Int) : Stack :=
@@ -243,9 +259,9 @@ theorem keeps_continue {P : Option Cell → Prop} (st : VmState)
     Keeps P (StepResult.continue st) := h1
 
 /-- `keeps_haltResult` for `KeepsActs`. -/
-theorem keepsActs_haltResult {P : Option Cell → Prop} {A : Cell → Prop} (ec : Int) (st : VmState)
-    (h1 : st.cstate.committed = true → P (some st.cstate.c4) ∧ A st.cstate.c5)
-    (h2 : ec = -1 ∨ ec = -2 → P (some st.regs.c4) ∧ A st.regs.c5) :
+theorem keepsActs_haltResult {P : Option Cell → Prop} {A : Cell → Cell → Prop} (ec : Int) (st : VmState)
+    (h1 : st.cstate.committed = true → P (some st.cstate.c4) ∧ A st.cstate.c4 st.cstate.c5)
+    (h2 : ec = -1 ∨ ec = -2 → P (some st.regs.c4) ∧ A st.regs.c4 st.regs.c5) :
     KeepsActs P A (VmState.haltResult ec st) := by
   unfold KeepsActs VmState.haltResult
   by_cases hec : ec = -1 ∨ ec = -2
@@ -259,12 +275,12 @@ theorem keepsActs_haltResult {P : Option Cell → Prop} {A : Cell → Prop} (ec 
   · rw [if_neg hec]
     exact h1
 
-theorem keepsActs_halt {P : Option Cell → Prop} {A : Cell → Prop} (ec : Int) (st : VmState)
-    (h1 : st.cstate.committed = true → P (some st.cstate.c4) ∧ A st.cstate.c5) :
+theorem keepsActs_halt {P : Option Cell → Prop} {A : Cell → Cell → Prop} (ec : Int) (st : VmState)
+    (h1 : st.cstate.committed = true → P (some st.cstate.c4) ∧ A st.cstate.c4 st.cstate.c5) :
     KeepsActs P A (StepResult.halt ec st) := h1
 
-theorem keepsActs_continue {P : Option Cell → Prop} {A : Cell → Prop} (st : VmState)
-    (h1 : st.cstate.committed = true → P (some st.cstate.c4) ∧ A st.cstate.c5) :
+theorem keepsActs_continue {P : Option Cell → Prop} {A : Cell → Cell → Prop} (st : VmState)
+    (h1 : st.cstate.committed = true → P (some st.cstate.c4) ∧ A st.cstate.c4 st.cstate.c5) :
     KeepsActs P A (StepResult.continue st) := h1
 
 /-! ## Reading bits that `natToBits` wrote
@@ -395,12 +411,18 @@ theorem SafeActs.walk_sdbegins_const {c node : Cell} (h : SafeActs node → Safe
 /-- `SafeActs node → SafeActs c` from the hypotheses of a walk: one of them, or a node checked
 (`SafeActs.walk_sdbegins`, `SafeActs.walk_sdbegins_const`) after one of them, the run having gone
 through iterations of the walk. -/
-syntax "safe_walk_close" : tactic
+syntax "safe_walk_close" (num)? : tactic
 macro_rules
-  | `(tactic| safe_walk_close) => `(tactic| first
+  | `(tactic| safe_walk_close) => `(tactic| safe_walk_close 6)
+  | `(tactic| safe_walk_close $n:num) => do
+    -- at most `n` nodes: each lemma leaves a goal of its own form, so without a bound an action list that
+    -- is no walk is walked for ever
+    if n.getNat == 0 then `(tactic| assumption) else
+    let m := Lean.quote (n.getNat - 1)
+    `(tactic| first
       | assumption
-      | (apply SafeActs.walk_sdbegins_const <;> first | assumption | safe_walk_close)
-      | (apply SafeActs.walk_sdbegins <;> first | assumption | safe_walk_close))
+      | (apply SafeActs.walk_sdbegins_const <;> first | assumption | safe_walk_close $m)
+      | (apply SafeActs.walk_sdbegins <;> first | assumption | safe_walk_close $m))
 
 /-- `SafeActs c5`: the empty list, a hypothesis, or `SENDRAWMSG`/`RAWRESERVE` actions added to one.
 First at reducible transparency, the actions as `OutAction.sendMsg`/`OutAction.reserve` terms (else
@@ -426,7 +448,7 @@ macro_rules
 
 /-- `Acts K c5` (TvmLean/Proofs/Tx/Acts.lean): the empty list, a hypothesis (of `Acts` or `SafeActs`),
 or an action added to one, first at reducible transparency (the actions as the specifications write
-them, `OutAction.*`), then at the default one; the condition `K` of the code of each `SETCODE` is
+them, `OutAction.*`), then at the default one; the condition `K` of the code of the last `SETCODE` is
 left as a goal. -/
 syntax "acts_close" : tactic
 macro_rules
@@ -437,22 +459,24 @@ macro_rules
       | (with_reducible refine Acts.send _ _ ?_; acts_close)
       | (with_reducible refine Acts.reserve _ _ ?_; acts_close)
       | (with_reducible refine Acts.reserveExtra _ _ _ ?_; acts_close)
-      | (with_reducible refine Acts.setCode _ ?_ ?_; acts_close)
+      | with_reducible refine Acts.setCode _ ?_
       | (with_reducible refine Acts.setLibCode _ _ ?_; acts_close)
       | (with_reducible refine Acts.changeLib _ _ ?_; acts_close)
       | exact Acts.empty
       | (refine Acts.send _ _ ?_; acts_close)
       | (refine Acts.reserve _ _ ?_; acts_close)
       | (refine Acts.reserveExtra _ _ _ ?_; acts_close)
-      | (refine Acts.setCode _ ?_ ?_; acts_close)
+      | refine Acts.setCode _ ?_
       | (refine Acts.setLibCode _ _ ?_; acts_close)
       | (refine Acts.changeLib _ _ ?_; acts_close))
 
+open Lean Elab Tactic in
 /-- The action list of a path that commits (`commitPath`): `SafeActs` by `safe_acts_close`, `Acts K`
-by `acts_close` (which leaves the conditions `K` of the codes). -/
-syntax "check_acts_close" : tactic
-macro_rules
-  | `(tactic| check_acts_close) => `(tactic| first | safe_acts_close | acts_close)
+by `acts_close` (which leaves the conditions `K` of the codes), the other one not tried: at the end of its alternatives it
+compares the list with every hypothesis at the default transparency, the bits of a mode computed by `OR` too. -/
+elab "check_acts_close" : tactic => do
+  let t ← withMainContext do Meta.whnfR (← instantiateMVars (← (← getMainGoal).getType))
+  if t.isAppOf ``Acts then evalTactic (← `(tactic| acts_close)) else evalTactic (← `(tactic| safe_acts_close))
 
 end TvmLean
 
@@ -472,6 +496,22 @@ register_option check.progress : Bool := {
     (`/dev/stderr`) as it goes: the paths open, the code position, the time"
 }
 
+/-- The time the parts of the steps took (`timed`): the count and the nanoseconds of each. -/
+initialize partTimes : IO.Ref (Std.HashMap String (Nat × Nat)) ← IO.mkRef {}
+
+/-- `m`, its time added to that of the part `part` (`partTimes`), which `check_paths` reports at its end
+with `check.progress`. -/
+def timed {m : Type → Type} [Monad m] [MonadLiftT BaseIO m] {α : Type} (part : String) (x : m α) : m α := do
+  let t0 ← (IO.monoNanosNow : BaseIO Nat)
+  let r ← x
+  let dt := (← (IO.monoNanosNow : BaseIO Nat)) - t0
+  -- `CONTRACT_CHECK_SLOW=MS`: every part that took longer said on the checker's output
+  if let some ms := ((← (IO.getEnv "CONTRACT_CHECK_SLOW" : BaseIO _)).bind (·.toNat?)) then
+    if dt ≥ ms * 1000000 then
+      discard <| ((IO.eprintln s!"[check]   slow: {part}, {dt / 1000000} ms").toBaseIO : BaseIO _)
+  (partTimes.modify fun t => t.alter part fun v => some (((v.getD (0, 0)).1 + 1, (v.getD (0, 0)).2 + dt)) : BaseIO Unit)
+  return r
+
 /-! ## Taking the invariant apart -/
 
 /-- The hypothesis `h` with its type's head definition unfolded if it is one of `names`. -/
@@ -483,11 +523,13 @@ def unfoldHead? (ty : Expr) (names : Array Name) : MetaM (Option Expr) := do
   return some ty'.headBeta
 
 /-- One step of taking the hypotheses apart: a hypothesis `∃`/`∧` split, an equation of a variable
-substituted, `some a = some b` made `a = b`, a definition of `names` unfolded. -/
+substituted, `some a = some b` made `a = b`, a definition of `names` unfolded. What is known of the state a `COMMIT`
+committed (`hcommitted`: that it was shown good) stays as it is: the steps look for it as a whole (`goodState`), and
+its parts, the cases of the invariant for data not known any more (`generalizeData`), are of no use to the path. -/
 def destructStep (g : MVarId) (names : Array Name) (skip : Array FVarId) : MetaM (Option MVarId) :=
   g.withContext do
   for d in (← getLCtx) do
-    if d.isImplementationDetail || skip.contains d.fvarId then continue
+    if d.isImplementationDetail || skip.contains d.fvarId || d.userName.eraseMacroScopes == `hcommitted then continue
     let ty ← instantiateMVars d.type
     unless ← isProp ty do continue
     if let some ty' ← unfoldHead? ty names then
@@ -517,18 +559,33 @@ def destructStep (g : MVarId) (names : Array Name) (skip : Array FVarId) : MetaM
       return some (← g.clear d.fvarId)
   return none
 
+/-- Whether `c` is a definition of the module being checked: one of the invariant's file. -/
+def isUserDef (env : Environment) (c : Name) : Bool :=
+  (env.getModuleIdxFor? c).isNone && (env.find? c matches some (.defnInfo _))
+
 /-- The hypotheses of a loop invariant of the user taken apart (`destructStep`, the definitions of
-`names` unfolded): an entry `x = Value.int (.num n)` substituted, so that the run reads it; a
+`names` and the predicates of the invariant's file unfolded): an entry `x = Value.int (.num n)` substituted, so that the run reads it; a
 disjunction among the hypotheses not in `old` split into its cases (a goal each). -/
 def destructUser (g : MVarId) (names : Array Name) (old : Array FVarId) :
     (fuel : Nat := 16) → MetaM (List MVarId)
   | 0 => pure [g]
   | fuel + 1 => do
     let mut g := g
+    let mut names := names
     for _ in [0:500] do
       match ← destructStep g names #[] with
       | some g' => g := g'
-      | none => break
+      | none =>
+        -- a predicate of the invariant's file on what the loop may change (`Queries (some c)`)
+        let more ← g.withContext do
+          let mut more := #[]
+          for d in ← getLCtx do
+            if d.isImplementationDetail || old.contains d.fvarId then continue
+            let .const c _ := (← instantiateMVars d.type).getAppFn | continue
+            if isUserDef (← getEnv) c && !names.contains c && (← isProp d.type) then more := more.push c
+          return more
+        if more.isEmpty then break
+        names := names ++ more
     let orH ← g.withContext do
       let mut r : Option FVarId := none
       for d in ← getLCtx do
@@ -543,76 +600,6 @@ def destructUser (g : MVarId) (names : Array Name) (old : Array FVarId) :
     for sg in subs do
       out := out ++ (← destructUser sg.mvarId names old fuel)
     return out
-
-/-! ## The position in the code -/
-
-/-- A cell of the code written `C.refs[i]!.refs[j]!...`: the constant `C` and the path `[i, j, ...]`
-(at most `depth` references deep). -/
-def cellPath? (e : Expr) : (depth : Nat := 64) → MetaM (Option (Name × List Nat))
-  | 0 => pure none
-  | depth + 1 => do
-    if let .const n _ := e then return some (n, [])
-    if e.isAppOfArity ``getElem! 8 then
-      let xs := e.getArg! 6
-      let i ← whnfR (e.getArg! 7)
-      let some k := i.rawNatLit? <|> i.nat? | return none
-      if xs.isAppOfArity ``Cell.refs 1 then
-        let some (n, p) ← cellPath? xs.appArg! depth | return none
-        return some (n, p ++ [k])
-    return none
-
-/-- The tag of a goal that notes the code position `(root, path, bit, refs)` of the step. -/
-def posTag (root : String) (path : List Nat) (bit refs : Nat) : Name :=
-  Name.mkStr (Name.mkStr .anonymous "vmpos") s!"{root}|{",".intercalate (path.map toString)}|{bit}|{refs}"
-
-/-- `check_mark_pos`: notes in the goal's tag the code position the run in the goal is about to
-run (the current continuation's slice), for the report of a path that is not proved. -/
-elab "check_mark_pos" : tactic => withMainContext do
-  let g ← getMainGoal
-  let some st := Exec.runState? (← instantiateMVars (← g.getType)) | return
-  let cc ← whnfCore (← whnfR (← mkAppM ``VmState.cc #[st]))
-  unless cc.isAppOfArity ``Continuation.ordinary 4 do return
-  let code ← whnfR (cc.getArg! 0)
-  unless code.isAppOfArity ``Slice.mk 3 do return
-  let bit ← whnfR (code.getArg! 1)
-  let refs ← whnfR (code.getArg! 2)
-  let some b := bit.rawNatLit? <|> bit.nat? | return
-  let some r := refs.rawNatLit? <|> refs.nat? | return
-  match ← cellPath? (code.getArg! 0) with
-  | some (root, path) => g.setTag (posTag (toString root) path b r)
-  | none => g.setTag (posTag "_" [] b r)
-
-/-- The code position noted in a tag (`posTag`), described: the cell, the bit and the instruction
-there. -/
-def describePos (tag : Name) : MetaM String := do
-  let comps := tag.components.filterMap fun c =>
-    match c with
-    | .str _ s => if s.contains '|' then some s else none
-    | _ => none
-  let some s := comps.getLast? | return "(unknown)"
-  let parts := s.splitOn "|"
-  let [rootS, pathS, bitS, refsS] := parts | return s
-  let path := (pathS.splitOn ",").filterMap String.toNat?
-  let some bit := bitS.toNat? | return s
-  let some refs := refsS.toNat? | return s
-  if rootS == "_" then
-    return s!"a cell of a continuation the code built (PUSHCONT), bit {bit}"
-  let root := rootS.toName
-  let cellDesc := rootS ++ String.join (path.map fun k => s!".refs[{k}]!")
-  let mut instr := ""
-  try
-    let mut e := mkConst root
-    for k in path do
-      e ← mkAppOptM ``getElem! #[none, none, none, none, none, none, ← mkAppM ``Cell.refs #[e], mkNatLit k]
-    let sl ← Exec.evalSlice (mkApp3 (mkConst ``Slice.mk) e (mkNatLit bit) (mkNatLit refs))
-    if sl.bitsRemaining == 0 then
-      instr := if sl.refsRemaining == 0 then "the implicit RET at the end of the cell" else "the implicit JMPREF"
-    else
-      match decodeCp0WithBits sl with
-      | .ok (i, _, _) => instr := toString i
-      | .error _ => instr := "(no instruction decodes there)"
-  catch _ => pure ()
-  return s!"cell {cellDesc}, bit {bit}: {instr}"
 
 /-! ## The run -/
 
@@ -730,12 +717,25 @@ def rewriteIte (g : MVarId) (t e : Expr) (h : Expr) (pos : Bool) : MetaM MVarId 
   return g'.mvarId!
 
 /-- `check_split`: `vm_split` (TvmLean/Proofs/Exec/Tactic.lean) for an `if` of the goal by `rewriteIte`
-instead of `split` and `simp`, whose time grows with the whole goal: the condition decided by linear
+instead of `split` and `simp`, whose time grows with the whole goal: the condition decided by the
+hypotheses as they stand (`decideByHyps`, TvmLean/Proofs/Check/Conds.lean), else by linear
 arithmetic from the context (`assertByOmega?`, with the bounds of the load gas), or the goal split
 on it (`byCasesDec` with the `if`'s own instance), each branch with its hypothesis `h`; a check of
 the gas split at once, its condition not kept. A `match`, or a condition made of `True` and
 `False`, by `vm_split`. -/
 elab "check_split" : tactic => do
+  -- a condition the path has decided already
+  let decided ← withMainContext do
+    let g ← getMainGoal
+    let t ← instantiateMVars (← g.getType)
+    let some e ← findSplit? t | throwError "check_split: no `if` or `match` to split"
+    unless e.isAppOfArity ``ite 5 || e.isAppOfArity ``dite 5 do return false
+    let c := e.getArg! 1
+    unless c.hasFVar do return false
+    let some (b, h) ← decideByHyps c | return false
+    replaceMainGoal [← rewriteIte g t e h b]
+    return true
+  if decided then return
   evalTactic (← `(tactic| vm_load_bounds))
   withMainContext do
   let g ← getMainGoal
@@ -773,13 +773,17 @@ elab "check_split" : tactic => do
     return
   -- the numbers of exceptions the run does not know are in `0..15` (`excnoBounds`)
   let g ← excnoBounds g c
-  if let some (h, g') ← Exec.assertByOmega? g (mkNot c) then
-    let g'' ← g'.withContext (rewriteIte g' t e (mkFVar h) false)
-    replaceMainGoal [← g''.tryClear h]
-    return
-  if let some (h, g') ← Exec.assertByOmega? g c then
-    let g'' ← g'.withContext (rewriteIte g' t e (mkFVar h) true)
-    replaceMainGoal [← g''.tryClear h]
+  -- decided by a hypothesis, or by linear arithmetic from the hypotheses linked with it and the bounds of the
+  -- numbers read from bits in it (`omega` with the whole context, twice for each split, takes most of a split)
+  let decided? ← g.withContext do
+    if let some d ← decideByHyps c then return some d
+    unless (c.find? fun x => isArith x 1).isSome do return none
+    let more := (← Exec.readBitsBounds c).map (·.1)
+    if let some h ← omegaLinked? (mkNot c) more then return some (false, h)
+    if let some h ← omegaLinked? c more then return some (true, h)
+    return none
+  if let some (b, h) := decided? then
+    replaceMainGoal [← g.withContext (rewriteIte g t e h b)]
     return
   let (sPos, sNeg) ← g.byCasesDec c (e.getArg! 2) `h
   let gPos ← sPos.mvarId.withContext (rewriteIte sPos.mvarId t e (mkFVar sPos.fvarId) true)
@@ -797,6 +801,21 @@ TvmLean/Proofs/Check/Framed.lean: instructions on cells the run does not know), 
 `check_one_step`; none here (it fails). -/
 syntax "check_extra_step" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
 
+/-- `check_fast_step [hints]`: the step of the run by the specification of its instruction and one theorem
+for the rest of it (its elaborator: TvmLean/Proofs/Check/FastStep.lean; it fails without that module,
+and `check_step` takes the step). -/
+syntax (name := checkFastStep) "check_fast_step" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
+
+/-- `check_rule_close [hints]`: closes the rules on the transaction at the end of a path (`commitPath`,
+`RunsRule`), or leaves the parts it does not show, their tags the names of the rules (its elaborator:
+TvmLean/Proofs/Check/Rules.lean). -/
+syntax (name := checkRuleClose) "check_rule_close" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
+
+/-- `check_data_close [hints]`: one more way to close a part of the data that `closeData` left, tried in a run with
+rules only (`commitPath`; its elaborator, a theorem among the hints with its hypotheses from the path:
+TvmLean/Proofs/Check/Rules.lean). -/
+syntax (name := checkDataClose) "check_data_close" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
+
 /-- A loop invariant of the user: the number `k` of top stack entries it is about and the property
 `P` of them (`check_loop_user`, TvmLean/Proofs/Check/Loops.lean). -/
 syntax checkLoopInv := " (" &"loop" num " := " term ")"
@@ -806,9 +825,20 @@ that holds at the loop head, else that of `check_loop` (its elaborator: TvmLean/
 syntax (name := checkLoopAny) "check_loop_any" " [" Lean.Parser.Tactic.simpArg,* "]" (checkLoopInv)* :
   tactic
 
+/-- `check_loop_given [hints] (loop k := P)*`: the loop rule with the first loop invariant of the user that
+holds at the loop head; fails if none does (TvmLean/Proofs/Check/Loops.lean). -/
+syntax (name := checkLoopGiven) "check_loop_given" " [" Lean.Parser.Tactic.simpArg,* "]" (checkLoopInv)* :
+  tactic
+
 /-- `check_loop_close_user [hints]`: a path back at the head of a loop with an invariant of the user
 closed by the loop's hypothesis (its elaborator: TvmLean/Proofs/Check/Loops.lean). -/
 syntax (name := checkLoopCloseUser) "check_loop_close_user" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
+
+/-- Fails unless the run in the goal is at a loop head (`VmState.atLoopHead`, where
+`vm_not_at_loop_head` fails). The loop rule applies to any state (its invariant says of the state only
+what an iteration may change), so without this a step that failed for any reason would go on from
+the rule's arbitrary top stack entry, and the path be reported far from the step that failed. -/
+macro "check_at_loop_head" : tactic => `(tactic| (vm_has_run; fail_if_success vm_not_at_loop_head))
 
 /-- `check_one_step [hints] (loop k := P)*`: one step of the exploration of the paths of a run: the
 steps other modules add (`check_extra_step`), the loads of cells the run does not know replaced by
@@ -826,12 +856,13 @@ macro_rules
       | check_havoc
       | check_step_finish
       | (check_split <;> (try vm_prune_cheap) <;> (try check_dict_facts))
+      | check_fast_step [$args,*]
       | (vm_not_at_loop_head; check_mark_pos; check_step [$args,*])
       | (vm_not_at_loop_head; vm_fuel <;> try simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt])
       | (vm_has_run; check_step_simp [$args,*])
       | check_loop_close
       | check_loop_close_user [$args,*]
-      | (vm_has_run; check_mark_pos; (first | check_loop_any [$args,*] $loops* | check_loop) <;>
+      | (check_at_loop_head; check_mark_pos; (first | check_loop_any [$args,*] $loops* | check_loop) <;>
           first
             | (simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt]; done)
             | simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt]
@@ -845,10 +876,13 @@ macro_rules
 
 /-! ## The ends of the paths -/
 
-/-- The parts of `Keeps P r` (or `KeepsActs P A r`): `P` and `r`. -/
+/-- The parts of `Keeps P r` (or `KeepsActs P A r`, `MapsTo κ Q r`, `PaysIf A r`): `P` (or `Q`, `A`) and `r`. -/
 def keepsParts? (t : Expr) : MetaM (Option (Expr × Expr)) := do
-  let t ← instantiateMVars t
+  -- (after the cases of a value the goal may be a function applied to the case's equations)
+  let t := (← instantiateMVars t).consumeMData.headBeta
   if t.isAppOfArity ``KeepsActs 3 then return some (t.getArg! 0, t.getArg! 2)
+  if t.isAppOfArity ``MapsTo 3 then return some (t.getArg! 1, t.getArg! 2)
+  if t.isAppOfArity `TvmLean.Check.PaysIf 2 then return some (t.getArg! 0, t.getArg! 1)
   unless t.isAppOfArity ``Keeps 2 do return none
   return some (t.getArg! 0, t.getArg! 1)
 
@@ -946,6 +980,20 @@ def checkExists (g : MVarId) : (depth : Nat := 256) → MetaM (List MVarId)
         g.assign (← mkEqRefl a)
         return []
       s.restore
+      -- the bits or references of a cell found on the way (a cell inside the data)
+      if let some (x, h) ← cellPart? a then
+        let g' ← mkFreshExprSyntheticOpaqueMVar (← mkEq x b) (← g.getTag)
+        g.assign (← mkEqTrans h g')
+        return ← checkExists g'.mvarId! depth
+      -- two concatenations: part by part, an unknown rest what is left (`appendMatch`)
+      -- (or a field alone that may be there or not)
+      if b.isAppOfArity ``HAppend.hAppend 6 || b.isAppOfArity ``Layout.Field.enc 1 || b.isAppOfArity ``Layout.Field.refs 1 then
+        if let some pf ← observing? (do
+            let some pf ← appendMatch (← reduceCtorProjs a) (← reduceCtorProjs b) | failure
+            pure pf) then
+          g.assign (← mkExpectedTypeHint pf ty)
+          return []
+        s.restore
     return [g]
 where
   /-- No part left is an equation of data (of a type other than `Nat`, `Int`, `Bool`): the case
@@ -978,6 +1026,10 @@ where
       | _ => none
     | _ => none
 
+/-- What `ran_rule` (TvmLean/Proofs/Check/Rules.lean) tells the run of its environment: no condition of a path,
+not printed. -/
+def envFacts : Array Name := #[`TvmLean.Tx.Env.Params, `TvmLean.Tx.IntHeader, `TvmLean.Tx.ExtHeader]
+
 /-- The hypotheses of the path, printed. -/
 def pathCondition (g : MVarId) : MetaM (Array String) := g.withContext do
   let lctx ← getLCtx
@@ -994,6 +1046,7 @@ def pathCondition (g : MVarId) : MetaM (Array String) := g.withContext do
     let ty ← instantiateMVars d.type
     unless ← isProp ty do continue
     if d.userName == `ih then continue
+    if envFacts.any (ty.isAppOf ·) then continue
     if (ty.find? fun x => x.isFVar && gasVars.contains x.fvarId! ||
         x.isAppOf ``cellLoadGas || x.isAppOf ``GasLimits.gasRemaining).isSome then
       gas := gas + 1
@@ -1015,22 +1068,9 @@ def stuckAt (t : Expr) : MetaM (Option String) := do
   let cc ← whnfCore (← whnfR (← mkAppM ``VmState.cc #[st]))
   let mut out := ""
   if cc.isAppOfArity ``Continuation.ordinary 4 then
-    let code ← whnfR (cc.getArg! 0)
-    if Exec.isClosed code then
-      try
-        let sl ← Exec.evalSlice code
-        let instr :=
-          if sl.bitsRemaining == 0 then
-            if sl.refsRemaining == 0 then "the implicit RET at the end of the cell" else "the implicit JMPREF"
-          else match decodeCp0WithBits sl with
-            | .ok (i, _, _) => toString i
-            | .error _ => "(no instruction decodes there)"
-        let cellS ← match ← cellPath? (code.getArg! 0) with
-          | some (root, path) => pure s!"cell {root}{String.join (path.map fun k => s!".refs[{k}]!")}"
-          | none => pure "a cell the code built (PUSHCONT)"
-        out := s!"{cellS}, bit {sl.bitPos}: {instr}"
-      catch _ => out := "an ordinary continuation"
-    else out := "an ordinary continuation on code that is not known"
+    match ← observing? (runPlace? t) with
+    | some (some tag) => out := ← describePos tag
+    | _ => out := "an ordinary continuation on code that is not known"
   else if let .const n _ := cc.getAppFn then
     out := s!"the continuation {n}"
   if let some i := t.find? (·.isAppOfArity ``execInstr 1) then
@@ -1047,18 +1087,28 @@ def report (g : MVarId) (what : String) (ec : Option Expr) (left : List MVarId) 
     | some e => pure (toString (← ppExpr e))
     | none => pure "-"
   let mut goals : Array String := #[]
+  let known := (← g.getDecl).lctx
   for g' in left do
     let s := toString (← g'.withContext (ppExpr (← instantiateMVars (← g'.getType))))
+    -- the hypotheses of the part itself (those of a rule: `external → …`)
+    let given ← g'.withContext do
+      let mut out : Array String := #[]
+      for d in ← getLCtx do
+        if d.isImplementationDetail || known.contains d.fvarId then continue
+        let ty ← instantiateMVars d.type
+        if ← isProp ty then out := out.push ((toString (← ppExpr ty)).take 400)
+      return out
+    let s := if given.isEmpty then s else s!"{s}\n(given {", ".intercalate given.toList})"
     goals := goals.push ((if s.length > 2000 then (s.take 2000) ++ " …" else s).replace "\n" "\n        ")
   let condS := "\n".intercalate (cond.toList.map ("      " ++ ·))
   let goalS := "\n".intercalate (goals.toList.map ("      ⊢ " ++ ·))
   return m!"  path: {what}\n    last step at: {pos}\n    exit code: {ecS}\n    path condition:\n{condS}\n    goal left:\n{goalS}"
 
-/-- Runs the tactic `tac` on the goal `g`: the goals it leaves, or `none` if it fails (or uses more
-than `hb` thousand heartbeats, when `hb` is not 0, or logs an error: `done` with goals left logs them
-and aborts, which `Tactic.run` takes for success). On failure nothing of the attempt is kept, its
-messages neither. -/
-def tryTac (g : MVarId) (tac : TSyntax `tactic) (hb : Nat := 0) : TacticM (Option (List MVarId)) := do
+/-- Runs the tactic `tac` on the goal `g`: the goals it leaves, or, if it fails, whether it ran out of
+the `hb` thousand heartbeats it may use (`hb` not 0). It fails too when it logs an error: `done` with
+goals left logs them and aborts, which `Tactic.run` takes for success. On failure nothing of the
+attempt is kept, its messages neither. -/
+def tryTacE (g : MVarId) (tac : TSyntax `tactic) (hb : Nat := 0) : TacticM (Except Bool (List MVarId)) := do
   let s ← saveState
   let n0 := (← Core.getMessageLog).toList.length
   -- a run out of heartbeats is a failure of `tac` too
@@ -1070,11 +1120,29 @@ def tryTac (g : MVarId) (tac : TSyntax `tactic) (hb : Nat := 0) : TacticM (Optio
       let msgs := (← Core.getMessageLog).toList
       if (msgs.drop n0).any (·.severity == .error) then
         s.restore
-        return none
-      return some gs)
-    (fun _ => do
+        return .error false
+      return .ok gs)
+    (fun ex => do
       s.restore
-      return none)
+      return .error ex.isMaxHeartbeat)
+
+/-- For each step that looks at the hypotheses only: the context it last found nothing in. -/
+initialize onceKeys : IO.Ref (Std.HashMap Name UInt64) ← IO.mkRef {}
+
+/-- `x`, a step that depends on the hypotheses only, unless it failed in this context already, or in one of which
+hypotheses have been cleared since (a context is told by its last hypothesis: a new one has a new name). -/
+def onceFor (tag : Name) (x : TacticM Unit) : TacticM Unit := withMainContext do
+  let lctx ← getLCtx
+  let key := mixHash (hash lctx.numIndices) (hash (lctx.lastDecl.map (·.fvarId.name)))
+  if (← onceKeys.get).get? tag == some key then throwError "{tag}: nothing new in the context"
+  try x
+  catch ex =>
+    onceKeys.modify (·.insert tag key)
+    throw ex
+
+/-- `tryTacE` without the reason of a failure. -/
+def tryTac (g : MVarId) (tac : TSyntax `tactic) (hb : Nat := 0) : TacticM (Option (List MVarId)) := do
+  return (← tryTacE g tac hb).toOption
 
 /-- Closes `g` by the tactic `tac` (as `tryTac`, within `hb` thousand heartbeats) with its proof
 checked by the kernel at once, as an auxiliary theorem (`mkAuxTheorem`, not in parallel): a proof the
@@ -1099,13 +1167,19 @@ def closeChecked (g : MVarId) (tac : TSyntax `tactic) (hb : Nat) : TacticM Bool 
     s.restore
     return false
 
+/-- A dictionary emptied (a delete of its last key). -/
+@[check_close] theorem wf_none (n : Nat) : Dict.WF none n = True := eq_true (Dict.WF.empty n)
+
 /-- A property `gP` of data the run built (`P (some c4)`, its head definition unfolded): normalized
 by `simp only` with the hints and the lemmas of builders and bits, its witnesses found by
 unification (`checkExists`), the rest by `rfl`, `assumption`, `omega` (first with the hypotheses that
 share a term with the goal only, `check_omega_rel`), `decide`, `simp only` with the hints, an
 implication by `intros` and `rfl`, `assumption` or `omega`, each within a budget of heartbeats and
-its proof checked by the kernel at once (`closeChecked`). The parts left (none: shown). -/
-def closeData (gP : MVarId) (args : Array Syntax) : TacticM (List MVarId) := do
+its proof checked by the kernel at once (`closeChecked`). The parts left (none: shown). A part that is a
+predicate of the invariant's file is unfolded and shown by `again` (`closeData`). Without `deep` nothing is
+tried at the default transparency: on a part that is not shown it takes most of the time. -/
+def closeDataWith (again : Option (MVarId → TacticM (List MVarId))) (gP : MVarId) (args : Array Syntax)
+    (deep : Bool := true) : TacticM (List MVarId) := do
   let sargs : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Parser.Tactic.simpErase,
     `Lean.Parser.Tactic.simpLemma] "," := ⟨args⟩
   let simpTac ← `(tactic| simp only [Builder.finalize, Builder.storeBits, Builder.empty,
@@ -1133,15 +1207,29 @@ def closeData (gP : MVarId) (args : Array Syntax) : TacticM (List MVarId) := do
         ← `(tactic| exact VM.bitsToNat_readBits_lt _ _),
         ← `(tactic| check_omega_rel), ← `(tactic| (dsimp only; check_omega_rel)),
         ← `(tactic| omega), ← `(tactic| (dsimp only; omega)), ← `(tactic| decide),
-        ← `(tactic| (simp only [check_close, $sargs,*]; done)),
+        ← `(tactic| (simp only [check_close, $sargs,*] <;> first | with_reducible assumption | check_omega_rel | omega)),
         ← `(tactic| (dsimp only; simp only [check_close, $sargs,*]; omega)),
         -- an implication (`d0.active = true → d.active = true` of a field set or kept)
         ← `(tactic| (intros; first | with_reducible rfl | with_reducible assumption | omega)),
-        ← `(tactic| assumption), ← `(tactic| (intros; assumption))]
+        -- one whose condition is false of the data set (`some root = none → flag = -1`)
+        ← `(tactic| (intro h; cases h; done))]
+      let last : Array (TSyntax `tactic) := #[← `(tactic| assumption), ← `(tactic| (intros; assumption))]
+      let closers := if deep then closers ++ last else closers
       let mut closed := false
       for c in closers do
         if closed then break
         if ← closeChecked g'' c 50000 then closed := true
+      -- a predicate of the invariant's file (`Queries queries`): what its definition says
+      if let (false, some again) := (closed, again) then
+        let ty ← instantiateMVars (← g''.getType)
+        if let .const c _ := ty.getAppFn then
+          if isUserDef (← getEnv) c then
+            if let some ty' ← unfoldDefinition? ty then
+              let s ← saveState
+              let gs' ← again (← g''.replaceTargetDefEq ty'.headBeta)
+              if gs'.isEmpty then closed := true
+              else
+                s.restore
       unless closed do
         -- reported with the projections of the witnesses reduced
         match ← tryTac g'' (← `(tactic| dsimp only)) 50000 with
@@ -1149,10 +1237,67 @@ def closeData (gP : MVarId) (args : Array Syntax) : TacticM (List MVarId) := do
         | none => left := left ++ [g'']
   return left
 
+/-- A property `gP` of data the run built (`closeDataWith`), the predicates of the invariant's file in it unfolded
+up to `depth` times. -/
+def closeData (gP : MVarId) (args : Array Syntax) (depth : Nat := 4) (deep : Bool := true) : TacticM (List MVarId) :=
+  match depth with
+  | 0 => closeDataWith none gP args deep
+  | depth + 1 => closeDataWith (some fun g => closeData g args depth deep) gP args deep
+
+/-- Shows `gP`, made of `∃` and `∧`, by the hypotheses as they stand: the data of a path that did not
+touch it satisfies the invariant because it did before. The witnesses are what unifies (at reducible
+transparency); nothing is unfolded or simplified. Whether it did (nothing kept if not). -/
+def closeByHyps (gP : MVarId) : MetaM Bool := do
+  let s ← saveState
+  let rec split (g : MVarId) : (depth : Nat) → MetaM (Array MVarId)
+    | 0 => return #[g]
+    | depth + 1 => g.withContext do
+      let ty ← whnfR (← instantiateMVars (← g.getType))
+      if ty.isAppOfArity ``Exists 2 then
+        let α := ty.getArg! 0
+        let w ← mkFreshExprMVar α
+        let g' ← mkFreshExprSyntheticOpaqueMVar (mkApp (ty.getArg! 1) w).headBeta (← g.getTag)
+        g.assign (mkAppN (mkConst ``Exists.intro [← getLevel α]) #[α, ty.getArg! 1, w, g'])
+        return ← split g'.mvarId! depth
+      if ty.isAppOfArity ``And 2 then
+        let a ← mkFreshExprSyntheticOpaqueMVar (ty.getArg! 0) (← g.getTag)
+        let b ← mkFreshExprSyntheticOpaqueMVar (ty.getArg! 1) (← g.getTag)
+        g.assign (mkApp4 (mkConst ``And.intro) (ty.getArg! 0) (ty.getArg! 1) a b)
+        return (← split a.mvarId! depth) ++ (← split b.mvarId! depth)
+      return #[g]
+  for g in ← split gP 256 do
+    let ok ← g.withContext do
+      let ty ← instantiateMVars (← g.getType)
+      for d in ← getLCtx do
+        if d.isImplementationDetail then continue
+        if ← withReducible (isDefEq ty d.type) then
+          g.assign d.toExpr
+          return true
+      return false
+    unless ok do
+      s.restore
+      return false
+  unless (← instantiateMVars (mkMVar gP)).hasExprMVar do return true
+  s.restore
+  return false
+
+/-- With the option `check.progress`: the line `s` to the process's standard error itself
+(`/dev/stderr`), which the elaborator does not capture as it does `IO.getStderr` for the messages of
+a command: seen as the run goes. -/
+def progressLine (s : String) : CoreM Unit := do
+  if check.progress.get (← getOptions) then
+    let h ← IO.FS.Handle.mk "/dev/stderr" .append
+    h.putStrLn s!"[check] {s}"
+    h.flush
+
 /-- The goal `X → P (some c4) ∧ SafeActs c5` of a path that commits (`X` its exit or `COMMIT`): `c5`
 by `safe_acts_close`; `P` unfolded and shown by `closeData`. The report if a part is left. -/
 def commitPath (g : MVarId) (args : Array Syntax) (what : String)
     (ec : Option Expr) : TacticM (Option MessageData) := do
+  let t0 ← IO.monoMsNow
+  -- with `check.debug`: the parts of the end shown so far, and when
+  let mark (what : String) : TacticM Unit := do
+    if check.debug.get (← getOptions) then progressLine s!"  commit: {what} ({(← IO.monoMsNow) - t0} ms)"
   let (_, g) ← g.intro1
   -- the registers after a jump counted (`VmState.countJump`, the end of the run) are those before
   let g ← match ← tryTac g (← `(tactic| simp only [countJump_regs, countJump_cstate])) 20000 with
@@ -1164,6 +1309,8 @@ def commitPath (g : MVarId) (args : Array Syntax) (what : String)
   let .app P a1 := a | return some (← report g what ec [g])
   let x := a1.appArg!
   let x' ← projTerm x
+  -- beside the action list, the rules on the transaction (`RunsRule`): `A c5 ∧ R e data c4 c5`
+  let (b, rule?) := if b.isAppOfArity ``And 2 then (b.getArg! 0, some (b.getArg! 1)) else (b, none)
   -- the predicate of the action list: `SafeActs`, or that of `KeepsActs` (`Acts K`)
   let .app A y := b | return some (← report g what ec [g])
   let y' ← projTerm y
@@ -1172,17 +1319,29 @@ def commitPath (g : MVarId) (args : Array Syntax) (what : String)
   let pb := mkApp A y'
   let gA ← mkFreshExprSyntheticOpaqueMVar pa tag
   let gB ← mkFreshExprSyntheticOpaqueMVar pb tag
-  g.assign (← mkAppM ``And.intro #[gA, gB])
+  let gR? ← rule?.mapM fun r => do mkFreshExprSyntheticOpaqueMVar (← reduceProjCtors r) tag
+  g.assign (← mkAppM ``And.intro #[gA, ← match gR? with
+    | some gR => mkAppM ``And.intro #[gB, gR]
+    | none => pure gB])
+  mark "the parts stated"
   -- the action list; what it leaves (the condition `K` on the code of a `SETCODE` of `Acts K`) is
   -- closed as the data is
   let ks ← match ← tryTac gB.mvarId! (← `(tactic| check_acts_close)) 200000 with
     | some ks => pure ks
     | none => return some (← report g (what ++ (if A.isConstOf ``SafeActs then
-        ": the action list is not made of SENDRAWMSG and RAWRESERVE actions"
-        else ": the action list is not made of the actions allowed")) ec [gB.mvarId!])
+        ": the action list is not shown to be made of SENDRAWMSG and RAWRESERVE actions"
+        else ": the action list is not shown to be made of the actions allowed")) ec [gB.mvarId!])
+  mark "the action list"
   -- the data
   let mut gP := gA.mvarId!
   let pTy ← instantiateMVars (← gP.getType)
+  -- (the data of a `COMMIT` before, known good)
+  if ks.isEmpty && gR?.isNone then
+    for d in ← getLCtx do
+      let hTy ← instantiateMVars d.type
+      if hTy.isAppOfArity ``And 2 && hTy.getArg! 0 == pTy then
+        gP.assign (← mkAppM ``And.left #[d.toExpr])
+        return none
   if let .const n _ := pTy.getAppFn then
     unless n == ``Exists || n == ``And || n == ``Eq do
       if let some pTy' ← unfoldDefinition? pTy then
@@ -1209,18 +1368,49 @@ def commitPath (g : MVarId) (args : Array Syntax) (what : String)
         gls[i]!.assign (← mkAppM ``And.left #[rest])
         rest ← mkAppM ``And.right #[rest]
     gP := gC.mvarId!
-  let left ← closeData gP args
-  if left.isEmpty then return none
-  return some (← report g (what ++ ": the data left does not satisfy the invariant") ec left)
+  let sargs : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Parser.Tactic.simpErase,
+    `Lean.Parser.Tactic.simpLemma] "," := ⟨args⟩
+  let mut left : List MVarId := []
+  unless ← closeByHyps gP do left ← closeData gP args
+  if gR?.isSome && !left.isEmpty then
+    let hintTac ← `(tactic| check_data_close [$sargs,*])
+    left ← left.filterM fun h => return (← tryTac h hintTac 200000) != some []
+  unless left.isEmpty do
+    return some (← report g (what ++ ": the data left is not shown to satisfy it") ec left)
+  -- the rules, by `check_rule_close`: what it leaves is reported, each rule by the name in its goal's tag
+  let some gR := gR? | return none
+  mark "the data"
+  let unshown ← match ← tryTac gR.mvarId! (← `(tactic| check_rule_close [$sargs,*])) with
+    | some gs => pure gs
+    | none => pure [gR.mvarId!]
+  if unshown.isEmpty then return none
+  let names ← unshown.mapM fun h => do return (← h.getTag).eraseMacroScopes.componentsRev.headD `rule |>.toString
+  return some (← report g (what ++ s!": the rule {", ".intercalate names.eraseDups} is not shown") ec unshown)
 
-/-- The end of a path, `Keeps P r`: closed, or the report of what is left. -/
-def closeLeaf (g : MVarId) (args : Array Syntax) :
+/-! The three kinds of reports (`tools/contract-check` counts them): a path that a budget stopped, a
+path whose next step no rule takes, a path run to its end where the invariant is not shown. The first
+two say nothing about the invariant; the third one too is no proof that it fails (the closers may be
+too weak), but the place to look. -/
+
+/-- The report of a path a budget stopped begins with this. -/
+def stoppedByBudget : String := "stopped by a budget: "
+
+/-- The report of a path whose next step no rule takes begins with this. -/
+def stoppedNoRule : String := "stopped, no rule takes the next step "
+
+/-- The report of a path that ran to its end begins with this. -/
+def notShown : String := "the invariant is not shown at the end of this path: "
+
+/-- The end of a path, `Keeps P r`: closed, or the report of what is left. `stop`: the budget that
+stopped the path before its end, if one did. -/
+def closeLeaf (g : MVarId) (args : Array Syntax) (stop : Option String := none) :
     TacticM (Option MessageData) := g.withContext do
-  let t ← instantiateMVars (← g.getType)
+  let t := (← instantiateMVars (← g.getType)).consumeMData.headBeta
   if (t.find? fun x => x.isAppOfArity ``VmState.runWith 3 || x.isAppOfArity ``VmState.runCont 3).isSome then
-    return some (← report g "the run does not reach its end (an instruction without a specification, \
-      a recursion, a loop it cannot close, an unknown it cannot split on, a step longer than \
-      `check.stepHeartbeats`, the steps of `check.maxSteps` used up)" none [g])
+    -- a path a budget stopped: where, and its condition (its goal, a run in the middle, says no more)
+    if let some b := stop then return some (← report g (stoppedByBudget ++ b) none [])
+    return some (← report g (stoppedNoRule ++ "(an instruction without a specification, a recursion, \
+      a loop it cannot close, an unknown it cannot split on)") none [g])
   let some (_, r) ← keepsParts? t | return some (← report g "not the end of a run" none [g])
   let acts := t.isAppOfArity ``KeepsActs 3
   let (lemma, ec?) :=
@@ -1238,33 +1428,44 @@ def closeLeaf (g : MVarId) (args : Array Syntax) :
   let some h1 := gs[0]? | return none
   match ← tryTac h1 (← `(tactic| (intro hcm; exact absurd hcm Bool.false_ne_true))) with
   | some [] => pure ()
-  | _ => if let some m ← commitPath h1 args "a state committed by COMMIT" ec? then return some m
+  | _ => if let some m ← commitPath h1 args (notShown ++ "a state committed by COMMIT") ec? then return some m
   let some h2 := gs[1]? | return none
   match ← tryTac h2 (← `(tactic| (intro hex; exfalso; revert hex; decide))) 20000 with
   | some [] => return none
-  | _ => commitPath h2 args "a normal exit (the data and actions are committed)" ec?
+  | _ => commitPath h2 args (notShown ++ "a normal exit (the data and actions are committed)") ec?
 
-/-- With the option `check.progress`: the line `s` to the process's standard error itself
-(`/dev/stderr`), which the elaborator does not capture as it does `IO.getStderr` for the messages of
-a command: seen as the run goes. -/
-def progressLine (s : String) : CoreM Unit := do
-  if check.progress.get (← getOptions) then
-    let h ← IO.FS.Handle.mk "/dev/stderr" .append
-    h.putStrLn s!"[check] {s}"
-    h.flush
+/-- A line for `tools/contract-check` added to the file that the environment variable
+`CONTRACT_CHECK_STATUS` names (nothing without it): the theorem, the time (ms of the monotonic clock)
+and `s`, separated by tabs. The last line says where a run stands that is stopped from outside, and
+the lines of the steps how long each took. -/
+def statusLine (s : String) : TacticM Unit := do
+  let some f ← IO.getEnv "CONTRACT_CHECK_STATUS" | return
+  let thm := (← Term.getDeclName?).getD .anonymous
+  try
+    let h ← IO.FS.Handle.mk f .append
+    h.putStrLn s!"{thm}\t{← IO.monoMsNow}\t{s}"
+  catch _ => pure ()
+
+/-- Whether the time `tools/contract-check` gives the runs is over: the environment variable
+`CONTRACT_CHECK_DEADLINE`, in ms of the monotonic clock (none without it). -/
+def deadlineOver : BaseIO Bool := do
+  let some d := (← IO.getEnv "CONTRACT_CHECK_DEADLINE").bind (·.toNat?) | return false
+  return d < (← IO.monoMsNow)
 
 /-- The end of a path (`closeLeaf`), with what its closers left unassigned (nothing, if they did
 their work) reported. -/
-def finishLeaf (g : MVarId) (args : Array Syntax) : TacticM (Option MessageData) := do
+def finishLeaf (g : MVarId) (args : Array Syntax) (stop : Option String := none) :
+    TacticM (Option MessageData) := do
   let t0 ← IO.monoMsNow
-  let r ← closeLeaf g args
+  let r ← closeLeaf g args stop
   progressLine s!"the end of a path at {← describePos (← g.getTag)}: \
     {if r.isSome then "not closed" else "closed"} in {(← IO.monoMsNow) - t0} ms"
+  -- the report of a path not closed as the run goes: the verdict comes at the end of the run only
+  if let some m := r then
+    if check.progress.get (← getOptions) then progressLine ((← m.toString).take 20000)
   if check.debug.get (← getOptions) then
     logInfo m!"check: the end of a path at {← describePos (← g.getTag)}: \
       {if r.isSome then "not closed" else "closed"}"
-    -- with `check.progress` too, the report of a path not closed as the run goes
-    if let some m := r then progressLine ((← m.toString).take 60000)
   if r.isSome then return r
   let pf ← instantiateMVars (mkMVar g)
   let left ← (← getMVarsNoDelayed pf).filterM fun m => return !(← m.isAssigned)
@@ -1273,7 +1474,7 @@ def finishLeaf (g : MVarId) (args : Array Syntax) : TacticM (Option MessageData)
 
 /-- The failure of `check_paths`/`check_finish` with the reports of the paths not proved. -/
 def throwReports (fails : Array MessageData) : TacticM Unit := do
-  let mut msg := m!"ran_preserves: {fails.size} path(s) where the invariant is not shown"
+  let mut msg := m!"ran_preserves: {fails.size} path(s) not proved"
   for m in fails do msg := msg ++ m!"\n" ++ m
   throwError msg
 
@@ -1323,10 +1524,18 @@ register_option check.cutFuel : Bool := {
   descr := "whether a cut states its run over its fuel as a variable (`check.reuse`)"
 }
 
+register_option check.autoLoop : Bool := {
+  defValue := true
+  descr := "whether `check_paths` finds the invariant of a loop by running its iterations (`exploreLoop`, \
+    TvmLean/Proofs/Check/Tactic.lean); else a loop may change its top stack entry only"
+}
+
 register_option check.stepHeartbeats : Nat := {
-  defValue := 0
+  -- 5 times the longest step measured on the examples (202 000: a step of the jetton wallet)
+  defValue := 1000000
   descr := "the heartbeats (in thousands) one step of `check_paths` (TvmLean/Proofs/Check/Tactic.lean) \
-    may take; a step that takes more ends its path, which is reported where it stands (0: no bound)"
+    may take; a step that takes more ends its path, which is reported where it stands (0: no bound; \
+    `--step-heartbeats` of `tools/contract-check`)"
 }
 
 register_option check.maxSteps : Nat := {
@@ -1360,7 +1569,7 @@ not whatever its gas, and every gas check is a case anyway), so a cut makes it a
 def generalizeGas (g : MVarId) (more : Bool := true) : MetaM MVarId := g.withContext do
   let ty ← instantiateMVars (← g.getType)
   let some st := Exec.runState? ty | return g
-  unless st.isAppOfArity ``VmState.mk 20 do return g
+  unless TvmLean.Exec.isVmStateMk st do return g
   let fields := getStructureFields (← getEnv) ``VmState
   let some iGas := fields.idxOf? `gas | return g
   let some iLc := fields.idxOf? `loadedCells | return g
@@ -1375,7 +1584,7 @@ def generalizeGas (g : MVarId) (more : Bool := true) : MetaM MVarId := g.withCon
     let g? ← g0.withContext do
       let ty ← instantiateMVars (← g0.getType)
       let some st := Exec.runState? ty | return none
-      unless st.isAppOfArity ``VmState.mk 20 do return none
+      unless TvmLean.Exec.isVmStateMk st do return none
       let e := st.getArg! i
       if e.isFVar || e.hasLooseBVars then return none
       let stB := mkAppN st.getAppFn (st.getAppArgs.set! i (mkBVar 0))
@@ -1389,7 +1598,7 @@ def generalizeGas (g : MVarId) (more : Bool := true) : MetaM MVarId := g.withCon
   for (i, n) in [(iGas, `gas), (iLc, `loaded)] do
     let ty ← instantiateMVars (← g.getType)
     let some st := Exec.runState? ty | return g
-    unless st.isAppOfArity ``VmState.mk 20 do return g
+    unless TvmLean.Exec.isVmStateMk st do return g
     let e := st.getArg! i
     if e.isFVar then continue
     let (_, g') ← g.generalize #[{ expr := e, xName? := n }]
@@ -1421,7 +1630,7 @@ def generalizeC5 (g : MVarId) : TacticM MVarId := g.withContext do
   -- (`Keeps`, which asks `SafeActs`; not `KeepsActs`, which asks its own predicate)
   unless ty.isAppOfArity ``Keeps 2 do return g
   let some st := Exec.runState? ty | return g
-  unless st.isAppOfArity ``VmState.mk 20 do return g
+  unless TvmLean.Exec.isVmStateMk st do return g
   let fields := getStructureFields (← getEnv) ``VmState
   let some iRegs := fields.idxOf? `regs | return g
   let regs := st.getArg! iRegs
@@ -1443,6 +1652,33 @@ def generalizeC5 (g : MVarId) : TacticM MVarId := g.withContext do
   g.assign (mkApp2 m c5 (← instantiateMVars hm))
   let (_, g') ← m.mvarId!.introNP 2
   return g'
+
+/-- The data a `COMMIT` committed made a variable, of which the invariant is known: a hypothesis says so (`proveGood`,
+TvmLean/Proofs/Check/Committed.lean). A run that commits its seqno and then reads the messages it sends (highload v3, v5)
+has a path for each form of what it stored, and from there on they are one run. Only for `Keeps`: a rule may speak of the
+data stored. `g` as it is otherwise. -/
+def generalizeData (g : MVarId) : MetaM MVarId := g.withContext do
+  let ty ← instantiateMVars (← g.getType)
+  unless ty.isAppOfArity ``Keeps 2 do return g
+  let some st := Exec.runState? ty | return g
+  unless Exec.isVmStateMk st do return g
+  let some i := (getStructureFields (← getEnv) ``VmState).idxOf? `cstate | return g
+  let c4 ← projTerm (mkApp (mkConst ``CommittedState.c4) (st.getArg! i))
+  if c4.isFVar || c4.hasLooseBVars || c4.isAppOf ``CommittedState.c4 then return g
+  let good := (mkApp (ty.getArg! 0) (← mkAppM ``Option.some #[c4])).headBeta
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    let hTy ← instantiateMVars d.type
+    unless hTy.isAppOfArity ``And 2 && hTy.getArg! 0 == good do continue
+    let newTy ← withLocalDeclD `data' (mkConst ``Cell) fun x => do
+      let put (e : Expr) : Expr := e.replace fun y => if y == c4 then some x else none
+      withLocalDeclD `hcommitted (put hTy) fun h => mkForallFVars #[x, h] (put ty)
+    unless ← isTypeCorrect newTy do return g
+    let m ← mkFreshExprSyntheticOpaqueMVar newTy (← g.getTag)
+    g.assign (mkApp2 m c4 d.toExpr)
+    let (_, g') ← m.mvarId!.introNP 2
+    return g'
+  return g
 
 /-- The fuel of the run in the goal `g` (`Keeps P (VmState.runWith execInstr f st)`) made a
 variable: a path that reaches a code position a step before or after its fuel was split
@@ -1490,6 +1726,64 @@ def generalizeFuel (g : MVarId) : MetaM MVarId := g.withContext do
       if fvs.contains d.fvarId || fvs.any t.containsFVar then clear := clear.push d.fvarId
     g'.tryClearMany clear
 
+/-! ### Loops: what the iterations change, found by running them
+
+At the head of a loop no invariant of the user is given for, `exploreLoop` runs the iterations with a
+guess: every stack entry (and the data) the same at every iteration. A path back at the head with
+another entry makes the guess weaker there (any value of the shapes seen, with the facts of the entry the
+paths keep: a dictionary well-formed), and the loop is run again, until every path back fits. The
+rule, the way back and the guess are in TvmLean/Proofs/Check/AutoLoop.lean (`check_loop_auto`,
+`check_loop_back`), which generated modules import. -/
+
+/-- The shapes of stack entries a loop invariant tells apart; `start`: the slice of a whole cell (`Slice.ofCell`). -/
+inductive ValueShape where
+  | null | int | nan | cell | slice | start | builder | any
+  deriving BEq, Inhabited, Repr
+
+/-- What a loop invariant says of a stack entry. -/
+inductive EntryGuess where
+  /-- The entry of the loop head. -/
+  | same
+  /-- A value of one of the shapes, a cell (or the cell a slice is of) with the facts (predicates on the cell);
+  `fresh`: with the facts known of the cell at the loop head too, not looked up yet. -/
+  | any (shapes : Array ValueShape) (facts : Array Expr) (fresh : Bool)
+  deriving Inhabited
+
+/-- What a loop invariant says of the state: the stack entries written out, the top first, and whether
+the iterations may set the data (to one that satisfies the invariant of the data). -/
+structure LoopGuess where
+  entries : Array EntryGuess := #[]
+  data : Bool := false
+  deriving Inhabited
+
+/-- The loops being run: the guess of each, the variables at its head; the loop to run again. -/
+structure LoopRuns where
+  next : Nat := 0
+  guesses : Std.HashMap Nat LoopGuess := {}
+  /-- The number of the loop at a code position: one for all the paths that reach it, so that what is proved of the
+  loop on one of them is stated alike on the others. -/
+  ids : Std.HashMap UInt64 Nat := {}
+  headVars : Std.HashMap Nat FVarIdSet := {}
+  /-- The loop whose guess was made weaker by a path back at its head. -/
+  again : Option Nat := none
+  deriving Inhabited
+
+/-- The loops being run (the tactics of TvmLean/Proofs/Check/AutoLoop.lean read and set it). -/
+initialize loopGuesses : IO.Ref LoopRuns ← IO.mkRef {}
+
+/-- Thrown by the exploration of a path back at the head of a loop whose guess was made weaker. -/
+initialize loopAgain : InternalExceptionId ← registerInternalExceptionId `checkLoopAgain
+
+/-- `check_loop_auto id`: the loop rule at a loop head with the guess of the loop `id` (`loopGuesses`). -/
+syntax (name := checkLoopAuto) "check_loop_auto" num : tactic
+
+/-- `check_loop_back`: a path back at the head of a loop of `check_loop_auto`: by the loop's hypothesis; if
+an entry does not fit the guess, the guess made weaker and `LoopRuns.again` set. -/
+syntax (name := checkLoopBack) "check_loop_back" : tactic
+
+/-- `check_loop_left id`: the run is out of the loop `id`: the loop is in no register of its state. -/
+syntax (name := checkLoopLeft) "check_loop_left" num : tactic
+
 /-- What `explore` remembers of its cuts (`cutGoal`): the code positions it cut at (`runPosKey?`),
 where the other paths are cut too, the code positions a path ran from (where another path that
 reaches them is cut: a join point), and the theorems it made, by their statement with its variables
@@ -1500,17 +1794,45 @@ structure CutMemo where
   visited : IO.Ref (Std.HashSet UInt64)
   thms : IO.Ref (Std.HashMap UInt64 (Array (Expr × Expr)))
   hits : IO.Ref Nat
+  /-- The statements of the cuts not proved (`cutKey`): another path that reaches one is reported at
+  once, not run again. -/
+  failed : IO.Ref (Std.HashMap UInt64 (Array Expr))
+  /-- The code positions where a step ran out of its budget, how often. -/
+  timeouts : IO.Ref (Std.HashMap UInt64 Nat)
+  /-- The rule of a loop invariant of the user (`check_loop_given`), if the invariant's file has one. -/
+  givenLoop : Option (TSyntax `tactic) := none
+  /-- The first step into a loop after the loop rule. -/
+  enterLoop : Option (TSyntax `tactic) := none
+  /-- A path back at the head of a loop of `check_loop` or `check_loop_given`. -/
+  closeLoop : Option (TSyntax `tactic) := none
+  /-- What the iterations of the loops change, by the code position of their heads (`exploreLoop`). -/
+  guesses : IO.Ref (Std.HashMap UInt64 LoopGuess)
+  /-- The loop whose iterations are run only to see what they change (`exploreLoop`): the paths out of it
+  are not run. -/
+  scout : Option Nat := none
 
-def CutMemo.new : IO CutMemo :=
+def CutMemo.new (givenLoop enterLoop closeLoop : Option (TSyntax `tactic) := none) : IO CutMemo :=
   return { positions := ← IO.mkRef {}, visited := ← IO.mkRef {}, thms := ← IO.mkRef {},
-           hits := ← IO.mkRef 0 }
+           hits := ← IO.mkRef 0, failed := ← IO.mkRef {}, timeouts := ← IO.mkRef {},
+           givenLoop, enterLoop, closeLoop, guesses := ← IO.mkRef {} }
+
+/-- What a memo held, to go back to when a loop is run again. -/
+def CutMemo.snapshot (m : CutMemo) : IO (IO Unit) := do
+  let p ← m.positions.get
+  let v ← m.visited.get
+  let t ← m.thms.get
+  let h ← m.hits.get
+  let f ← m.failed.get
+  let o ← m.timeouts.get
+  return do
+    m.positions.set p; m.visited.set v; m.thms.set t; m.hits.set h; m.failed.set f; m.timeouts.set o
 
 /-- The code position of the run in the goal `g`: a hash of its current continuation and of `c0`
 (where it returns), if its state is written out. -/
 def runPosKey? (g : MVarId) : MetaM (Option UInt64) := do
   let ty ← instantiateMVars (← g.getType)
   let some st := Exec.runState? ty | return none
-  unless st.isAppOfArity ``VmState.mk 20 do return none
+  unless TvmLean.Exec.isVmStateMk st do return none
   let fields := getStructureFields (← getEnv) ``VmState
   let some iCc := fields.idxOf? `cc | return none
   let some iRegs := fields.idxOf? `regs | return none
@@ -1525,8 +1847,57 @@ def cutKey (ty : Expr) : MetaM (Expr × UInt64) := do
   let body := ty.abstract (fvs.map mkFVar)
   return (body, body.hash)
 
+/-- The hypotheses `props` of a theorem found in the context: one without unknowns is a hypothesis here, or follows
+from them (`dischargeProp?`); one with unknowns (variables the theorem's statement does not mention) is a hypothesis
+here that unifies with it (at reducible transparency), the one with the fewest such first, another tried if the
+rest is not found with it, `tries` in all. Whether all are found; they are assigned then. -/
+def reuseHyps (tries : IO.Ref Nat) (props : List MVarId) : (fuel : Nat) → MetaM Bool
+  | 0 => return props.isEmpty
+  | fuel + 1 => do
+    if props.isEmpty then return true
+    let hyps := (← getLCtx).foldl (init := #[]) fun acc d => if d.isImplementationDetail then acc else acc.push d
+    let mut open_ : List MVarId := []
+    for m in props do
+      let ty ← instantiateMVars (← m.getType)
+      if ty.hasExprMVar then
+        open_ := open_ ++ [m]
+        continue
+      let known ← hyps.findM? fun d => withReducible (isDefEq ty d.type)
+      let pf? ← match known with
+        | some d => pure (some d.toExpr)
+        | none =>
+          if let some (_, a, b) := ty.eq? then
+            if ← withReducible (isDefEq a b) then pure (some (← mkEqRefl a)) else dischargeProp? ty
+          else dischargeProp? ty
+      let some pf := pf? | return false
+      m.assign pf
+    if open_.isEmpty then return true
+    -- the hypotheses each may be
+    let mut best : Option (MVarId × Array LocalDecl) := none
+    for m in open_ do
+      let ty ← instantiateMVars (← m.getType)
+      let cands ← hyps.filterM fun d => do
+        let s ← saveState
+        let ok ← withReducible (isDefEq ty d.type)
+        s.restore
+        return ok
+      if best.all (cands.size < ·.2.size) then best := some (m, cands)
+      if cands.size ≤ 1 then break
+    let some (m, cands) := best | return false
+    let rest := open_.filter (· != m)
+    for d in cands do
+      let n ← tries.get
+      if n == 0 then return false
+      tries.set (n - 1)
+      let s ← saveState
+      if ← withReducible (isDefEq (← instantiateMVars (← m.getType)) d.type) then
+        m.assign d.toExpr
+        if ← reuseHyps tries rest fuel then return true
+      s.restore
+    return false
+
 /-- Closes `g` by the theorem `c` of an earlier cut: its conclusion unified with the goal (at reducible
-transparency), the hypotheses it was proved over found in the context. Whether it did (nothing kept
+transparency), the hypotheses it was proved over found in the context (`reuseHyps`). Whether it did (nothing kept
 if not). -/
 def reuseCut (g : MVarId) (c : Expr) : MetaM Bool := g.withContext do
   let s ← saveState
@@ -1552,20 +1923,12 @@ def reuseCut (g : MVarId) (c : Expr) : MetaM Bool := g.withContext do
       throwError "cut: statement"
     -- the hypotheses, which also fix the variables the statement does not mention (those of the
     -- hypotheses only)
+    let mut props : List MVarId := []
     for m in ms do
       if ← m.mvarId!.isAssigned then continue
-      let mty ← instantiateMVars (← inferType m)
-      unless ← isProp mty do continue
-      let mut found := false
-      for d in ← getLCtx do
-        if d.isImplementationDetail then continue
-        let s1 ← saveState
-        if ← withReducible (isDefEq mty d.type) then
-          m.mvarId!.assign d.toExpr
-          found := true
-          break
-        s1.restore
-      unless found do throwError "cut: a hypothesis {← ppExpr mty}"
+      if ← isProp (← instantiateMVars (← inferType m)) then props := props ++ [m.mvarId!]
+    let tries ← IO.mkRef 400
+    unless ← reuseHyps tries props (props.length + 1) do throwError "cut: a hypothesis"
     -- the variables left the theorem's proof only names (the statement and the hypotheses it is
     -- proved over do not): any of their type, a variable here or its default
     for m in ms do
@@ -1593,6 +1956,15 @@ def reuseCut (g : MVarId) (c : Expr) : MetaM Bool := g.withContext do
     s.restore
     return false
 
+/-- What stands for the theorem of a cut while a loop is run only to see what its iterations change
+(`CutMemo.scout`): the statement `mkAuxTheorem ty pf` would have, admitted. The paths out of the loop are admitted
+in `pf`, and nothing of that run is kept: no declaration is made. The term for `ty`, and the function in it (for
+`CutMemo.thms`). -/
+def scoutTheorem (ty pf : Expr) : MetaM (Expr × Expr) := do
+  let r ← Closure.mkValueTypeClosure ty pf true
+  let c ← mkSorry (r.type.instantiateLevelParamsArray r.levelParams r.levelArgs) (synthetic := true)
+  return (mkAppN c r.exprArgs, c)
+
 /-- Cuts the path at the goal `g`: its run with the gas, the loaded cells, the steps run, the
 libraries loaded (`generalizeGas`), the actions written (`generalizeC5`) and the fuel
 (`generalizeFuel`) made variables, over the hypotheses it uses, is proved as an auxiliary theorem
@@ -1607,6 +1979,7 @@ def cutGoal (memo : CutMemo) (g : MVarId) (sub : List MVarId → TacticM (Array 
   let reuse := check.reuse.get opts
   let g ← generalizeGas g reuse
   let g ← if reuse then generalizeC5 g else pure g
+  let g ← if reuse then generalizeData g else pure g
   let g ← if reuse && check.cutFuel.get opts then generalizeFuel g else pure g
   g.withContext do
   let ty ← instantiateMVars (← g.getType)
@@ -1624,12 +1997,18 @@ def cutGoal (memo : CutMemo) (g : MVarId) (sub : List MVarId → TacticM (Array 
         memo.hits.modify (· + 1)
         progressLine s!"a cut at {← describePos tag}: the theorem of an earlier cut applies"
         return #[]
+  if ((← memo.failed.get).getD h #[]).contains key then
+    return #[m!"  path: meets an earlier path that is not proved (its report is among these)\n    \
+      last step at: {← describePos tag}"]
   let m ← mkFreshExprSyntheticOpaqueMVar ty tag
   let mctx0 ← getMCtx
   let fails ← sub [m.mvarId!]
-  unless fails.isEmpty do return fails
+  unless fails.isEmpty do
+    memo.failed.modify fun t => t.insert h ((t.getD h #[]).push key)
+    return fails
   let pos ← describePos tag
   progressLine s!"a cut at {pos}: every path proved, its proof term next"
+  statusLine s!"theorem\t{pos}"
   let t0 ← IO.monoMsNow
   let pf ← instantiateMVars m
   let t1 ← IO.monoMsNow
@@ -1642,12 +2021,16 @@ def cutGoal (memo : CutMemo) (g : MVarId) (sub : List MVarId → TacticM (Array 
   -- `zetaDelta`: the let-variables of the context (if any) expanded in the theorem, rather than
   -- sorted out by `Meta.check` of the whole proof (`Closure.preprocess`), which unfolds by `whnf`
   -- what the kernel compares at once and on a long path does not end
-  let c ← mkAuxTheorem ty pf (zetaDelta := true)
+  let (c, thm) ←
+    if memo.scout.isSome then scoutTheorem ty pf
+    else do
+      let c ← mkAuxTheorem ty pf (zetaDelta := true)
+      pure (c, c.getAppFn)
   -- the assignments made on the paths below are in the theorem: dropped, so that a long run does
   -- not keep every step of every path it has proved
   setMCtx mctx0
   g.assign c
-  memo.thms.modify fun t => t.insert h ((t.getD h #[]).push (key, c.getAppFn))
+  memo.thms.modify fun t => t.insert h ((t.getD h #[]).push (key, thm))
   progressLine s!"a cut at {pos}: its theorem made (checked by the kernel) in {(← IO.monoMsNow) - t1} ms"
   return #[]
 
@@ -1674,6 +2057,11 @@ def debugTraceAlt (g : MVarId) (name : String) (tac : TSyntax `tactic) : TacticM
       pure "ends")
     (fun ex => do pure s!"fails: {(← ex.toMessageData.toString).take 300}")
   let trs := (← getTraceState).traces.toArray
+  -- what `simp` says of the theorems it used and tried (`diagnostics`)
+  let mut said := ""
+  for msg in (← Core.getMessageLog).toList do
+    let m ← msg.data.toString
+    if (m.splitOn "tried").length > 1 then said := m.take 6000
   -- the definitions unfolded most (`diagnostics`, for this run only) and the traces by class
   let unfolds := ((← getThe Meta.State).diag.unfoldCounter.toList.toArray.qsort
     (fun a b => a.2 > b.2)).extract 0 25
@@ -1684,7 +2072,7 @@ def debugTraceAlt (g : MVarId) (name : String) (tac : TSyntax `tactic) : TacticM
   modifyTraceState fun _ => tr0
   let mut out := s!"check: at {← describePos (← g.getTag)}, {name} traced \
     ({thb}000 heartbeats): {outcome}; unfolded most: {unfolds.toList}; traces by class: \
-    {byCls.toList}; {trs.size} traces, the last:"
+    {byCls.toList}; {said}; {trs.size} traces, the last:"
   let last := trs.extract (trs.size - min trs.size 30) trs.size
   for i in [0:last.size] do
     let t ← last[i]!.msg.toString
@@ -1720,6 +2108,125 @@ def debugStep (g : MVarId) (alts : Array (String × TSyntax `tactic)) (hb : Nat 
     -- out of heartbeats: again with traces on (`check.debugTrace`), the last traces reported
     if ((← r.toString).splitOn "heartbeats").length > 1 then debugTraceAlt g name tac
 
+/-- A path back at the head of a loop being run, closed by the loop's hypothesis: what is left of it, or `none`
+if the goal is not one. Throws `loopAgain` if the loop's guess was made weaker. -/
+def loopBack (memo : CutMemo) (g : MVarId) : TacticM (Option (List MVarId)) := do
+  loopGuesses.modify ({ · with again := none })
+  let s ← saveState
+  match ← tryTac g (← `(tactic| check_loop_back)) with
+  | some gs => return some gs
+  | none =>
+    s.restore
+    if (← loopGuesses.get).again.isSome then throw (.internal loopAgain)
+  let some close := memo.closeLoop | return none
+  tryTac g close
+
+/-- At the head of a loop: the loop rule with the invariant of the user, if one holds here; else with an
+invariant found by running the iterations (the section above): first only to see what they change
+(`CutMemo.scout`: the paths out of the loop not run, nothing kept: no theorem is made, and the messages of the
+declarations a step makes go with them), then for the proof. `sub` explores goals.
+The reports of the paths not proved, or `none` if the rule does not apply. -/
+def exploreLoop (memo : CutMemo) (sub : CutMemo → List MVarId → TacticM (Array MessageData)) (g : MVarId) :
+    TacticM (Option (Array MessageData)) := do
+  let some enter := memo.enterLoop | return none
+  if let some given := memo.givenLoop then
+    if let some gs ← tryTac g (← `(tactic| ($given:tactic <;> $enter:tactic))) then return some (← sub memo gs)
+  -- an invariant found by running the loop
+  let posKey? ← runPosKey? g
+  let runs ← loopGuesses.get
+  let id := (posKey?.bind fun k => runs.ids.get? k).getD runs.next
+  let known ← memo.guesses.get
+  let guess0 := (posKey?.bind fun k => known.get? k).getD {}
+  loopGuesses.modify fun r => { r with
+    next := max r.next (id + 1), guesses := r.guesses.insert id guess0
+    ids := match posKey? with | some k => r.ids.insert k id | none => r.ids }
+  let idS := Syntax.mkNumLit (toString id)
+  let back ← memo.snapshot
+  let s ← saveState
+  -- (the kernel checks a declaration beside the elaborator: what it says of it comes by these tasks, which
+  -- `restore` keeps)
+  let tasks := (← getThe Core.State).snapshotTasks
+  let undo : TacticM Unit := do
+    s.restore
+    modifyThe Core.State ({ · with snapshotTasks := tasks })
+  let pos ← describePos (← g.getTag)
+  let mut seen := (← loopGuesses.get).guesses[id]!.entries.size != 0
+  for i in [0:40] do
+    let some gs ← tryTac g (← `(tactic| (check_loop_auto $idS <;> $enter:tactic))) | do
+      undo
+      -- (at a head inside the loop itself, a path back that did not close: the guess it is being run with stays)
+      loopGuesses.set runs
+      -- why, on the checker's output
+      if check.progress.get (← getOptions) then
+        let why ← tryCatchRuntimeEx
+          (do discard <| Term.withoutErrToSorry (Tactic.run g (evalTactic (← `(tactic| check_loop_auto $idS))))
+              pure m!"the first step into the loop fails")
+          (fun ex => pure ex.toMessageData)
+        undo
+        progressLine s!"the loop at {pos}: no invariant found: {(← why.toString).take 300}"
+      return none
+    let t0 ← IO.monoMsNow
+    let r ← tryCatch
+      (do
+        if seen then
+          undo
+          return ← share idS enter
+        -- to see what the iterations change
+        discard <| sub { memo with scout := some id } gs
+        return none)
+      (fun ex => do
+        match ex with
+        | .internal k _ =>
+          if k == loopAgain && (← loopGuesses.get).again == some id then return none
+          undo; back
+          throw ex
+        | _ => undo; back; throw ex)
+    let again := (← loopGuesses.get).again == some id
+    if let some fs := r then
+      if let some k := posKey? then
+        let guess := (← loopGuesses.get).guesses[id]!
+        memo.guesses.modify (·.insert k guess)
+      return some fs
+    undo
+    back
+    loopGuesses.modify ({ · with again := none })
+    -- (a guess that failed in the proof, from any entries that have it, is tried there again: a run from the entries
+    -- the loop was reached with would find nothing)
+    seen := seen || !again
+    progressLine s!"the loop at {pos}: run {i + 1} ({(← IO.monoMsNow) - t0} ms): \
+      {if again then "an iteration changes more than guessed" else "its invariant found"}"
+  return none
+where
+  /-- The proof, once the invariant is found: each goal the loop rule leaves (the head with any entries that have
+  the invariant, the loop's hypothesis) is cut before its first step: what it says does not depend on the entries
+  the loop was reached with, so the paths that reach the loop with others share its theorem. -/
+  share (idS : Syntax.NumLit) (enter : TSyntax `tactic) : TacticM (Option (Array MessageData)) := do
+    let some gs ← tryTac g (← `(tactic| check_loop_auto $idS)) | return none
+    let mut fs := #[]
+    for g' in gs do
+      let run (gs : List MVarId) : TacticM (Array MessageData) := do
+        let mut fs := #[]
+        for g in gs do
+          match ← tryTac g enter with
+          | some gs => fs := fs ++ (← sub memo gs)
+          | none => fs := fs.push (← report g "the first step into the loop fails" none [g])
+        return fs
+      let clean ← g'.withContext do
+        match ← keepsParts? (← instantiateMVars (← g'.getType)) with
+        | some (_, r) => pure (r.isAppOfArity ``VmState.runWith 3 && !(r.getArg! 1).isRawNatLit &&
+            (r.getArg! 1).nat?.isNone)
+        | none => pure false
+      fs := fs ++ (← if clean && check.reuse.get (← getOptions) then cutGoal memo g' run else run [g'])
+    return some fs
+
+/-- The code position of the last step at the goal `g`; where no step has noted one, where its run stands, as in a
+report. -/
+def whereAt (g : MVarId) : MetaM String := do
+  let pos ← describePos (← g.getTag)
+  if pos == "(unknown)" then
+    if let some s ← g.withContext (do stuckAt (← instantiateMVars (← g.getType))) then return s!"(unknown) {s}"
+  return pos
+
 /-- Every path from the goals `goals` (`check_one_step` as `step`), each end closed (`finishLeaf`);
 a path is cut (`cutGoal`) every `cut` steps and at join points (`memo`), at most `depth` cuts deep;
 at most `budget` steps in all. `root`: the code position of the cut whose goal `goals` is (no join
@@ -1737,35 +2244,53 @@ def explore (memo : CutMemo) (step : TSyntax `tactic) (args : Array Syntax) (cut
     let reuse := check.reuse.get (← getOptions)
     let joinVisited := check.joinVisited.get (← getOptions)
     let cutClean := check.cutClean.get (← getOptions)
+    let status := (← IO.getEnv "CONTRACT_CHECK_STATUS").isSome
     let t0 ← IO.monoMsNow
     for i in [0:100000000] do
       let some (g, n) := work.back? | break
       work := work.pop
       if ← g.isAssigned then continue
+      -- a goal that is a run and nothing else (not in the middle of a step's cases): its place noted
+      let clean ← do
+        match ← keepsParts? (← g.getType) with
+        | some (_, r) => pure (r.isAppOfArity ``VmState.runWith 3)
+        | none => pure false
+      if clean then
+        if let some (some tag) ← observing? (g.withContext do runPlace? (← instantiateMVars (← g.getType))) then
+          g.setTag tag
       if progress then
         -- (a goal no step has noted the code position of: where its run stands, as in a report)
-        let mut pos ← describePos (← g.getTag)
-        if pos == "(unknown)" then
-          if let some s' ← g.withContext (do stuckAt (← instantiateMVars (← g.getType))) then
-            pos := s!"(unknown) {s'}"
+        let pos ← whereAt g
         progressLine s!"{(← IO.monoMsNow) - t0} ms, step {i}, depth {depth}, {work.size + 1} open: {pos}"
+      -- (a loop run to see what its iterations change: a path out of it is not run)
+      if let some id := memo.scout then
+        if ← isRunGoal g then
+          if (← tryTac g (← `(tactic| check_loop_left $(Syntax.mkNumLit (toString id))))).isSome then
+            g.admit
+            continue
+        else
+          g.admit
+          continue
       -- a cut every `cut` steps, and at a join point: where an earlier path was cut (after a step),
       -- or where an earlier path ran from (after `cut / 4` steps, so that the path that goes on
       -- from there is not cut at each of its steps), not at `root`: the paths that meet there may
       -- share the theorem of the rest
       let posKey? ← if cut != 0 then runPosKey? g else pure none
       let positions ← memo.positions.get
-      -- (at a goal that is a run and nothing else: not in the middle of a step's cases)
-      let clean ← do
-        match ← keepsParts? (← g.getType) with
-        | some (_, r) => pure (r.isAppOfArity ``VmState.runWith 3)
-        | none => pure false
+      -- the head of a loop: a path back closed by the loop's hypothesis; else a join point (the paths that reach
+      -- the loop share its theorem)
+      let atHead ← if memo.enterLoop.isNone then pure false
+        else pure (← tryTac g (← `(tactic| check_at_loop_head))).isSome
+      if atHead then
+        if let some gs ← loopBack memo g then
+          work := work ++ (gs.reverse.map (·, n + 1)).toArray
+          continue
       let mut atJoin := false
       if let some k := posKey? then
         if reuse && clean && root != some k then
           let seen := (← memo.visited.get).contains k
           memo.visited.modify (·.insert k)
-          atJoin := (n ≥ 1 && positions.contains k) || (joinVisited && n ≥ max 2 (cut / 4) && seen)
+          atJoin := atHead || (n ≥ 1 && positions.contains k) || (joinVisited && n ≥ max 2 (cut / 4) && seen)
       -- (the cut every `cut` steps also waits for such a goal, up to `cut` steps more: a statement
       -- in the middle of a step, as its gas check, holds the gas and the steps the step reads)
       if cut != 0 && ((n ≥ cut && (clean || !cutClean || n ≥ 2 * cut)) || atJoin) then
@@ -1776,38 +2301,87 @@ def explore (memo : CutMemo) (step : TSyntax `tactic) (args : Array Syntax) (cut
             fails := fails ++ (← cutGoal memo g (explore memo step args cut budget alts posKey? d))
             continue
         | 0 => pure ()
-      -- out of steps (`check.maxSteps`): the path is reported where it stands
+      -- the head of a loop: its rule, with the invariant found by running it (`exploreLoop`)
+      if atHead then
+        if let depth + 1 := depth then
+          discard <| tryTac g (← `(tactic| check_mark_pos))
+          if let some fs ← exploreLoop memo (fun memo => explore memo step args cut budget alts none depth) g then
+            fails := fails ++ fs
+            continue
+      -- out of steps (`check.maxSteps`) or time: the path is reported where it stands
       let b ← budget.get
-      if b == 0 then
-        if let some m ← finishLeaf g args then fails := fails.push m
+      let stop ← if b == 0 then pure (some s!"the {check.maxSteps.get (← getOptions)} steps of the run used up")
+        else if ← deadlineOver then pure (some "the time of the check is over")
+        else match posKey? with
+          -- a third path at a code position whose step ran out of its budget twice is not run there
+          | some k => pure (if ((← memo.timeouts.get).getD k 0) ≥ 2 then
+              some "the step here ran out of its budget on two earlier paths; not tried again" else none)
+          | none => pure none
+      if stop.isSome then
+        if let some m ← finishLeaf g args stop then fails := fails.push m
         continue
       budget.set (b - 1)
+      let pos ← if status then whereAt g else pure ""
+      if status then statusLine s!"step\t{work.size + 1}\t{pos}"
+      let t1 ← IO.monoMsNow
+      let hb1 ← IO.getNumHeartbeats
       -- with `check.debug`, the progress line of each alternative of the step before it is tried:
       -- a step that does not end shows which
+      let mut late := false
       let r ← if check.debug.get (← getOptions) && progress then do
           let mut r := none
           for (name, tac) in alts do
             progressLine s!"  trying {name}"
             let t1 ← IO.monoMsNow
-            let r' ← tryTac g tac stepHb
+            let before ← saveState
+            let r' ← tryTacE g tac stepHb
+            if let .error true := r' then late := true
+            let r' := r'.toOption
             let dt := (← IO.monoMsNow) - t1
-            progressLine s!"  {name}: {if r'.isSome then "applies" else "fails"} in {dt} ms"
+            let size (g : MVarId) : MetaM Nat := do (← instantiateMVars (← g.getType)).numObjs
+            let sizes ← match r' with
+              | some gs => pure s!" ({← size g} -> {← gs.mapM fun g => size g} objects)"
+              | none => pure ""
+            progressLine s!"  {name}: {if r'.isSome then "applies" else "fails"} in {dt} ms{sizes}"
             -- an alternative that failed after 15 s or more (a later one may apply, as the
             -- loop rule anywhere): where it spent its time (`check.debugTrace`)
             if r'.isNone && dt ≥ 15000 then debugTraceAlt g name tac
+            -- the goal of an alternative that took 5 s or more, in full
+            if dt ≥ 5000 then
+              let after ← saveState
+              before.restore
+              progressLine s!"  {name} took {dt} ms at:\n{← ppGoal g}\n  end of the goal"
+              after.restore
+            -- the same for one that applied but took a second or more
+            if r'.isSome && dt ≥ 1000 && check.debugTrace.get (← getOptions) != 0 then
+              let after ← saveState
+              before.restore
+              debugTraceAlt g name tac
+              after.restore
             if let some gs := r' then
               r := some gs
               break
           pure r
-        else tryTac g step stepHb
+        else do
+          let r ← tryTacE g step stepHb
+          if let .error true := r then late := true
+          pure r.toOption
+      if status then
+        statusLine s!"done\t{(← IO.monoMsNow) - t1}\t{((← IO.getNumHeartbeats) - hb1) / 1000}\t\
+          {if r.isSome then "ok" else if late then "budget" else "end"}\t{pos}"
       match r with
-      | some gs => work := work ++ (gs.reverse.map (·, n + 1)).toArray
+      | some gs =>
+        for g' in gs do unless hasPlace (← g'.getTag) do g'.setTag (← g.getTag)
+        work := work ++ (gs.reverse.map (·, n + 1)).toArray
       | none =>
+        if late then if let some k := posKey? then
+          memo.timeouts.modify fun t => t.insert k (t.getD k 0 + 1)
         if ← isRunGoal g then debugStep g alts stepHb
         if progress && (← isRunGoal g) then
           -- the goal of a path whose run stops before its end, in full
           progressLine s!"the run stops here:\n{← ppGoal g}"
-        if let some m ← finishLeaf g args then fails := fails.push m
+        let stop := if late then some s!"the step took more than {stepHb} thousand heartbeats" else none
+        if let some m ← finishLeaf g args stop then fails := fails.push m
     return fails
 
 /-- `check_paths [hints]`: every path of the run in the goal to its end and every end closed
@@ -1826,20 +2400,28 @@ syntax (name := checkPaths) "check_paths" " [" Lean.Parser.Tactic.simpArg,* "]" 
       ("check_havoc", ← `(tactic| check_havoc)),
       ("check_step_finish", ← `(tactic| check_step_finish)),
       ("check_split", ← `(tactic| (check_split <;> (try vm_prune_cheap) <;> (try check_dict_facts)))),
+      ("check_fast_step", ← `(tactic| check_fast_step [$args,*])),
       ("check_step", ← `(tactic| (vm_not_at_loop_head; check_mark_pos; check_step [$args,*]))),
       ("vm_fuel", ← `(tactic| (vm_not_at_loop_head; vm_fuel <;>
         try simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt]))),
       ("check_step_simp", ← `(tactic| (vm_has_run; check_step_simp [$args,*]))),
       ("check_loop_close", ← `(tactic| check_loop_close)),
       ("check_loop_close_user", ← `(tactic| check_loop_close_user [$args,*])),
-      ("check_loop", ← `(tactic| (vm_has_run; check_mark_pos; (first | check_loop_any [$args,*] $loops* | check_loop) <;>
+      ("check_loop", ← `(tactic| (check_at_loop_head; check_mark_pos; (first | check_loop_any [$args,*] $loops* | check_loop) <;>
           first
             | (simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt]; done)
             | simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt]
             | check_step [$args,*])))]
     -- no info trees: they would keep the metavariable context before and after every step of
     -- every path (the memory of a long run)
-    let memo ← CutMemo.new
+    let enter ← `(tactic| first
+      | (simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt]; done)
+      | simp only [VmState.runWith_zero, ↓ excnoToIntStop, Excno.toInt]
+      | check_step [$args,*])
+    let given ← if loops.isEmpty then pure none
+      else some <$> `(tactic| check_loop_given [$args,*] $loops*)
+    let close ← `(tactic| first | check_loop_close | check_loop_close_user [$args,*])
+    let memo ← CutMemo.new given (if check.autoLoop.get (← getOptions) then some enter else none) (some close)
     let fails ← withEnableInfoTree false <|
       explore memo step args.elemsAndSeps (check.cut.get (← getOptions)) budget alts none 10000
         (← getUnsolvedGoals)
@@ -1847,6 +2429,9 @@ syntax (name := checkPaths) "check_paths" " [" Lean.Parser.Tactic.simpArg,* "]" 
       progressLine s!"cuts: {(← memo.thms.get).fold (fun n _ v => n + v.size) 0} theorems made, \
         {← memo.hits.get} reused, {(← memo.positions.get).size} positions, \
         {(← memo.visited.get).size} visited"
+      let parts := (← partTimes.get).toArray.qsort fun a b => a.2.2 > b.2.2
+      progressLine s!"parts of the steps (times nest): {", ".intercalate (parts.toList.map fun (p, n, t) =>
+        s!"{p} {t / 1000000} ms / {n}")}"
     if fails.isEmpty then setGoals [] else throwReports fails
   | _ => throwUnsupportedSyntax
 
@@ -1873,6 +2458,13 @@ elab "check_destruct " h:ident " [" args:Lean.Parser.Tactic.simpArg,* "]" : tact
   -- the disjunctions of the invariant (its cases), not those of the context before
   let old := (← getLCtx).getFVarIds.filter (· != d.fvarId)
   replaceMainGoal (← destructUser g names old)
+
+/-- `check_init [hints]`: what modules imported after this one do to the start of a run, the invariant
+taken apart and the start state written out (`macro_rules`, e.g. TvmLean/Proofs/Check/Layout.lean: the
+layout of the data); nothing here. -/
+syntax "check_init" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
+macro_rules
+  | `(tactic| check_init [$_args,*]) => `(tactic| skip)
 
 /-- `ran_case [hints]`: one statement `RunsKeep C P stack G` (`TvmLean/Proofs/Check/Tactic.lean`):
 the invariant taken apart, the start state written out, the run to the end of every path, every
@@ -1912,6 +2504,7 @@ open Lean Elab Tactic in
     evalTactic (← `(tactic| all_goals try simp only [Nat.reducePow] at *))
     evalTactic (← `(tactic| all_goals simp only [TvmLean.Check.start, computePhaseInit, VmState.initial,
       computePhaseStack, TvmLean.Check.tickTockStack, Regs.initial, Option.getD_some, reduceIte, $args,*]))
+    evalTactic (← `(tactic| all_goals check_init [$args,*]))
     evalTactic (← `(tactic| check_paths [$hgv:ident, $args,*] $loops*))
   | _ => throwUnsupportedSyntax
 
