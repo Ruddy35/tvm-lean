@@ -9,7 +9,7 @@ import Tests.Harness.Gen.DictShape
 The cases of the suites run an instruction alone or a small program around it. `spliceCases` joins the code of one to four of
 them, drawn at random from all suites, into one program on their stacks together: every instruction then runs in the state the
 others left (registers, gas already spent, loaded cells, libraries, exceptions under a handler). The joined code is put as it
-is, or in `TRY`, `RUNVM`, a loop or a called reference; a few bits of the code are flipped, a few values of the stack moved,
+is, or in `TRY`, a loop or a called reference, and that in `RUNVM` with a random mode or in two of them; a few bits of the code are flipped, a few values of the stack moved,
 and the gas limit cut, in some of the cases. In half of the cases each piece gets a stack of its own: the code drops what the
 one before it left, pushes the values of its case and runs it under a handler, so that it does what its case is about in the
 state (registers, gas, loaded cells and libraries) all the others left. Model and C++ must agree on all of them.
@@ -81,6 +81,35 @@ def wrap (code : Cell) (k : Nat) : Cell :=
   | 4 => mk [.pushRefCont code, .contExt (.atexit), .pushInt (.num 1)]
   | _ => code
 
+/-- `code` in a child VM (`RUNVM`, from version 4) on the whole stack, with a random mode: the data, `c7`, the limits and the number
+of values returned are there as far as the mode asks for them. -/
+def inRunvm (code : Cell) (rng0 : StdGen) : Cell × StdGen := Id.run do
+  let mut rng := rng0
+  let (mode, r) := randNat rng 0 511
+  let (ret, r) := randNat r 0 5
+  let limit (rng : StdGen) : Nat × StdGen :=
+    let (k, r) := randNat rng 0 3
+    if k = 0 then randNat r 1 1500 else if k = 1 then randNat r 1500 20000 else (1000000, r)
+  let (gas, r) := limit r
+  let (gasMax, r) := limit r
+  let (x, r) := randBool r
+  rng := r
+  let int (n : Nat) : Instr := .pushInt (.num (Int.ofNat n))
+  let has (b : Nat) (i : Instr) : List Instr := if mode &&& b != 0 then [i] else []
+  let is := [Instr.depth, .pushRefSlice code] ++ has 256 (int ret) ++ has 4 (.pushCtr 4) ++ has 16 (.pushCtr 7) ++ has 8 (int gas) ++
+    has 64 (int gasMax) ++ (if x then [int mode, .contExt .runvmx] else [.contExt (.runvm mode)])
+  let (b, refs) := instrBits is
+  return (Cell.mkOrdinary b refs, rng)
+
+/-- `inRunvm` for three cases in ten, one of them a child of a child. -/
+def maybeInRunvm (code : Cell) (rng0 : StdGen) : Cell × String × StdGen :=
+  let (k, rng) := randNat rng0 0 9
+  if k > 2 then (code, "", rng) else
+    let (c, rng) := inRunvm code rng
+    if k > 0 then (c, "/runvm", rng) else
+      let (c, rng) := inRunvm c rng
+      (c, "/runvm2", rng)
+
 def flipBits (c : Cell) (n : Nat) (rng : StdGen) : Cell × StdGen := Id.run do
   let mut c := c
   let mut rng := rng
@@ -129,7 +158,8 @@ def splice (pool : Array (OracleCase × Cell)) (i : Nat) (rng0 : StdGen) : Optio
     if let some ps := separate own then
       codes := ps
       stack := #[]
-  let code := wrap (chainCode codes) w
+  let (code, child, r) := maybeInRunvm (wrap (chainCode codes) w) rng
+  rng := r
   -- a value moved, doubled or dropped
   let (s, r) := randNat rng 0 9
   rng := r
@@ -145,7 +175,7 @@ def splice (pool : Array (OracleCase × Cell)) (i : Nat) (rng0 : StdGen) : Optio
   rng := r
   if stack.size > 200 || libs.size > 8 || stack.any (fun v => match v with | .cont _ | .nullCell => true | _ => false) then
     return (none, rng)
-  return (some { name := s!"splice/{i}/{if sep then "own" else "one"}/w{w}/" ++ String.intercalate " + " names, instr := { name := "SPLICE" }, codeCell? := some code,
+  return (some { name := s!"splice/{i}/{if sep then "own" else "one"}/w{w}{child}/" ++ String.intercalate " + " names, instr := { name := "SPLICE" }, codeCell? := some code,
                  initStack := stack, initCregs := regs, initC7 := c7, initLibraries := libs,
                  gasLimits := { gasLimit := Int.ofNat lim, gasMax := Int.ofNat lim, gasCredit := 0 }, fuel }, rng)
 
