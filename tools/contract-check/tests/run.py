@@ -734,6 +734,9 @@ def standard_large_loops():
     # turn on; a stack that grows (`DEC; PUSHNULL; SWAP`), a register that changes (`DEC; SAMEALTSAVE`) are let go of at their place, with it named
     s = standard("LoopKind", loop_code("a531c8c901"), large=True)
     assert not let_go("LoopKind") and s["answers"]["money"] == "proved", (let_go("LoopKind"), s["answers"])
+    # `s3 PUSH; PUSHCONT {INC}; REPEAT`: as many turns as the message has nanotons, a family over the turns left
+    s = standard("LoopRepeat", boc(field(0x2391A4E4, 32)), large=True)
+    assert not let_go("LoopRepeat") and s["answers"]["money"] == "proved", (let_go("LoopRepeat"), s["answers"])
     for name, body in (("LoopDepth", "a56d01"), ("LoopCont", "a5edfb")):
         standard(name, loop_code(body), large=True)
         assert all(", at " in x for x in let_go(name)), let_go(name)
