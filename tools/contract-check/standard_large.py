@@ -73,7 +73,7 @@ class Record:
         self.what, self.kind, self.facts, self.place = j["what"], j["kind"], j["facts"], j["place"]
         self.stays, self.carries, self.sent = j.get("stays"), j.get("carries"), j.get("sent")
         # why the run was let go of at this place: what it does from there on was not looked at
-        self.free = j.get("free")
+        self.free, self.stop = j.get("free"), j.get("stop")
         # the new data, piece by piece (`dataJson`, TvmLean/Proofs/Engine/Words.lean)
         self.new = j.get("new")
         self.who = [whose(w) for w in j["who"]]
@@ -423,6 +423,10 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
             made.append(r.json())
         return made
 
+    # the places let go of in the first run: the second does not search them again (whoever leads there is in all the lists)
+    known = work / f"{name}.free"
+    known.write_text("".join(sorted({f"{r.kind}\t{r.stop}\n" for r in rs if r.free and r.stop})))
+    env = {"ENGINE_FREE": str(known)} if known.stat().st_size else {}
     parts = []
     todo = ["all"] if not stopped else [k for k in ("ext", "int") if k not in stopped]
     for scope in todo:
@@ -431,7 +435,7 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
         t1 = time.time()
         module = name if scope == "all" else name + scope.capitalize()
         only = [] if scope == "all" else ["--only", f"runs_{scope},runs_{scope}Old"]
-        ok, printed = ask((lean_list(kept, lean_place), lean_list(masters if kept else [], lean_who), *(lean_list(lists[k], lean_who) for k in LISTS)), module, only, {})
+        ok, printed = ask((lean_list(kept, lean_place), lean_list(masters if kept else [], lean_who), *(lean_list(lists[k], lean_who) for k in LISTS)), module, only, env)
         say(f"who may do what, {'every kind of transaction' if scope == 'all' else scope}: {'PROVED' if ok else 'not proved'}, {time.time() - t1:.0f} s")
         part = {"scope": scope, "proved": ok, "turns": [{"seconds": round(time.time() - t1), "rules": ["Tx.Guarded"], "proved": ok}], "form": False,
                 "codeFixed": ok and not lists["code"], "rules": rules(ok, module)}

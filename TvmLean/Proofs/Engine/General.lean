@@ -98,12 +98,16 @@ structure GenOpts where
   /-- What is known of the variables in a cell half built that stays (its term over the new variables), with the proofs: an amount in it is short. Without it
   such a cell is a variable. -/
   built : Option (IO.Ref (Array (Nat × Expr × Expr))) := none
+  /-- A proof that a cell is ordinary (`c.special = false`), if it is seen at once: that stays known of its variable (it may become the data). -/
+  ordinary : Expr → MetaM (Option Expr) := fun _ => return none
   /-- Of these values, which stay. -/
   stays : Expr → Bool := fun _ => true
   /-- The data, and the variable made of it: a slice of the data stays one of them. -/
   data : Option (Expr × Expr) := none
   /-- Also the integers written out, and whether an optional cell is there. -/
   wide : Bool := false
+  /-- The values that the loops around leave as they are (`Cx.fixed`): they stay. -/
+  fixed : Std.HashSet Expr := {}
 
 /-- Whether one of the variables of `e` is such: every subterm once (`Expr.hasAnyFVar` goes through a shared one as many times as it occurs). -/
 def anyFVar (e : Expr) (p : FVarId → Bool) : Bool := (e.find? fun x => x.isFVar && p x.fvarId!).isSome
@@ -118,6 +122,7 @@ def genValue (o : GenOpts) (reg : Bool) (fuel : Nat) (v : Expr) : GenM GenPart :
   let same : GenPart := { pat := v, inst := v }
   let int := mkConst ``Int; let nat := mkConst ``Nat; let cell := mkConst ``Cell
   let optCell := mkApp (mkConst ``Option [0]) cell
+  if o.fixed.contains v then return same
   if (reg || o.keep) && v.hasFVar && !anyFVar v (fun x => !o.roots x) && o.stays v &&
       !(o.wide && o.built.isSome && v.isAppOf ``SVal.builder) then return same
   -- a value written out (a numeral, a constant of the code, an empty builder)
@@ -135,7 +140,13 @@ def genValue (o : GenOpts) (reg : Bool) (fuel : Nat) (v : Expr) : GenM GenPart :
     let g := mkConst ``SVal.maybe
     return { pat := mkApp g (← genNew `o optCell n), inst := mkApp g n, pf := some (mkConst ``den_null) }
   | (``SVal.cell, #[c]) =>
-    if !o.wide then return { pat := mkApp f (← genNew `c cell c), inst := v }
+    if !o.wide then
+      let k := (← get).size
+      let x ← genNew `c cell c
+      if (← get).size > k then
+        if let some ref := o.built then if let some h ← o.ordinary c then
+          ref.modify (·.push (k, .lam `x cell (mkApp3 (mkConst ``Eq [1]) (mkConst ``Bool) (mkApp (mkConst ``Cell.special) (.bvar 0)) (mkConst ``Bool.false)) .default, h))
+      return { pat := mkApp f x, inst := v }
     let n := mkApp2 (mkConst ``Option.some [0]) cell c
     let g := mkConst ``SVal.maybe
     return { pat := mkApp g (← genNew `o optCell n), inst := mkApp g n, pf := some (mkApp (mkConst ``den_some) c) }
@@ -193,6 +204,55 @@ def genValues (o : GenOpts) (reg : Bool) (fuel : Nat) (l : Expr) : GenM GenPart 
     return { pat := ← genNew `l (mkApp (mkConst ``List [0]) (mkConst ``SVal)) l, inst := l }
 
 end
+
+theorem den_any (v : SVal) : v.den = (SVal.any v.den).den := by rw [SVal.den]
+
+/-- The value `v` with the constructor `k` (a truth value as an integer, null or a cell as an optional cell, anything as any value). -/
+def valueAs (k : Name) (v : Expr) : Option GenPart := do
+  let cell := mkConst ``Cell
+  if v.getAppFn.constName? == some k then return { pat := v, inst := v }
+  if k == ``SVal.any then return { pat := v, inst := mkApp (mkConst ``SVal.any) (denOf v), pf := some (mkApp (mkConst ``den_any) v) }
+  match v.getAppFnArgs with
+  | (``SVal.flag, #[p, d]) =>
+    guard (k == ``SVal.int)
+    return { pat := v, inst := mkApp (mkConst ``SVal.int) (mkApp5 (mkConst ``ite [1]) (mkConst ``Int) p d (toExpr (-1 : Int)) (toExpr (0 : Int))), pf := some (mkApp2 (mkConst ``den_flag) p d) }
+  | (``SVal.null, _) =>
+    guard (k == ``SVal.maybe)
+    return { pat := v, inst := mkApp (mkConst ``SVal.maybe) (mkApp (mkConst ``Option.none [0]) cell), pf := some (mkConst ``den_null) }
+  | (``SVal.cell, #[c]) =>
+    guard (k == ``SVal.maybe)
+    return { pat := v, inst := mkApp (mkConst ``SVal.maybe) (mkApp2 (mkConst ``Option.some [0]) cell c), pf := some (mkApp (mkConst ``den_some) c) }
+  | _ => none
+
+/-- The constructor of any of two kinds of values. -/
+def kindOf (a b : Name) : Name :=
+  let opt := #[``SVal.null, ``SVal.cell, ``SVal.maybe]
+  let int := #[``SVal.int, ``SVal.flag]
+  if a == b then a else if opt.contains a && opt.contains b then ``SVal.maybe else if int.contains a && int.contains b then ``SVal.int else ``SVal.any
+
+/-- The constructors of the values of a list, the top first. -/
+def kindsOf (l : Expr) : Array Name := Id.run do
+  let mut l := l
+  let mut out := #[]
+  while l.isAppOfArity ``List.cons 3 do
+    out := out.push ((l.getArg! 1).getAppFn.constName?.getD .anonymous)
+    l := l.appArg!
+  return out
+
+/-- The list `l` of values with these constructors. -/
+def listAs (ks : List Name) (l : Expr) : Option GenPart :=
+  match ks with
+  | [] => some { pat := l, inst := l }
+  | k :: ks => do
+    guard (l.isAppOfArity ``List.cons 3)
+    let v := l.getArg! 1
+    let t := l.appArg!
+    let g ← valueAs k v
+    let h ← listAs ks t
+    let pf := if g.pf.isNone && h.pf.isNone then none else
+      let rs := h.pf.getD (mkApp2 (mkConst ``Eq.refl [1]) (mkApp (mkConst ``List [0]) (mkConst ``Value)) (mkApp (mkConst ``denList) t))
+      some (mkApp6 (mkConst ``denList_cons) v g.inst t h.inst (g.pf.getD (mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Value) (denOf v))) rs)
+    return { pat := l, inst := mkApp2 l.appFn!.appFn! g.inst h.inst, pf }
 
 /-- A continuation generalized: the values it carries, itself and those it returns to, and the count of a `REPEAT`. -/
 def genCont (o : GenOpts) (fuel : Nat) (k : Expr) : GenM GenPart := do

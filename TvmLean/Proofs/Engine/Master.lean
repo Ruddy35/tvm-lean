@@ -197,7 +197,10 @@ def masterFacts (cache : IO.Ref (Std.HashMap Expr (Option String))) (old : Std.H
     let r ← match (← cache.get)[ty]? with
       | some r => pure r
       | none => do
-        let r ← match ← opBitsBy { e, old := src, header? := none } d.toExpr ty with
+        -- (most conditions speak of neither the message nor a signature)
+        let msg? := (cells.find? (·.2 == "msg")).map (·.1)
+        let r ← if (ty.find? fun x => x == body || x == src || some x == msg? || x.isAppOf ``chkSignU || x.isAppOf ``chkSignS).isNone then pure none else
+         match ← opBitsBy { e, old := src, header? := none } d.toExpr ty with
           | some (n, _) => pure (some s!"operation {n}")
           | none => pure (masterFact? { cells, loaded, src, body } ty)
         cache.modify (·.insert ty r)
@@ -266,12 +269,37 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
   let carried ← IO.mkRef false
   -- the message sent that is asked of, in words
   let sent ← IO.mkRef Json.null
+  let described ← IO.mkRef ({} : Std.HashMap Expr Json)
+  -- what a hypothesis says is worked out once: a proof is good where its hypotheses are, and that there is none where there are no more of them than then
+  let known ← IO.mkRef ({} : Std.HashMap Expr (Option Expr × Nat))
+  let whos ← IO.mkRef ({} : Std.HashMap Expr (Array Expr × Array (Array Expr) × Nat × Nat))
+  let once (key : Expr) (x : MetaM (Option Expr)) : MetaM (Option Expr) := do
+    let lctx ← getLCtx
+    if let some (r, n) := (← known.get)[key]? then
+      match r with
+      | some pf => if !(anyFVar pf fun x => !lctx.contains x) then return some pf
+      | none => if lctx.numIndices ≤ n then return none
+    let r ← x
+    known.modify (·.insert key (r, lctx.numIndices))
+    return r
+  let whoOf (A : About) (h : Expr) : MetaM (Array Expr × Array (Array Expr)) := do
+    let ty ← inferType h
+    let n := (← getLCtx).numIndices
+    -- (that nobody is named by it is looked at again where more is known, a few times: it takes long, and is asked at every end for every message and list)
+    let tries := ((← whos.get)[ty]?.map (·.2.2.2)).getD 0
+    if let some (w, l, n', _) := (← whos.get)[ty]? then
+      if !w.isEmpty || !l.isEmpty || n ≤ n' || tries ≥ 3 then return (w, l)
+    let w := (← whoseBy A h ty).map (·.1)
+    let l := ((← eitherOf A ty).getD #[])
+    let l := if l.size < 2 then #[] else l
+    whos.modify (·.insert ty (w, l, n, tries + 1))
+    return (w, l)
   let told (p : Expr) : MetaM (Option Expr) := do
     let p ← instantiateMVars p
     if let some h ← plainly? p then return some h
     unless p.isAppOfArity ``Tx.Authorised 3 do return none
     let A ← about
-    let facts ← masterFacts cache old cells e src body
+    let facts ← Check.timed "facts" (masterFacts cache old cells e src body)
     unless ← listMasters do
       if let some m := memberOf (mkConst ``Tx.Who.anybody) (p.getArg! 0) then
         return some (mkAppN (mkConst ``authorised_of) #[A.old, A.e, p.getArg! 0, mkConst ``Tx.Who.anybody, m, mkApp2 (mkConst ``isAnybody) A.old A.e])
@@ -282,17 +310,16 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
           let h := mkExpectedPropHint (← mkEqRefl (mkConst kind)) (mkApp3 (mkConst ``Tx.Who.Is) A.e A.old (mkConst who))
           return some (mkAppN (mkConst ``authorised_of) #[A.old, A.e, p.getArg! 0, mkConst who, m, h])
       for (h, s) in facts do
-        if positive s then if let some r ← authorisedBy A (p.getArg! 0) h (← inferType h) then return some r
+        if positive s then if let some r ← once (mkApp p h) (do authorisedBy A (p.getArg! 0) h (← inferType h)) then return some r
       return none
     let mut who := #[]
     let mut either := #[]
+    if let some (w, _) ← Check.timed "clock" (clockBy A) then who := who.push w
     for (h, s) in facts do
-      if positive s && either.isEmpty then
-        let ty ← inferType h
-        if ty.isAppOfArity ``Or 2 then if let some l ← eitherOf A ty then either := l
-    if let some (w, _) ← clockBy A then who := who.push w
-    for (h, s) in facts do
-      if positive s then who := who ++ (← whoseBy A h (← inferType h)).map (·.1)
+      if positive s then
+        let (w, l) ← Check.timed "whose" (whoOf A h)
+        who := who ++ w
+        if either.isEmpty then either := l
     -- which of the lists `D`, `S`, `K`, `T` of `Tx.Guarded` it is for: that run is with `[.op 1]`, `[.op 2]`, `[.op 3]`, `[.op 4]`
     let what := match (p.getArg! 0).find? (·.isAppOfArity ``Tx.Who.op 1) with
       | some w => match w.appArg!.nat? with | some 1 => "data" | some 2 => "send" | some 3 => "code" | _ => "more"
@@ -303,9 +330,9 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
     let new ← if what == "data" then dataJson A body (← newDataNow.get) else pure Json.null
     let free ← freeNow.get
     let j := Json.mkObj [("what", what),
-      ("kind", if (e.getArg! 0).isConstOf ``MsgKind.internal then "int" else if (e.getArg! 0).isConstOf ``MsgKind.external then "ext" else "tt"),
+      ("kind", kindStr e),
       ("who", Json.arr (who.filterMap whoJson)), ("either", Json.arr (either.map fun l => Json.arr (l.filterMap whoJson))), ("facts", toJson (facts.map (·.2))), ("place", ← place.get)] |>.mergeObj <|
-      Json.mkObj (match free with | some why => [("free", Json.str why)] | none => []) |>.mergeObj <|
+      Json.mkObj (match free with | some why => (match why with | (w, at') => [("free", Json.str (if at' == "" then w else s!"{w}, at {at'}")), ("stop", Json.str at')]) | none => []) |>.mergeObj <|
       Json.mkObj (if what == "data" then [("stays", if free.isSome then Json.null else stays), ("new", if free.isSome then Json.null else new)] else if what == "send" then [("carries", toJson carries), ("sent", words)] else [])
     let line := s!"[masters] {j.compress}"
     unless (← said.get).contains line do
@@ -332,12 +359,19 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
     let carries : MetaM (Option Expr) := do
       let some (_, l, r) := held.eq? | return none
       if l == r then return some (mkApp3 (mkConst ``Or.inr) t c (mkApp3 (mkConst ``Or.inl) held c' (← mkEqRefl l)))
-      return (← carriesBy (← about).header? e value mode msg).map fun h => mkApp3 (mkConst ``Or.inr) t c (mkApp3 (mkConst ``Or.inr) held c' h)
+      return (← once (mkApp2 (mkConst ``Tx.Carries) mode msg) do Check.timed "carries" (carriesBy (← about).header? e value mode msg)).map fun h => mkApp3 (mkConst ``Or.inr) t c (mkApp3 (mkConst ``Or.inr) held c' h)
     let more : MetaM (Option Expr) := do return (← told t).map (mkApp3 (mkConst ``Or.inl) t c)
     let hb? ← if ← listMasters then do
         let h ← carries
         carried.set h.isSome
-        sent.set (← messageJson (← about) body mode msg)
+        let key := mkApp2 (mkConst ``Tx.Carries) mode msg
+        let j ← match (← described.get)[key]? with
+          | some j => pure j
+          | none => do
+            let j ← Check.timed "message in words" (messageJson (← about) body mode msg)
+            described.modify (·.insert key j)
+            pure j
+        sent.set j
         if h.isNone && (← IO.getEnv "ENGINE_MASTERS") == some "2" then
           logLine s!"[not carried] mode {← ppExpr mode} {((← ppExpr msg).pretty 1000000).take 5000}"
         if h.isSome then pure h else more

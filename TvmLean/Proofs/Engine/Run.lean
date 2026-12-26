@@ -207,13 +207,31 @@ def stepK (T : Table) (Γ : Ctx) (K K' U : SState → Prop) (s : SState) : Prop 
         | _ => False
       | k => handledK K' c2 c1 (loopK k K' ⟨l, c0, c1, c2, c3, c4, c5, c7, .quit 0, ch⟩)
 
+/-- `p` before the next turn of a `REPEAT` (the turns left may be of no known number: then nothing is computed), else `q`. -/
+def restK (s : SState) (p q : Prop) : Prop :=
+  match s with
+  | ⟨_, _, _, _, _, _, _, _, cc, _⟩ => match cc with
+    | .repeatBody _ _ _ => p
+    | _ => q
+
+theorem restK_or {s : SState} {p q : Prop} (h : restK s p q) : p ∨ q := by
+  unfold restK at h
+  split at h
+  split at h
+  · exact .inl h
+  · exact .inr h
+
 /-- At most `N` steps of a run from `s`, to the next fork; `n` the steps of the VM left. -/
-def run (T : Table) (Γ : Ctx) (n : Nat) (N : Nat) : SState → Prop :=
-  Nat.rec (motive := fun _ => SState → Prop) (Later Γ n) (fun _ K s => stepK T Γ K (Later Γ n) (Later Γ n) s) N
+def runOn (T : Table) (Γ : Ctx) (n : Nat) (N : Nat) : SState → Prop :=
+  Nat.rec (motive := fun _ => SState → Prop) (Later Γ n) (fun _ K s => restK s (Later Γ n s) (stepK T Γ K (Later Γ n) (Later Γ n) s)) N
+
+/-- As `runOn`, with a turn of a `REPEAT` if one is the first step. -/
+def run (T : Table) (Γ : Ctx) (n : Nat) (N : Nat) (s : SState) : Prop :=
+  Nat.rec (motive := fun _ => Prop) (Later Γ n s) (fun N _ => stepK T Γ (runOn T Γ n N) (Later Γ n) (Later Γ n) s) N
 
 /-- As `run` for one step more, the first of them in code that is decoded: what `Good Γ n s` needs. -/
 def run1 (T : Table) (Γ : Ctx) (n : Nat) (N : Nat) (s : SState) : Prop :=
-  stepK T Γ (run T Γ n N) (Later Γ n) (fun _ => False) s
+  stepK T Γ (runOn T Γ n N) (Later Γ n) (fun _ => False) s
 
 /-! ## The theorem -/
 
@@ -740,18 +758,28 @@ theorem stepK_sound {s : SState} (hw : stepK T Γ K K' U s) (hΓ : Γ.Ok)
     · obtain ⟨hH, hw⟩ := handledK_ok hw
       exact loopK_sound hw hK' (s := ⟨l, c0, c1, c2, c3, c4, c5, c7, .quit 0, ch⟩) hd (hH.mono hK') hch h1 h2
 
-theorem run_later {N : Nat} {s : SState} (hΓ : Γ.Ok) (hw : run T Γ n N s) : Later Γ n s := by
+theorem runOn_later {N : Nat} {s : SState} (hΓ : Γ.Ok) (hw : runOn T Γ n N s) : Later Γ n s := by
   induction N generalizing s with
   | zero => exact hw
   | succ N ih =>
+    rcases restK_or hw with hw | hw
+    · exact hw
     refine ⟨fun m hm => ?_⟩
     exact stepK_sound hw hΓ (fun s h => (ih h).mono (Nat.le_of_lt hm)) (fun s h => h.mono (Nat.le_of_lt hm))
+      (fun s h => h.good m hm)
+
+theorem run_later {N : Nat} {s : SState} (hΓ : Γ.Ok) (hw : run T Γ n N s) : Later Γ n s := by
+  cases N with
+  | zero => exact hw
+  | succ N =>
+    refine ⟨fun m hm => ?_⟩
+    exact stepK_sound hw hΓ (fun s h => (runOn_later hΓ h).mono (Nat.le_of_lt hm)) (fun s h => h.mono (Nat.le_of_lt hm))
       (fun s h => h.good m hm)
 
 /-- **The theorem of the engine**: the proposition `run` computes implies that every run from `s` has the
 property. -/
 theorem run_sound {N : Nat} {s : SState} (hΓ : Γ.Ok) (hw : run1 T Γ n N s) : Good Γ n s :=
-  stepK_sound hw hΓ (fun _ h => run_later hΓ h) (fun _ h => h) (fun _ h => h.elim)
+  stepK_sound hw hΓ (fun _ h => runOn_later hΓ h) (fun _ h => h) (fun _ h => h.elim)
 
 /-- The code decoded further: a state says of its code only what it is. -/
 theorem Later.recode {l : List SVal} {c0 c1 c2 c3 : SCont} {c4 c5 : Cell} {c7 : List SVal} {t : Slice} {c : Code t} {r : SRegs}

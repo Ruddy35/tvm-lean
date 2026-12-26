@@ -281,8 +281,10 @@ theorem pushCtr_rule (k : Nat) : Rule (.pushCtr k) (wPushCtr k) := by
     rw [hr]; rfl
   · exact hw.elim
 
-/-- `POP c4`, `POP c5`. -/
+/-- `POP c0`, `POP c3`, `POP c4`, `POP c5`: the code that a call by a number runs in (`c3`) may be another from then on. -/
 def wPopCtr (k : Nat) : Wp := fun _ K _ s => match k with
+  | 0 => popContK s.stack fun c l => K ((s.setStack l).setC0 c)
+  | 3 => popContK s.stack fun c l => K ((s.setStack l).setC3 c)
   | 4 => popCellK s.stack fun c l => K ((s.setStack l).setC4 c)
   | 5 => popCellK s.stack fun c l => K ((s.setStack l).setC5 c)
   | _ => False
@@ -307,10 +309,38 @@ theorem Out.popAsCell {Γ : Ctx} {x₀ : VmState} {R : Array BitString} {s : SSt
     | _ => exact he (by intro c; simp [SVal.den])
   | _ => exact he (by intro c; simp [SVal.den])
 
+/-- `VM.pop` where a continuation is asked for by what follows. -/
+theorem Out.popAsCont {Γ : Ctx} {x₀ : VmState} {R : Array BitString} {s : SState} {x : VmState} {f : Value → VM Unit}
+    {Q : Unit → VmState → Prop} {F : SCont → List SVal → Prop} (h : Here Γ x₀ R s x) (hw : popContK s.stack F)
+    (hf : ∀ v y, (∀ c, v ≠ .cont c) → ExceptT.run (f v) y = (.error .typeChk, y))
+    (k : ∀ (c : SCont) l y, F c l → Here Γ x₀ R (s.setStack l) y → Out x₀ R (ExceptT.run (f (.cont c.den)) y) Q) :
+    Out x₀ R (ExceptT.run (VM.pop >>= f) x) Q := by
+  refine Out.bind (Out.pop h (F := fun v l => popContK (v :: l) F) (by unfold popContK at hw ⊢; exact hw) ?_)
+  intro v l hw hh
+  have he : (∀ c, v.den ≠ .cont c) → Out x₀ R (ExceptT.run (f v.den) { x with stack := denStack l }) Q := fun hv => by
+    rw [hf _ _ hv]; exact hh.err' (e := .typeChk) (by decide)
+  cases v with
+  | cont c => exact k c l _ hw hh
+  | maybe o => cases o <;> exact he (by intro c; simp [SVal.den])
+  | any v => cases v with
+    | cont c => exact k (.any c) l _ (hw c rfl) hh
+    | _ => exact he (by intro c; simp [SVal.den])
+  | _ => exact he (by intro c; simp [SVal.den])
+
 theorem popCtr_rule (k : Nat) : Rule (.popCtr k) (wPopCtr k) := by
   rule_start
   unfold wPopCtr at hw
   split at hw
+  · refine Out.popAsCont h hw ?_ ?_
+    · intro v y hv
+      cases v <;> first | exact absurd rfl (hv _) | rfl
+    · intro c l y hw hh
+      exact Here.next (hh.setC0 c) (hK _ hw)
+  · refine Out.popAsCont h hw ?_ ?_
+    · intro v y hv
+      cases v <;> first | exact absurd rfl (hv _) | rfl
+    · intro c l y hw hh
+      exact Here.next (hh.setC3 c) (hK _ hw)
   · refine Out.popAsCell h hw ?_ ?_
     · intro v y hv
       cases v <;> first | exact absurd rfl (hv _) | rfl

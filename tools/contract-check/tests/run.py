@@ -740,10 +740,59 @@ def standard_large_loops():
     # turn on; a stack that grows (`DEC; PUSHNULL; SWAP`), a register that changes (`DEC; SAMEALTSAVE`) are let go of at their place, with it named
     s = standard("LoopKind", loop_code("a531c8c901"), large=True)
     assert not let_go("LoopKind") and s["answers"]["ton"] == "proved", (let_go("LoopKind"), s["answers"])
+    # `s3 PUSH; PUSHCONT {INC}; REPEAT`: as many turns as the message has nanotons, a family over the turns left
+    s = standard("LoopRepeat", boc(field(0x2391A4E4, 32)), large=True)
+    assert not let_go("LoopRepeat") and s["answers"]["ton"] == "proved", (let_go("LoopRepeat"), s["answers"])
+    # a value that is null or an integer, as the counter says (`DEC; NIP; DUP; PUSHCONT {NULL}; PUSHCONT {0}; IFELSE; SWAP`): a family with any value there
+    s = standard("LoopNull", loop_code("a53120916d9170e201"), large=True)
+    assert not let_go("LoopNull") and s["answers"]["ton"] == "proved", (let_go("LoopNull"), s["answers"])
     for name, body in (("LoopDepth", "a56d01"), ("LoopCont", "a5edfb")):
         standard(name, loop_code(body), large=True)
         assert all(", at " in x for x in let_go(name)), let_go(name)
     assert any("a loop whose turns change" in x for x in let_go("LoopDepth")), let_go("LoopDepth")
+
+
+@test(full=True)
+def standard_large_recursion():
+    # a code that calls itself for ever for an internal message (`DUP; IFRET; PUSH c3; JMPX`): let go of after so many jumps, before the stack of the search is full
+    standard("Recursion", boc(field(0x20DCED43D9, 40)), large=True)
+    assert let_go("Recursion") and all("a recursion?" in x and ", at " in x for x in let_go("Recursion")), let_go("Recursion")
+
+
+def lists(s: dict) -> dict[str, set]:
+    """The lists of the rules shown: by topic, whom each names (an operation by its number)."""
+    return {x["topic"]: {n if k == "op" else k for k, n in x["who"]} for x in s["r"]["rules"] if x["status"] == "shown" and x["topic"] != "field"}
+
+
+@test(full=True)
+def standard_large_hidden():
+    # what is done after a place that is let go of may be anything: whoever leads there is in every list (hidden.tolk: code out of the message, a loop
+    # whose stack grows, a recursion, and behind them a new code, all the money), and no question is answered by a list that hides it
+    s = standard("Hidden", str(STANDARD / "hidden.boc"), large=True)
+    who, hidden = lists(s), {0x20000002, 0x20000003, 0x20000004}
+    assert {"data", "send", "within", "code"} <= set(who) and all(hidden <= who[k] for k in ("data", "send", "within", "code")), (who, let_go("Hidden"))
+    assert not {0x20000001, 0x20000005, 0x20000006, "anyInternal", "anyExternal", "anybody"} & set().union(*who.values()), who
+    assert not {"proved"} & {s["answers"][k] for k in ("ton", "owner", "code")} and s["field0"] != "shown", s
+    # the same places behind the check of the owner: they are the owner's
+    s = standard("HiddenOwner", str(STANDARD / "hidden-owner.boc"), large=True)
+    assert let_go("HiddenOwner") and all(w == {"sender"} for k, w in lists(s).items() if k in ("data", "send", "within", "code")), lists(s)
+    assert {s["answers"][k] for k in ("ton", "owner", "code")} == {"proved"}, s["answers"]
+
+
+@test(full=True)
+def standard_large_time_over():
+    # the time is over before anything is found, or after a part of it: whoever leads to what was not looked at is in every list, and nothing is answered `proved`
+    for ms in ("0", "1500"):
+        os.environ["ENGINE_KIND_MS"] = ms
+        try:
+            s = standard("Late" + ms, str(STANDARD / "faulty.boc"), large=True)
+        finally:
+            del os.environ["ENGINE_KIND_MS"]
+        who = lists(s)
+        assert any("the time is over" in x for x in let_go("Late" + ms)), let_go("Late" + ms)
+        for op, k in ((0x10000001, "data"), (0x10000002, "data"), (0x10000003, "send"), (0x10000003, "within"), (0x10000004, "code"), (0x10000005, "send")):
+            assert {op, "anyInternal", "anybody"} & who[k], (ms, hex(op), k, who)
+        assert not {"proved"} & {s["answers"][k] for k in ("ton", "owner", "code")}, s["answers"]
 
 
 @test(full=True)

@@ -115,6 +115,19 @@ def actsPred? (Γ : Expr) : MetaM (Option Expr) := do
   unless b.isAppOfArity ``Acts 2 && b.appArg! == .bvar 0 && !b.appFn!.hasLooseBVars do return none
   return some b.appFn!
 
+/-- The kind of the transaction of the environment `e`, for the log. -/
+def kindStr (e : Expr) : String :=
+  if (e.getArg! 0).isConstOf ``Tx.MsgKind.internal then "int" else if (e.getArg! 0).isConstOf ``Tx.MsgKind.external then "ext" else "tt"
+
+/-- The places of the file `ENGINE_FREE` (a line for each: the kind of the transaction, a tab, the place) for the environment `e?`. -/
+def knownFree (e? : Option Expr) : MetaM (Std.HashSet String) := do
+  let some f ← IO.getEnv "ENGINE_FREE" | return {}
+  let some e := e? | return {}
+  let mut out := {}
+  for l in ← (try IO.FS.lines f catch _ => pure #[]) do
+    if let [k, p] := l.splitOn "\t" then if k == kindStr e then out := out.insert p
+  return out
+
 /-- The current goal by the engine, what the search leaves by `S`; whether nothing is left. -/
 def engineCore (S : Solver) : TacticM Bool := withMainContext do
   let g ← getMainGoal
@@ -175,6 +188,8 @@ def engineCore (S : Solver) : TacticM Bool := withMainContext do
   whnfMs.set 0
   omegaMs.set 0
   timers.set {}
+  Check.partTimes.set {}
+  loopFails.set {}
   -- the data that a loop keeps: the invariant itself, where nothing is asked of the actions that depends on the data
   let acts? ← actsPred? Γ
   let data? := acts?.map fun _ => match guard? Γ with
@@ -193,7 +208,15 @@ def engineCore (S : Solver) : TacticM Bool := withMainContext do
   -- for any number of steps: a theorem of a state met here is one inside a loop too, where it is a variable
   let g0 ← mkFreshExprSyntheticOpaqueMVar (.forallE `steps (mkConst ``Nat) (mkApp3 (mkConst ``Later) Γ (.bvar 0) s0) .default)
   let (x, g1) ← g0.mvarId!.intro `steps
-  let ok ← g1.withContext do solveAll S [{ goal := g1, cx := { cx with n := .fvar x }, kind := .later }] 100000
+  -- of the time that is left a kind of transaction that is no internal message has a share
+  let now ← IO.monoMsNow
+  kindDeadline.set none
+  if let some a := guard? Γ then
+    if let some d := (← IO.getEnv "CONTRACT_CHECK_DEADLINE").bind (·.toNat?) then
+      unless kindStr a[7]! == "int" do kindDeadline.set (some (now + (d - now) * 30 / 100))
+  -- (for the tests: the milliseconds each kind has)
+  if let some ms := (← IO.getEnv "ENGINE_KIND_MS").bind (·.toNat?) then kindDeadline.set (some (now + ms))
+  let ok ← g1.withContext do solveAll S [{ goal := g1, cx := { cx with n := .fvar x }, kind := .later }] searchFuel
   let pf := mkApp g0 n
   let t2 ← IO.monoMsNow
   let rfl' (a : Expr) : MetaM Expr := mkEqRefl a
@@ -205,6 +228,7 @@ def engineCore (S : Solver) : TacticM Bool := withMainContext do
   let pf := mkAppN (mkConst ``good_run) (#[Γ, fuel, s0, st] ++ args)
   let dec ← decodeMs.get
   trc s!"parts (ms, times): {(← timers.get).toList}"
+  trc s!"decoding (ms, times): {((← Check.partTimes.get).toArray.qsort fun a b => a.2.2 > b.2.2).map fun (n, k, t) => (n, t / 1000000, k)}"
   trc s!"code {dec} ms ({← builtInstrs.get} instructions), search {t2 - t0 - dec} ms ({← whnfMs.get} of it evaluation, {← omegaMs.get} omega), {← segments.get} segments, {← S.hits.get} states met again"
   g.assign (← mkExpectedTypeHint pf t)
   replaceMainGoal []
@@ -303,11 +327,11 @@ def didStr (old c4 c5 : Expr) : MetaM String := do
   return s!"in the code from {← place.get} on ({if c4 == old then "the data as they were" else "new data"}; {if l.isEmpty then "no action" else ", ".intercalate (l.take 6)})"
 
 /-- Why the engine lets go of a run, while the prover is asked who may do anything (for the log). -/
-initialize freeNow : IO.Ref (Option String) ← IO.mkRef none
+initialize freeNow : IO.Ref (Option (String × String)) ← IO.mkRef none
 
 /-- The arguments of `later_free` (`atEnd_free`, `atCom_free`) after the context: that the path is told by one of each list. `why`: for the log. -/
-def freeArgs? (prove : Expr → MetaM (Option Expr)) (why : String) (P : Expr) (a : Array Expr) : MetaM (Option (Array Expr)) := do
-  freeNow.set (some why)
+def freeArgs? (prove : Expr → MetaM (Option Expr)) (why at' : String) (P : Expr) (a : Array Expr) : MetaM (Option (Array Expr)) := do
+  freeNow.set (some (why, at'))
   try
     let told (l : Expr) : MetaM (Option Expr) := prove (mkApp3 (mkConst ``Tx.Authorised) l a[7]! a[8]!)
     let some hD ← told a[3]! | return none
@@ -372,7 +396,7 @@ def closeEnd (prove : Expr → MetaM (Option Expr)) (S SH : Check.StepSimp) (all
     let P := Γargs[0]!
     let what := s!"{if commit then "a COMMIT" else "a normal exit"} {← didStr (a[8]!) c4 c5}"
     let free (why : String) : TacticM (Option MessageData) := do
-      let some hs ← freeArgs? prove why P a | return some m!"  path: {Check.notShown}{what}: {why}"
+      let some hs ← freeArgs? prove why "" P a | return some m!"  path: {Check.notShown}{what}: {why}"
       g.assign (mkAppN (mkConst (if commit then ``atCom_free else ``atEnd_free)) (#[P] ++ a ++ targs[2:].toArray ++ hs))
       return none
     let some h5 := acts? | return ← free "its list of actions is not one the code puts together action by action (it may come out of a message), or \
@@ -636,12 +660,26 @@ def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
     setGoals [g₁]
     let old := (← g₁.withContext getLCtx).getFVarIds.foldl (·.insert ·) ({} : Std.HashSet FVarId)
     let (prove, facts) ← g₁.withContext do prover SH old (← instantiateMVars (← g₁.getType))
+    -- the rule for large codes, whose runs may be let go of
+    let guarded? := (← instantiateMVars (← g₁.getType)).find? (·.isAppOfArity ``Tx.Guarded 10)
+    -- a run told by one who may do anything need not be followed
+    let letGo (why : String) (_ : Cx) (g : MVarId) : TacticM Bool := do
+      let t ← instantiateMVars (← g.getType)
+      let Γ := t.getArg! 0
+      let s := t.getArg! 2
+      let some a := guard? Γ | return false
+      let at' ← g.withContext (placeStr s)
+      let some hs ← g.withContext (freeArgs? prove why at' (Γ.getArg! 0) a) | return false
+      g.assign (mkAppN (mkConst ``later_free) (#[Γ.getArg! 0] ++ a ++ Γ.getAppArgs[2:].toArray ++ #[t.getArg! 1, s] ++ hs))
+      trc s!"free: {why} at {at'}"
+      return true
     discard <| engineCore {
       prove
       facts
       eager := (← IO.getEnv "ENGINE_MASTERS").isSome
       told := ← IO.mkRef {}
-      free := (guard? ((← g₁.getType).getArg! 0)).isSome
+      free := guarded?.isSome
+      known := ← knownFree (guarded?.map (·.getArg! 6))
       finish := fun soon _ g => do
         let t0 ← IO.monoMsNow
         let r ← if soon then boundedTac 2000 (closeEnd prove S SH all old g args.elemsAndSeps) m!"  path: given up" else
@@ -668,18 +706,11 @@ def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
         let some r' ← bounded 40000 (S.run r.expr) | return none
         unless r'.expr.isAppOfArity ``Except.ok 3 do return none
         return some (r'.expr, ← mkEqTrans (← r.getProof) (← r'.getProof))
-      blocked := fun why _ g => do
+      letGo
+      blocked := fun why cx g => do
+        if ← letGo why cx g then return #[]
         let s := (← instantiateMVars (← g.getType)).getArg! 2
         let at' ← g.withContext (placeStr s)
-        -- a run told by one who may do anything need not be followed
-        let t ← instantiateMVars (← g.getType)
-        let Γ := t.getArg! 0
-        if let some a := guard? Γ then
-          let hs? ← g.withContext (freeArgs? prove s!"{why}, at {at'}" (Γ.getArg! 0) a)
-          if let some hs := hs? then
-            g.assign (mkAppN (mkConst ``later_free) (#[Γ.getArg! 0] ++ a ++ Γ.getAppArgs[2:].toArray ++ #[t.getArg! 1, s] ++ hs))
-            trc s!"free: {why} at {at'}"
-            return #[]
         let m := m!"  path: {Check.stoppedNoRule}(the engine: {why}), at {at'}"
         trc s!"blocked: {why} at {at'}"
         unless fallback && (s.getArg! 9).nat? == some 0 do return #[m]
@@ -700,6 +731,7 @@ def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
       gens := ← IO.mkRef {}
       seen := ← IO.mkRef {}
       shapes := ← IO.mkRef {}
+      firsts := ← IO.mkRef {}
       kept := ← IO.mkRef {}
       hits := ← IO.mkRef 0
       stop := if fallback then .always else .never }
