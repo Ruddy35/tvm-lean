@@ -197,7 +197,9 @@ def decode (root : Cell) : Option Config := do
           -- C++ keeps the version in an `int` (mc-config.h:594): from 2^31 on it is negative, below every
           -- version it is compared with, as 0 is
           let v ← Reader.uint 32
-          return (if v < 2 ^ 31 then v else 0, ← Reader.uint 64)) c
+          let caps ← Reader.uint 64
+          -- and the capabilities in a `long long` (595): negative, `has_capabilities` (617) says that there are none
+          return (if v < 2 ^ 31 then v else 0, if caps < 2 ^ 63 then caps else 0)) c
   let special := (base.param 31).bind fun c =>
     -- `vm::Dictionary(load_cell_slice_ref(param), 256)`: the HashmapE in the parameter's cell
     Reader.run Reader.hashmapE c |>.join

@@ -95,6 +95,13 @@ def abortCases (cfg0 : Cell) (versions : List Nat) : Array TxCase := Id.run do
         let msg := Cov.intMsgX (Cov.stdA 0 Cov.a1) 100000000
         out := out.push { x.case "" a msg with name := s!"v{v}/abort/special-{aname}/{mname}" }
         out := out.push { x.tt "" a with name := s!"v{v}/abort/special-{aname}/{mname}/tick" }
+    -- the configuration is decoded before the other inputs are read from their bags of cells: parameter 31 without its reference,
+    -- and a message, a shard account of level 1
+    let cfg31 := withParam x.cfg 31 (Cell.mkOrdinary #[true] #[])
+    let level1 := Cell.mkOrdinary #[] #[Cov.prunedOf Cov.data1]
+    out := out.push { x.case "" (Cov.active Cov.accept) level1 cfg31 with name := s!"v{v}/abort/config-first/message" }
+    out := out.push { x.case "" level1 (Cov.intMsgX (Cov.stdA 0 Cov.a1) 100000000) cfg31 with name := s!"v{v}/abort/config-first/account" }
+    out := out.push { x.tt "" level1 (config := cfg31) with name := s!"v{v}/abort/config-first/tick" }
     for (aborts, c) in deepCases x ++ badSpecialCases x do
       if aborts then out := out.push { c with name := s!"v{v}/abort/{(c.name.splitOn "cov/")[1]!}" }
     -- from version 10 a reserve with mode 4 reads the grams of `original_balance`, null if the message has an amount of a
