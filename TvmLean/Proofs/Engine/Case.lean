@@ -1,6 +1,7 @@
 import TvmLean.Proofs.Engine.Search
 import TvmLean.Proofs.Engine.Kept
 import TvmLean.Proofs.Engine.Counter
+import TvmLean.Proofs.Engine.Reads
 import TvmLean.Proofs.Engine.Fallback
 import TvmLean.Proofs.Engine.EndLemmas
 
@@ -491,7 +492,7 @@ where
     let idle := c4 == a[9]! && c5.isConstOf ``emptyActs
     if idle && kind != "ext" then return
     let j ← countsJson (← about) c4
-    let line := s!"[ends] {(Json.mkObj [("kind", kind), ("idle", idle), ("place", ← place.get)] |>.mergeObj j).compress}"
+    let line := s!"[ends] {(Json.mkObj [("kind", kind), ("idle", idle), ("place", ← place.get), ("signed", toJson ((← marks.get).contains "sign")), ("for", Json.arr (← saidFor (← about)))] |>.mergeObj j).compress}"
     unless (← endsSaid.get).contains line do
       endsSaid.modify (·.insert line)
       logLine line

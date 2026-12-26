@@ -14,16 +14,16 @@ import standard_page  # noqa: E402
 
 CSS = """
 :root { color-scheme: light dark; --bg: #fbfbf9; --fg: #1d1f21; --dim: #5d6469; --line: #d9dbd6; --card: #ffffff;
-  --proved: #1c6b3a; --open: #8a4b00; --unseen: #5d6469; }
+  --proved: #1c6b3a; --if: #5f6300; --open: #8a4b00; --unseen: #5d6469; }
 @media (prefers-color-scheme: dark) { :root { --bg: #16181a; --fg: #e8e8e4; --dim: #a0a6aa; --line: #34383b; --card: #1e2123;
-  --proved: #7fd19b; --open: #f0b264; --unseen: #a0a6aa; } }
+  --proved: #7fd19b; --if: #cfd06a; --open: #f0b264; --unseen: #a0a6aa; } }
 body { background: var(--bg); color: var(--fg); font: 17px/1.55 system-ui, sans-serif; margin: 0 auto; max-width: 46rem; padding: 2rem 1.1rem 4rem;
   overflow-wrap: anywhere; }
 h1 { font-size: 1.6rem; line-height: 1.25; } h2 { font-size: 1.25rem; margin-top: 2.2rem; } h3 { font-size: 1.05rem; margin: 1.6rem 0 .3rem; }
 table { border-collapse: collapse; width: 100%; } td, th { border-bottom: 1px solid var(--line); padding: .55rem .6rem .55rem 0; text-align: left;
   vertical-align: top; }
 code { font: .88em ui-monospace, monospace; } sub { color: var(--dim); font-size: .78em; vertical-align: baseline; }
-.proved { color: var(--proved); } .open { color: var(--open); } .unseen { color: var(--unseen); }
+.proved { color: var(--proved); } .if { color: var(--if); } .open { color: var(--open); } .unseen { color: var(--unseen); }
 details { border-top: 1px solid var(--line); margin-top: 2rem; padding-top: 1rem; } summary { cursor: pointer; font-weight: 600; }
 nav { color: var(--dim); float: right; } hr { display: none; } [hidden] { display: none; }
 """
@@ -84,7 +84,7 @@ def page(r: dict) -> str:
     mains = []
     for lang, more, other in (("en", "The details: every statement with its rule", "Русский"), ("ru", "Подробности: каждое утверждение с его правилом", "English")):
         md = standard_page.page(r, lang)
-        labels = {standard_answers.label(v, t): v for v in ("proved", "open", "unseen") for t in ("", *standard_answers.TOPICS)}  # (in the language `page` has just set)
+        labels = {standard_answers.label(v, t): v for v in ("proved", "if", "open", "unseen") for t in ("", *standard_answers.TOPICS)}  # (in the language `page` has just set)
         to = "ru" if lang == "en" else "en"
         mains.append(f'<main lang="{lang}">\n<nav><a href="#" data-l="{to}">{other}</a></nav>\n' + body(md, labels).replace("@@MORE@@", more) + "\n</main>")
     return (f'<!DOCTYPE html>\n<html lang="en">\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n'

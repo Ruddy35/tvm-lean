@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 from standard_names import SIGNERS
+from standard_rests import covers, sig_of, unsigned
 
 
 def ends(log: Path) -> list[dict]:
@@ -65,8 +66,45 @@ def other_signatures(log: str) -> set[str]:
 
 
 def signs(r) -> bool:
-    """Whether the record is of an internal message with a signature that the path has checked."""
-    return r.kind == "int" and (any(w[0] in SIGNERS for w in r.who) or any("signed" in f and not f.startswith("not (") for f in r.facts))
+    """Whether the record is of an internal message on whose way a signature was checked: by the instructions that have run (`signed`), not only by what the conditions say of it."""
+    return r.kind == "int" and (getattr(r, "signed", True) or any(w[0] in SIGNERS for w in r.who))
+
+
+def within(rs: list, kind: str, at: tuple) -> bool | None:
+    """Whether the `w` bits at the bit `q` of the body (`at`: `(w, q)`) are part of what is signed, wherever a signed message of the kind does something; None: not seen."""
+    mine = [r for r in rs if r.kind == kind and (kind == "ext" or signs(r))]
+    said = [[covers(sig_of(w), at[1], at[0]) for w in r.who if w[0] in SIGNERS] for r in mine]
+    if mine and all(any(x) for x in said):
+        return True
+    return False if any(l and all(x is False for x in l) for l in said) else None
+
+
+def signed_for(es: list[dict], rs: list) -> tuple[list[tuple], bool]:
+    """How the contract knows for which account a message was signed: the places of the numbers of the data that every signed message that does something carries in what is signed, compared with the data's, and
+    that do not grow; and whether every one has the contract's own address there."""
+    signed = [e for e in es if e["kind"] == "ext" or e.get("signed", True)]
+    sigs = {k: [sig_of(w) for r in rs if r.kind == k for w in r.who if w[0] in SIGNERS] for k in ("ext", "int")}
+    if not signed:
+        return [], False
+
+    def of(e: dict) -> set:
+        mine = sigs.get(e["kind"], [])
+        # (read in the body itself, as the counter is)
+        out = {(tuple(c["after"]), c["width"]) for c in e["carried"] if c["grows"] is not True and within(rs, e["kind"], (c["w"], c["q"]))}
+        for x in e.get("for", []):
+            read, what = x["read"], x["is"]
+            itself = any(s[0] != "last" and not read["path"] and s[1] <= read["from"] < s[1] + 512 for s in mine)
+            if not mine or itself or any(unsigned(s, read) for s in mine):
+                continue
+            if what == "me":
+                out.add("me")
+            elif not what["path"] and isinstance(what["place"]["part"], int):
+                out.add((tuple(what["place"]["after"]), what["place"]["part"]))
+        return out
+    common = set.intersection(*map(of, signed))
+    # (a number that grows on some way is a counter; one of a few bits tells no accounts apart)
+    counters = {(tuple(c["after"]), c["width"]) for e in es for c in e["carried"] if c["grows"]}
+    return sorted((x for x in common - {"me"} if x not in counters and x[1] >= 8), key=str), "me" in common
 
 
 class Counter:
@@ -76,6 +114,8 @@ class Counter:
 
     def __init__(self, lean_place, lean_list, lean_who):
         self.c, self.at, self.who, self.bad, self.looked, self.dropped, self.outside, self.none = None, (0, 0), [], [], False, False, False, False
+        # whether the counter is in what is signed, of external and of internal messages (`within`)
+        self.signed = {"replay": None, "inside": None}
         self.lean_place, self.lean_list, self.lean_who = lean_place, lean_list, lean_who
 
     @property
@@ -118,7 +158,7 @@ class Counter:
             shown = self.c is not None and not self.dropped and proved and not (topic == "inside" and any(w[0] in ("anyInternal", "anybody") for w in self.who))
             if shown:
                 who = f" {self.lean_list(self.who, self.lean_who)}" if topic == "inside" else ""
-                r = Rule("Guarded." + name, topic, f"Tx.{name} {self.lean_place(self.place)} {at[0]} {at[1]}{who}", self.who if topic == "inside" else None, place=self.place, width=at[0], body=at[1])
+                r = Rule("Guarded." + name, topic, f"Tx.{name} {self.lean_place(self.place)} {at[0]} {at[1]}{who}", self.who if topic == "inside" else None, place=self.place, width=at[0], body=at[1], signed=self.signed[topic])
             else:
                 r = Rule(name, topic, "")
                 r.bad = [p["id"] for p in self.paths()] if topic == "replay" else ["signed"]
@@ -156,7 +196,8 @@ def find(log: Path, inside: list, rs: list, stopped: dict, choose, lean_place, l
         return out
     at = lambda e, c: {x[2:] for x in carried(e) if x[:2] == c[:2]}
     least = [(c, [e for e in es if e["kind"] != "ext" and not at(e, c) and not keeps(e, c[0], c[1])]) for c in sorted(common, key=str)]
-    c, lost = min(least, key=lambda x: len(x[1]))
+    # (of several that serve, one that is signed)
+    c, lost = min(least, key=lambda x: (len(x[1]), bool(ext) and within(rs, "ext", x[0][2:]) is not True))
     if lost and not ext:
         return out
     if lost:
@@ -167,6 +208,7 @@ def find(log: Path, inside: list, rs: list, stopped: dict, choose, lean_place, l
     where = [at(e, c) for e in counted if at(e, c)]
     same = set.intersection(*where) if where else {c[2:]}
     out.at = min(same) if same else c[2:]
-    # (a signature that comes with no counter: nothing is said of the messages inside)
-    out.who = [("anyInternal", None)] if not same or any(w[0] in SIGNERS for w in who) else [w for w in who if w[0] != "clock"]
+    out.signed = {"replay": within(rs, "ext", c[2:]) if ext else None, "inside": within(rs, "int", out.at)}
+    # (a message on whose way a signature is checked and that comes with no counter: nothing is said of the messages inside)
+    out.who = [("anyInternal", None)] if not same or any(map(signs, inside)) else [w for w in who if w[0] != "clock"]
     return out

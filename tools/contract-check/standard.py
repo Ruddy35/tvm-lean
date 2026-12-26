@@ -244,6 +244,15 @@ class Rule:
                 "who": self.who, **self.info}
 
 
+def carried_signed(paths: list[Path_], w: int, q: int) -> bool | None:
+    """Whether the `w` bits at the bit `q` of the body are in what is signed on all these paths; None: not seen."""
+    from standard_rests import covers
+    said = [[covers(tuple(sig), q, w) for _, sig in p.sigs] for p in paths]
+    if said and all(any(x) for x in said):
+        return True
+    return False if any(l and all(x is False for x in l) for l in said) else None
+
+
 def choose(paths: list[Path_], fields: list[tuple[Place, str]], scope: str = "all") -> list[Rule]:
     """The rules to state, from what the probe said of the paths, and those that some path breaks. `scope`: `all`, or the kind of
     message that alone is followed."""
@@ -265,7 +274,7 @@ def choose(paths: list[Path_], fields: list[tuple[Place, str]], scope: str = "al
         if common:
             s, w, q = common[0]
             rules.append(Rule("CounterGuard", "replay", f"Tx.CounterGuard {lean_place(s)} {w} {q}",
-                              place=s, width=w, body=q))
+                              place=s, width=w, body=q, signed=carried_signed(ext, w, q)))
         else:
             rules.append(Rule("CounterGuard", "replay", "", bad=[p for p in ext if not p.counters] or ext))
     # signed messages inside internal ones: by a counter, or from somebody the data names
@@ -279,7 +288,7 @@ def choose(paths: list[Path_], fields: list[tuple[Place, str]], scope: str = "al
             s, w, q = common[0]
             who = cover(named)
             rules.append(Rule("InsideGuard", "inside", f"Tx.InsideGuard {lean_place(s)} {w} {q} {lean_list(who, lean_who)}", who,
-                              place=s, width=w, body=q))
+                              place=s, width=w, body=q, signed=carried_signed(signed, w, q)))
         else:
             rules.append(Rule("InsideGuard", "inside", "", bad=lost + [p for p in signed if not p.counters] or signed))
     # the data
