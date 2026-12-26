@@ -17,6 +17,7 @@ fun compared(x: int, y: int): int asm "CMP"
 fun oneOf(c: bool, x: int, y: int): int asm "CONDSELCHK"
 fun slice.loadVar(mutate self): int asm(-> 1 0) "LDVARUINT32"
 fun builder.storeVar(mutate self, x: int): self asm "STVARUINT32"
+fun loaded(c: cell): cell asm "XLOAD"
 fun hashOfBits(s: slice): int asm "SHA256U"
 
 fun onInternalMessage(in: InMessage) {
@@ -35,6 +36,8 @@ fun onInternalMessage(in: InMessage) {
     if (in.senderAddress != contract.getAddress()) {
         assert (in.senderAddress == st.owner) throw 73;
     }
-    val msg = createMessage({ bounce: false, value: ton("0.01"), dest: st.owner, body: b.endCell() });
+    debug.printString("near the end");
+    debug.print(n);
+    val msg = createMessage({ bounce: false, value: ton("0.01"), dest: st.owner, body: loaded(b.endCell()) });
     msg.send(64);
 }
