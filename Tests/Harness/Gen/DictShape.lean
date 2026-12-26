@@ -9,7 +9,7 @@ so a node whose label takes all the bits left though it is a fork, a leaf above 
 (`docs/audit/reading.md`, finding 19). Here the trees are drawn at random without regard to `n`: at every node the label is empty,
 short, one bit less than what is left, all of it or a bit more, written for the bits left; what follows is a value (bits or one
 reference), a fork, or a fork with a bit too many or a reference too few; in a prefix dictionary after a constructor bit, right or
-wrong. Each tree is read with the `n` it was written for and with others (0, 1, one less, one more, twice), by every instruction
+wrong. In a quarter of the trees one node is then damaged (cut inside its label, a bit or a reference less). Each tree is read with the `n` it was written for and with others (0, 1, one less, one more, twice), by every instruction
 of the dictionary suites, with keys that follow the paths of the tree: to a leaf, to a fork, past them, off them.
 
 The stack below the dictionary is that of a case of the suite, so no instruction is listed here by its operands.
@@ -50,6 +50,20 @@ private def tree (pfx : Bool) : Nat → Nat → G (Cell × Array BitString)
     if kind % 3 = 0 then return (Cell.mkOrdinary (head ++ ctor) #[Cell.mkOrdinary (natToBits 0x71 8) #[]], #[l])
     return (Cell.mkOrdinary (head ++ ctor ++ natToBits 0x7172 16) #[], #[l])
 
+/-- A node of the tree, at random, cut short inside its label or after it, with a bit changed, or without one of its references. -/
+private def damage : Nat → Cell → G Cell
+  | 0, c => return c
+  | depth + 1, c => do
+    if c.refs.size > 0 && (← nat 0 2) > 0 then
+      let i ← nat 0 (c.refs.size - 1)
+      return Cell.mkOrdinary c.bits (c.refs.set! i (← damage depth c.refs[i]!))
+    match ← nat 0 5 with
+    | 0 => return Cell.mkOrdinary c.bits c.refs.pop
+    | 1 => if c.bits.isEmpty then return c else
+      let i ← nat 0 (c.bits.size - 1)
+      return Cell.mkOrdinary (c.bits.set! i (!c.bits[i]!)) c.refs
+    | _ => return Cell.mkOrdinary (c.bits.extract 0 (← nat 0 c.bits.size)) c.refs
+
 /-- A tree, the `n` it is read with and a key. -/
 private structure Shape where
   dict : Cell
@@ -74,6 +88,7 @@ private def shapes (pfx : Bool) (count seed : Nat) : Array Shape := Id.run do
         | 4 => pure (key ++ #[true])
         | 5 => pure (key.extract 0 (n - 1))
         | _ => pure key
+      let d ← if (← nat 0 3) = 0 then damage 4 d else pure d
       return { dict := d, n, key }
     let (s, r) := step.run rng
     rng := r

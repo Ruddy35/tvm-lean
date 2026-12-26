@@ -2,6 +2,7 @@ import Tests.Harness.Registry
 import Tests.Harness.OracleHarness
 import Tests.Harness.FuzzHarness
 import Tests.Harness.Gen.DictShape
+import Tests.Harness.Gen.Digits
 
 /-!
 # Oracle cases put together from others
@@ -199,7 +200,7 @@ def report (seed : Nat) (cs : Array OracleCase) (sum : Nat × Nat × Nat) : IO (
     if r.ok then ran := ran + 1
     else if r.comparison?.isNone then
       skipped := skipped + 1
-      if skipped ≤ 5 then IO.println s!"[skipped] seed={seed} {c.name}: {(r.error?.getD "").take 160}"
+      if skipped ≤ 5 then IO.println s!"[skipped] seed={seed} {c.instr.name}/{c.name}: {(r.error?.getD "").take 160}"
     else
       ran := ran + 1
       bad := bad + 1
@@ -224,13 +225,17 @@ def run (cases : Array OracleCase) (count seed : Nat) : IO Nat := do
   IO.println s!"spliced: cases={sum.1} skipped={sum.2.1} failures={sum.2.2}"
   return sum.2.2
 
-/-- Every dictionary suite on `count` dictionaries read with a key length they were not built for (`Tests.Gen.DictShape`). -/
-def runShapes (suites : Array InstrSuite) (count seed : Nat) : IO Nat := do
+/-- The cases `casesOf` makes for every suite, in batches over the suites; `what` for the summary. -/
+def runGenerated (what : String) (suites : Array InstrSuite) (seed : Nat) (casesOf : InstrSuite → Array OracleCase) : IO Nat := do
   let mut sum := (0, 0, 0)
+  let mut cs : Array OracleCase := #[]
   for s in suites do
-    let cs := Tests.Gen.DictShape.casesOf s.id.name s.oracle count seed
-    if !cs.isEmpty then sum ← report seed cs sum
-  IO.println s!"spliced: shapes, cases={sum.1} skipped={sum.2.1} failures={sum.2.2}"
+    cs := cs ++ casesOf s
+    if cs.size ≥ 2000 then
+      sum ← report seed cs sum
+      cs := #[]
+  if !cs.isEmpty then sum ← report seed cs sum
+  IO.println s!"spliced: {what}, cases={sum.1} skipped={sum.2.1} failures={sum.2.2}"
   return sum.2.2
 
 end Tests.Splice

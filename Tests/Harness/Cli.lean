@@ -48,6 +48,11 @@ def parseCliArgs (args : List String) (opts : RunnerOpts := {}) : IO RunnerOpts 
       let n ← parsePositiveNatArg "--splice-tx" n
       let seed ← parsePositiveNatArg "--splice-tx" seed
       parseCliArgs rest { opts with spliceTx? := some (n, seed) }
+  | "--digits" :: ns :: rest => do
+      let [n, seed] := ns.splitOn "/" | throw (IO.userError s!"--digits: expected count/seed, got {ns}")
+      let n ← parsePositiveNatArg "--digits" n
+      let seed ← parsePositiveNatArg "--digits" seed
+      parseCliArgs rest { opts with digits? := some (n, seed) }
   | "--shape" :: ns :: rest => do
       let [n, seed] := ns.splitOn "/" | throw (IO.userError s!"--shape: expected count/seed, got {ns}")
       let n ← parsePositiveNatArg "--shape" n
