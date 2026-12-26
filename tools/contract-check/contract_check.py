@@ -581,7 +581,8 @@ theorem preserves{pbind} : {prem} →
         if args.step_heartbeats is not None:
             cut_opt += f"\nset_option check.stepHeartbeats {args.step_heartbeats} in"
         made: set[str] = set()
-        for thm, stack, g, binders, desc in KINDS:
+        # (the engine: the kinds that are small as a rule first; they take a share of the time at most, `kindDeadline`)
+        for thm, stack, g, binders, desc in sorted(KINDS, key=lambda k: ("tt", "ext", "int").index(re.sub("runs_|Old", "", k[0]))) if args.engine else KINDS:
             if only is not None and thm not in only:
                 continue
             # the runs of any global version once, for both theorems of a kind of transaction
