@@ -27,7 +27,7 @@ fun onInternalMessage(in: InMessage) {
     randomSeedMixed(blockchain.now());
     n = called(saved(n >> 8) >> 8);
     n = calledBy(calledWithAll(n >> 8) >> 8);
-    if (n == 5) { throwWith(75, n); }
+    if (n == 6) { throwWith(75, n); }
     n = inTuple(n >> 8, 5) + inGlobal(body.loadVar() >> 8);
     n = oneOf(compared(n, 7) > 0, n, hashOfBits(st.owner as slice) >> 8);
     var b = beginCell();
