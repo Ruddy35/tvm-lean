@@ -245,6 +245,9 @@ addresses, and states and proves who may do what (TvmLean/Proofs/Tx/Standard.lea
   can take out more than he brought, and with how many messages;
 * the data always keeps the form the code reads, so that no message leaves data the contract cannot read.
 
+The exit status is 0 if a rule is proved, 1 if none is, and 2 (`ERROR`, with the reason, and no page) if CODE is no BOC or cannot be read, or if every run ended by a fault of
+the tool before it looked at anything: that says nothing of the contract.
+
 The runs are followed twice at least. The first time (`Tx.Probe`, TvmLean/Proofs/Check/Standard.lean) every path that commits
 is asked which of this holds of it with which places; the places decide nothing, a rule with wrong ones is not proved. Then the
 rules that all paths allow are proved as any `rule`, with the form of the data as the invariant. A rule not shown there is

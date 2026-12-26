@@ -859,6 +859,44 @@ def standard_orders_of_a_named_wallet():
 
 
 @test()
+def standard_of_no_code_is_an_error():
+    """A code that is not there, cannot be read or is no BOC is an error, at once, in both ways to follow a code; and so is a tool that cannot run: neither is `not proved`, and
+    no page is written."""
+    no_boc, out = WORK / "no.boc", WORK / "none"
+    no_boc.write_text("te6 this is no bag of cells")
+    for way in ("0", "1"):
+        os.environ["STANDARD_LARGE"] = way
+        try:
+            for code, why in ((str(WORK / "missing.boc"), "No such file"), (str(no_boc), "no bag of cells"), (str(WORK), "directory"), ("b64:AAAA", "no bag of cells")):
+                t0 = time.time()
+                check(code, "--standard", "--name", "None", "--out", str(out / "None.lean"), code=2, want=("ERROR", why), never=("PROVED", "Traceback"))
+                assert time.time() - t0 < 5 and not list(out.glob("*.standard*")), (code, list(out.glob("*")))
+            # no lake: every run ends before it has looked at anything
+            old = {k: os.environ[k] for k in ("PATH", "HOME")}
+            os.environ.update(PATH="/nowhere", HOME=str(WORK / "nobody"))
+            try:
+                check(str(STANDARD / "guarded.boc"), "--standard", "--name", "NoLake", "--out", str(out / "NoLake.lean"), code=2, want=("ERROR", "the tool itself failed"), never=("NOT PROVED: no rule",))
+            finally:
+                os.environ.update(old)
+            assert not list(out.glob("*.standard*")), list(out.glob("*"))
+        finally:
+            del os.environ["STANDARD_LARGE"]
+
+
+@test()
+def a_check_that_looked_at_nothing():
+    """Which outcomes of a run say nothing of the contract, by its verdict."""
+    sys.path.insert(0, str(HERE.parent))
+    import verdict
+    at = {"place": "cell code, bit 0: PUSH", "end": "no-rule", "text": "stopped, no rule takes the next step (the engine: x)"}
+    lost = {**at, "place": None}
+    v = lambda what, kind, paths=(): {"verdict": what, "cause": {"kind": kind, "text": "why"}, "paths": list(paths)}
+    for x, failed in ((None, True), (v("ERROR", "usage"), True), (v("STOPPED", "checker"), True), (v("STOPPED", "memory"), True), (v("STOPPED", "no-rule", [lost, lost]), True),
+                      (v("STOPPED", "timeout"), False), (v("STOPPED", "no-rule", [lost, at]), False), (v("NOT PROVED", "verify"), False), (v("PROVED", None), False)):
+        assert (verdict.tool_failed(x, "a\nb") is not None) == failed, x
+
+
+@test()
 def standard_answers_say_no_more_than_the_rules():
     """The answers of made-up results: `proved` only of what the rules say."""
     sys.path[:0] = [str(HERE.parent), str(HERE.parent.parent / "contract-map")]

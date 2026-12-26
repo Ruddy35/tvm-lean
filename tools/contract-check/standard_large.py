@@ -371,6 +371,10 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
     rs, stopped = records(log), stops(printed)
     for i, r in enumerate(rs):
         r.n = i
+    # (what `engine_rule` says of a kind of runs that ended before its first step, TvmLean/Proofs/Engine/Rule.lean: of all of them it is no contract that may do anything)
+    if {r.kind for r in rs} == set(KINDS) and all((r.free or "").startswith("nothing of these runs was followed") for r in rs):
+        from standard import ToolFailed
+        raise ToolFailed(rs[0].free)
     m = re.search(r"the code ([0-9a-f]{64})", printed)
     complete = not stopped and "rests on `sorry`" in printed or "PROVED (" in printed and "NOT PROVED (" not in printed
     say(f"the search for who may do what: {len(rs)} place(s) of the code that change the data, send or install a code, {time.time() - t0:.0f} s"

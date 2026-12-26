@@ -168,6 +168,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -242,7 +243,7 @@ VERDICT_FILE: list[Path] = []
 
 def die(msg: str) -> None:
     """A usage error: status 2 (`verdict.STATUS`)."""
-    print(f"contract-check: {msg}", file=sys.stderr)
+    print(f"contract-check: ERROR: {msg}", file=sys.stderr)
     for f in VERDICT_FILE:
         write_verdict(f, {"verdict": "ERROR", "cause": {"kind": "usage", "text": msg}, "paths": []})
     sys.exit(2)
@@ -337,8 +338,9 @@ def cell_literal(source: str, name: str, what: str) -> tuple[str, str, bytes]:
     try:
         boc = boc2lean.load_source(source)
         cells, roots = boc2lean.parse_boc(boc)
-    except (OSError, ValueError, KeyError, IndexError, AssertionError) as ex:
-        die(f"{what}: no bag of cells in `{source}`: {ex}")
+    except (Exception, SystemExit) as ex:  # (`load_source` exits on a source it does not know)
+        shown = source if len(source) < 200 else source[:80] + "..."
+        die(f"{what}: no bag of cells in `{shown}`: {ex or type(ex).__name__}")
     em = boc2lean.Emitter(name, cells, roots[0])
     root = cells[roots[0]]
     h = boc2lean.repr_hash(root)
@@ -1393,6 +1395,7 @@ def main() -> None:
     inv_text = Path(args.inv).read_text() if args.inv else None
     if args.standard or (inv_text and re.search(r"^\s*--\s*contract-check:\s*rules\s+standard\s*$", inv_text, re.M)):
         import standard  # noqa: E402
+        cell_literal(args.code, "code", "code")  # (a code that is none is an error at once, not a contract of which nothing is proved)
         out = Path(args.out).parent if args.out else Path(tempfile.mkdtemp(prefix="contract-check-"))
         out.mkdir(parents=True, exist_ok=True)
         extra = (["--split"] if args.split else []) + (["--as-library"] if args.as_library else [])
@@ -1400,7 +1403,10 @@ def main() -> None:
         for k in ("timeout", "cut", "step_heartbeats", "max_steps"):
             if getattr(args, k) is not None:
                 extra += ["--" + k.replace("_", "-"), str(getattr(args, k))]
-        sys.exit(0 if standard.run(args.code, inv_text, out.resolve(), args.name or "Standard", extra) else 1)
+        try:
+            sys.exit(0 if standard.run(args.code, inv_text, out.resolve(), args.name or "Standard", extra) else 1)
+        except standard.ToolFailed as ex:
+            die(f"nothing of the code was looked at, the tool itself failed: {ex}")
     if not args.inv:
         ap.error("the Inv.lean file is needed (or --precheck, --standard)")
     if args.split and (args.module or args.single):
@@ -1487,4 +1493,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:  # (an error of the tool is none of the contract: not the status of `NOT PROVED`)
+        traceback.print_exc()
+        die("the tool itself failed (above)")
