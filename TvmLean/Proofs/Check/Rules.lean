@@ -8,6 +8,7 @@ import TvmLean.Proofs.Layout.Change
 import TvmLean.Proofs.Exec.Spec.ParamAny
 import TvmLean.Proofs.Check.Sent
 import TvmLean.Proofs.Tx.Rules
+import TvmLean.Proofs.Check.TimeLimit
 
 /-!
 # Checking rules on the transactions of a contract
@@ -550,6 +551,13 @@ register_option check.ruleDeadline : Nat := {
     contract-check --standard, which tries many rules on every path, most of them false"
 }
 
+/-- The time for one rule at the end of one path. -/
+register_option check.ruleTime : Nat := {
+  defValue := 0
+  descr := "the milliseconds after which no more closer is tried on one rule at the end of one path (0: no bound): contract-check --rule-seconds, for \
+    rules somebody else wrote, of which some may be false or out of reach, so that one does not take the time of all"
+}
+
 /-- Whether the time of the try is over. -/
 def ruleTimeOver : CoreM Bool := do
   let t := check.ruleDeadline.get (← getOptions)
@@ -722,6 +730,23 @@ syntax (name := checkRulePrep) "check_rule_prep" " [" Lean.Parser.Tactic.simpArg
 macro_rules
   | `(tactic| check_rule_prep [$_args,*]) => `(tactic| fail)
 
+/-- `proveRule` within `check.ruleTime`: no closer is begun after it, and what still runs a while later is given up with what
+was shown of the rule. A line for the driver says so (`statusLine`): that a rule was not shown in time is less than that no
+closer shows it. -/
+def proveRuleTimed (args : Array Syntax) (names : Array Name) (g : MVarId) : TacticM (List MVarId) := do
+  let t := check.ruleTime.get (← getOptions)
+  if t == 0 then return ← proveRule args names 64 g
+  let now ← IO.monoMsNow
+  -- (not beyond the time of the whole check)
+  let t := match (← IO.getEnv "CONTRACT_CHECK_DEADLINE").bind (·.toNat?) with
+    | some d => min t (max 1 (d - now))
+    | none => t
+  let r ← withTimeLimit (t + t / 4) (withOptions (fun o => check.ruleDeadline.set o (now + t)) (proveRule args names 64 g))
+  let left := r.getD [g]
+  if !left.isEmpty && now + t < (← IO.monoMsNow) then
+    statusLine s!"rule\t{← g.getTag}\tno time\t{(← IO.monoMsNow) - now}"
+  return left
+
 /-- The rules at the end of a path, one by one (their conjunction), each unfolded and proved (`proveRule`); the
 parts not shown, their tags the names of their rules. -/
 @[tactic checkRuleClose] def evalCheckRuleClose : Tactic := fun stx => do
@@ -749,10 +774,10 @@ parts not shown, their tags the names of their rules. -/
     if let some gs ← tryTac h (← `(tactic| check_rule_prep [$sargs,*])) then
       for g in gs do
         g.setTag name
-        left := left ++ (← proveRule args names 64 g)
+        left := left ++ (← proveRuleTimed args names g)
       continue
     let ty' ← h.withContext do return (← unfoldDefinition? ty).getD ty
-    left := left ++ (← proveRule args names 64 (← h.replaceTargetDefEq (← h.withContext do envReduce ty'.headBeta)))
+    left := left ++ (← proveRuleTimed args names (← h.replaceTargetDefEq (← h.withContext do envReduce ty'.headBeta)))
   replaceMainGoal left
 
 /-! ## The runs -/

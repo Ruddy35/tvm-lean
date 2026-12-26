@@ -583,6 +583,8 @@ theorem preserves{pbind} : {prem} →
             cut_opt += f"\nset_option check.maxSteps {args.max_steps} in"
         if args.step_heartbeats is not None:
             cut_opt += f"\nset_option check.stepHeartbeats {args.step_heartbeats} in"
+        if args.rule_seconds is not None:
+            cut_opt += f"\nset_option check.ruleTime {args.rule_seconds * 1000} in"
         made: set[str] = set()
         # (the engine: the kinds that are small as a rule first; they take a share of the time at most, `kindDeadline`)
         for thm, stack, g, binders, desc in sorted(KINDS, key=lambda k: ("tt", "ext", "int").index(re.sub("runs_|Old", "", k[0]))) if args.engine else KINDS:
@@ -1049,7 +1051,7 @@ def standing(status: Path, going: bool = False) -> str:
     steps: dict[str, int] = {}
     for line in text.splitlines():
         f = line.split("\t")
-        if len(f) >= 3:
+        if len(f) >= 3 and f[2] != "rule":
             thm = f[0].split(".")[-1]
             last[thm] = f
             steps[thm] = steps.get(thm, 0) + (f[2] == "step")
@@ -1065,6 +1067,16 @@ def standing(status: Path, going: bool = False) -> str:
             out.append(f"  {thm}: {steps[thm]} steps run; for {ago:.0f} s the proof of the paths from {where} (made, "
                        "or checked by the kernel)")
     return "\n".join(out) or "  (no step of a run was begun)"
+
+
+def out_of_time(status: Path) -> list[str]:
+    """The rules whose time (`--rule-seconds`) was over at the end of some path before a closer showed them (`proveRuleTimed`,
+    TvmLean/Proofs/Check/Rules.lean)."""
+    try:
+        text = status.read_text(errors="replace")
+    except OSError:
+        return []
+    return sorted({f[3].split(".")[-1] for f in (l.split("\t") for l in text.splitlines()) if len(f) > 4 and f[2] == "rule"})
 
 
 def stop_tree(pid: int) -> None:
@@ -1139,10 +1151,10 @@ class Checker:
 
     def run(self, jobs: list[tuple[list[str], Path]], bounded: bool = True) -> tuple[list[int], bool]:
         """Runs the commands at once, each with its log, under `--wrap`: their exit codes, and whether
-        they were killed (`GRACE` seconds after the end of the time, which the runs notice before)."""
+        they were killed (`--grace` seconds after the end of the time, which the runs notice before)."""
         wrap = self.args.wrap.split() if self.args.wrap else []
         procs = []
-        limit = self.deadline + GRACE if bounded and self.deadline is not None else None
+        limit = self.deadline + self.args.grace if bounded and self.deadline is not None else None
         killed = False
         said = time.monotonic()
         try:
@@ -1218,7 +1230,7 @@ def check_split(ck: Checker, ns: str, parts: dict, out: Path) -> tuple[bool, str
             if code != 0 and not killed:
                 msgs.append(report(output, texts[n]) or f"{n}: {output[-4000:]}")
         if killed:
-            msgs.append(f"stopped after {ck.args.timeout} s and {GRACE} s more:\n{standing(ck.status)}")
+            msgs.append(f"stopped after {ck.args.timeout} s and {ck.args.grace} s more:\n{standing(ck.status)}")
         return not killed and all(c == 0 for c in codes)
 
     ok = stage(["Common"]) and stage(list(parts["runs"])) and stage(["Main"])
@@ -1240,7 +1252,7 @@ def check_whole(ck: Checker, text: str, out: Path) -> tuple[bool, str, str]:
     codes, killed = ck.run([(cmd, log)])
     output = log.read_text(errors="replace")
     if killed:
-        return False, module, (f"stopped after {ck.args.timeout} s and {GRACE} s more:\n{standing(ck.status)}")
+        return False, module, (f"stopped after {ck.args.timeout} s and {ck.args.grace} s more:\n{standing(ck.status)}")
     if codes[0] != 0:
         return False, module, report(output, text) or output[-4000:]
     return True, module, ""
@@ -1362,6 +1374,9 @@ def main() -> None:
                     "longer step ends its path, reported where it stands")
     ap.add_argument("--max-steps", type=int, help="at most this many steps of each run (`check.maxSteps`): "
                     "the paths not ended then are reported where they stand")
+    ap.add_argument("--rule-seconds", type=int, help="the time one rule may take at the end of one path (`check.ruleTime`; no bound by default): a rule not "
+                    "shown in it is reported as not shown there, so that one rule out of reach does not take the time of the others")
+    ap.add_argument("--grace", type=int, default=GRACE, help="the seconds after the time of `--timeout` in which the check may report and end by itself, before it is killed (default: %(default)s)")
     ap.add_argument("--engine", action="store_true", help="the runs by the engine (TvmLean/Proofs/Engine/): the "
                     "kernel evaluates them, some milliseconds for an instruction; what it does not finish goes on by "
                     "the steps used without this")
@@ -1464,7 +1479,7 @@ def main() -> None:
     write_verdict(VERDICT_FILE[0], v | {
         "name": ns, "code": h.hex(), "seconds": round(dt, 1), "only": only_kinds(args) if args.only else None,
         "theorems": [f"{ns}.{t}" for t in theorems] if ok else [], "data": data_ok,
-        "assumed": assumed_libraries(h) if args.as_library else []})
+        "assumed": assumed_libraries(h) if args.as_library else [], "rules_out_of_time": out_of_time(ck.status)})
     if not ok:
         cause = f": {v['cause']['text'].splitlines()[0]}" if v["verdict"] == "STOPPED" and v["paths"] else ""
         print(f"{v['verdict']} ({dt:.0f} s): {ns}{cause} (the checker's output: {side.with_suffix('.log')}; "

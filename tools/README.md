@@ -71,7 +71,10 @@ instruction), the exit code, the path condition and the goal left. The paths a b
 (`--step-heartbeats`, `--max-steps`, `--timeout`), those where no rule takes the next step, and those
 that end with the invariant not shown are counted apart: only the last say anything of the
 invariant. Every step and every check has a bound, and a line every 5 minutes says where the runs
-stand. `--only runs_ext,...` checks some kinds of transaction only, `--cut N` sets how often a path is
+stand. `--rule-seconds N` gives each rule N seconds at the end of each path (no bound without it): what no closer shows by then is
+reported as not shown there, whatever hangs is given up (TvmLean/Proofs/Check/TimeLimit.lean), and `rules_out_of_time` of the verdict names
+those whose time was over, which says nothing against them. `--grace N` is what a check may take after `--timeout` to report and end, before
+it is killed. `--only runs_ext,...` checks some kinds of transaction only, `--cut N` sets how often a path is
 cut into auxiliary theorems. The runs of a kind of transaction are proved for every global version at once
 (`--by-version`: from version 4 on and below it by themselves, twice the time).
 

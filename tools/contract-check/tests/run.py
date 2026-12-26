@@ -452,6 +452,24 @@ def an_amount_of_zero():
 
 
 @test()
+def a_time_for_each_rule():
+    # the tactics alone: what hangs is given up with its state, the bits of an address are not evaluated
+    out = subprocess.run(["lake", "env", "lean", "--tstack=65536", str(HERE / "time_limit.lean")], cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=300)
+    assert out.returncode == 0 and "error" not in out.stdout and "PANIC" not in out.stdout, out.stdout[-2000:]
+
+
+@test(full=True)
+def a_rule_out_of_reach():
+    # one rule no closer shows takes its own time only; the other is not blamed, and the data (an amount 0 written as four bits) are shown
+    out, t0 = WORK / "TabOver.json", time.time()
+    check(str(REPO / "tools" / "pipeline" / "examples" / "tab" / "tab-over.boc"), str(HERE / "tab-over.lean"), "--engine", "--rule-seconds", "10", "--timeout", "900", "--grace", "20", "--verdict", str(out),
+          code=1, want=("NOT PROVED", "the rule[^\n]*R_overdraw[^\n]* is not shown"), never=("STOPPED", "R_known_senders[^\n]* is not shown", "the data left is not shown"))
+    v = json.loads(out.read_text())
+    assert v["rules_out_of_time"] == ["R_overdraw"], v["rules_out_of_time"]
+    assert time.time() - t0 < 600, "it took %d s" % (time.time() - t0)
+
+
+@test()
 def verdict_for_programs():
     f = WORK / "verdict.json"
     check(WALLET3, str(EXAMPLES / "wallet3.lean"), "--only", "runs_ext", "--max-steps", "5", "--verdict", str(f), code=3)

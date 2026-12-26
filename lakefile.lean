@@ -122,7 +122,7 @@ lean_lib TvmLeanProofs where
     `TvmLean.Proofs.Tx.Env, `TvmLean.Proofs.Tx.Inputs, `TvmLean.Proofs.Tx.InputsProof,
     `TvmLean.Proofs.Tx.JpNamed, `TvmLean.Proofs.Tx.OutMsg, `TvmLean.Proofs.Tx.OutMsgs,
     `TvmLean.Proofs.Tx.ActionOut, `TvmLean.Proofs.Tx.Sent, `TvmLean.Proofs.Tx.Rules,
-    `TvmLean.Proofs.Layout.Change, `TvmLean.Proofs.Check.Sent, `TvmLean.Proofs.Check.Rules,
+    `TvmLean.Proofs.Layout.Change, `TvmLean.Proofs.Check.Sent, `TvmLean.Proofs.Check.TimeLimit, `TvmLean.Proofs.Check.Rules,
     `TvmLean.Proofs.Tx.Standard, `TvmLean.Proofs.Tx.OneSend, `TvmLean.Proofs.Tx.ActsBy, `TvmLean.Proofs.Tx.Carries, `TvmLean.Proofs.Tx.Reserve, `TvmLean.Proofs.Tx.ReserveLeaves, `TvmLean.Proofs.Check.StandardAttr, `TvmLean.Proofs.Check.Standard, `TvmLean.Proofs.Tx.KindRules,
     `TvmLean.Proofs.Check.KindRules,
     `TvmLean.Proofs.Exec.FramedStdAddr, `TvmLean.Proofs.Check.StackNorm, `TvmLean.Proofs.Check.MsgAddr,
