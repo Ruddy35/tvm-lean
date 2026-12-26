@@ -737,6 +737,9 @@ def standard_large_loops():
     # `s3 PUSH; PUSHCONT {INC}; REPEAT`: as many turns as the message has nanotons, a family over the turns left
     s = standard("LoopRepeat", boc(field(0x2391A4E4, 32)), large=True)
     assert not let_go("LoopRepeat") and s["answers"]["money"] == "proved", (let_go("LoopRepeat"), s["answers"])
+    # a value that is null or an integer, as the counter says (`DEC; NIP; DUP; PUSHCONT {NULL}; PUSHCONT {0}; IFELSE; SWAP`): a family with any value there
+    s = standard("LoopNull", loop_code("a53120916d9170e201"), large=True)
+    assert not let_go("LoopNull") and s["answers"]["money"] == "proved", (let_go("LoopNull"), s["answers"])
     for name, body in (("LoopDepth", "a56d01"), ("LoopCont", "a5edfb")):
         standard(name, loop_code(body), large=True)
         assert all(", at " in x for x in let_go(name)), let_go(name)
