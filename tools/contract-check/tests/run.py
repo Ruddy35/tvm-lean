@@ -662,7 +662,11 @@ def standard(name: str, code: str, large: bool = False) -> dict:
                                                                                                              "gas": [x["status"] for x in r["gas"]]}
 
 
-ALL_PROVED = {"money": "proved", "owner": "proved", "code": "proved", "replay": "proved"}
+ALL_PROVED = {"ton": "proved", "orders": "proved", "owner": "proved", "code": "proved", "replay": "proved"}
+
+
+def first_screen(name: str, lang: str = "") -> str:
+    return (WORK / name / f"{name}.standard{lang}.md").read_text().split("\n---\n")[0]
 
 
 @test()
@@ -701,7 +705,9 @@ def standard_large_guarded():
     want = {"external": "shown", "data": "shown", "field0": "shown", "field1": "shown", "send": "shown", "code": "shown"}
     assert {k: s.get(k) for k in want} == want, s
     # (what it sends back to whoever asks is no more than came)
-    assert s["answers"] == {"money": "proved", "owner": "proved", "code": "proved", "replay": "unseen", "gas": "open"}, s["answers"]
+    # (that the answer to anybody goes back to him is not proved this way: the page says it as seen)
+    assert s["answers"] == {**ALL_PROVED, "orders": "open", "replay": "unseen", "gas": "open"}, s["answers"]
+    assert "goes back to whoever wrote; that is not proved" in first_screen("GuardedLarge"), first_screen("GuardedLarge")
     send = next(x for x in s["r"]["rules"] if x["topic"] == "send")
     assert sorted(k for k, _ in send["who"]) == ["op", "sender"] and send["paths"] == ["op10000005"], send
 
@@ -733,7 +739,7 @@ def standard_large_loops():
     # a loop the engine has no family for does not end a kind of runs: null and then a cell (`DEC; NIP; NEWC; ENDC; SWAP`) is followed from the second
     # turn on; a stack that grows (`DEC; PUSHNULL; SWAP`), a register that changes (`DEC; SAMEALTSAVE`) are let go of at their place, with it named
     s = standard("LoopKind", loop_code("a531c8c901"), large=True)
-    assert not let_go("LoopKind") and s["answers"]["money"] == "proved", (let_go("LoopKind"), s["answers"])
+    assert not let_go("LoopKind") and s["answers"]["ton"] == "proved", (let_go("LoopKind"), s["answers"])
     for name, body in (("LoopDepth", "a56d01"), ("LoopCont", "a5edfb")):
         standard(name, loop_code(body), large=True)
         assert all(", at " in x for x in let_go(name)), let_go(name)
@@ -748,6 +754,148 @@ def standard_large_jetton():
     who = {x["topic"]: sorted({k for k, _ in x["who"]}) for x in s["r"]["rules"] if x["status"] == "shown"}
     assert who["send"] == ["sender", "siblingIn"] and "op" not in who["data"] and s["field0"] == "shown", s
     assert s["answers"]["code"] == s["answers"]["owner"] == "proved", s["answers"]
+
+
+def tokens_moved(name: str, s: dict, proved: str, op: str, to: str) -> None:
+    """Of a contract that sends a TEP-74 `transfer` at anybody's word: what is proved of the rest stays proved, and the page says that tokens move, and that
+    the message says how many and to whom."""
+    assert s["answers"]["owner"] == "proved" and s["answers"]["orders"] == "open" and s[proved] == "shown", s
+    for lang, words in (("", ("**Not proved: here is what a stranger can make it send**: `transfer` (moves tokens)",
+                              "**this moves tokens**", "how many: out of the message", "to whom: out of the message")),
+                        (".ru", ("`transfer` (двигает жетоны)", "**это двигает жетоны**",
+                                 "сколько: из сообщения", "кому: из сообщения"))):
+        page = first_screen(name, lang)
+        assert all(x in page for x in (*words, op, *([to] if not lang else []))), page[:9000]
+
+
+@test(full=True)
+def standard_orders_of_anybody():
+    s = standard("Orders", str(STANDARD / "orders.boc"))
+    tokens_moved("Orders", s, "to", "0x10000006", "transfer, TEP-74")
+    # that all goes to its own token wallet says little of its TON: the wallet gives what is left to whom the order names
+    assert s["answers"]["ton"] == "open" or s["within"] == s["once"] == "shown", s
+
+
+@test(full=True)
+def standard_large_orders_of_anybody():
+    s = standard("OrdersLarge", str(STANDARD / "orders.boc"), large=True)
+    tokens_moved("OrdersLarge", s, "send", "0x10000006", "to an address of its data")
+
+
+@test(full=True)
+def standard_orders_of_the_owner():
+    # the same with the owner asked first: nobody else makes it send, in both ways
+    for name, large in (("OrdersOwner", False), ("OrdersOwnerLarge", True)):
+        s = standard(name, str(STANDARD / "orders-owner.boc"), large=large)
+        assert s["send"] == "shown" and s["answers"] == {**ALL_PROVED, "gas": "proved"}, s["answers"]
+
+
+@test(full=True)
+def standard_orders_back_to_a_token_wallet():
+    # whatever others make it send goes back to the one who wrote, that is proved; but a token wallet that brings a notice gets the order to send the tokens on.
+    # They move by a message with no TON but those that came: "a stranger cannot take its TON" is proved, and says nothing of them
+    for name, large, proved, words in (("OrdersBack", False, "back", "a stranger can write through another contract"),
+                                       ("OrdersBackLarge", True, "send", "anybody can send such a notice of tokens that never came")):
+        s = standard(name, str(STANDARD / "orders-back.boc"), large=large)
+        assert s["answers"]["ton"] == "proved" and "Can a stranger take its TON? | **No: proved**" in first_screen(name), s["answers"]
+        tokens_moved(name, s, proved, "0x7362d09c", words)
+
+
+@test(full=True)
+def standard_orders_of_a_named_wallet():
+    # only a wallet the data name makes it send, that is proved; and the wallet writes when anybody sends the contract tokens
+    for name, large in (("OrdersNotice", False), ("OrdersNoticeLarge", True)):
+        s = standard(name, str(STANDARD / "orders-notice.boc"), large=large)
+        tokens_moved(name, s, "send", "0x7362d09c", "whoever sends the contract tokens")
+
+
+@test()
+def standard_answers_say_no_more_than_the_rules():
+    """The answers of made-up results: `proved` only of what the rules say."""
+    sys.path[:0] = [str(HERE.parent), str(HERE.parent.parent / "contract-map")]
+    import standard_page
+    import words
+    words.LANG = "en"
+    owner = [[], 267]
+    order = {"op": 0x0f8a7ea5, "to": "sender", "words": ["this moves tokens", ""]}
+    tells = {"op": None, "to": "sender", "words": ["TON and nothing else", ""]}
+
+    def result(rules: dict, orders: list, large: bool = False) -> dict:
+        rs = {"data": [["sender", owner]], "code": [["sender", owner]], **rules}
+        return {"name": "Made", "fields": [{"place": owner, "kind": "addr"}, {"place": [[267], "coins"], "kind": "coins"}], "probe": {"complete": True, "large": large},
+                "paths": [{"id": "op00000007", "op": 7, "kind": "internal", "quiet": False, "what": ["send"], "orders": orders}], "gas": [],
+                "parts": [{"scope": "all", "proved": True, "codeFixed": False, "rules": [
+                    {"topic": t, "name": t, "status": "NOT shown" if who is None else "shown", "who": who or [], "paths": ["op00000007"] if who is None else []}
+                    for t, who in rs.items()]}]}
+
+    def verdicts(*a, **k) -> dict:
+        return {x["topic"]: x["verdict"] for x in standard_page.answers(result(*a, **k))}
+    named, anyone = [["sender", owner]], [["sender", owner], ["op", 7]]
+    assert verdicts({"send": named}, [])["orders"] == "proved"
+    assert verdicts({"send": []}, [])["orders"] == "proved"
+    # one message with no more than came: the TON are safe, the tokens are not
+    large = verdicts({"send": anyone, "within": named, "once": named}, [order], True)
+    assert large["ton"] == "proved" and large["orders"] == "open", large
+    # as far as seen it goes back: not proved in the way for large codes
+    assert verdicts({"send": anyone, "within": named, "once": named}, [tells], True)["orders"] == "open"
+    # back to the sender, proved: but an order to a token wallet that wrote is one
+    back = {"send": None, "back": [], "within": [], "once": []}
+    assert verdicts(back, [tells])["orders"] == "proved" and verdicts(back, [order])["orders"] == "open" and verdicts(back, [])["orders"] == "open"
+    for k in ("self", "bounced", "anyInternal", "anybody"):
+        assert verdicts({"send": [["sender", owner], [k, None]] + ([["op", 7]] if k == "self" else [])}, [tells])["orders"] == "open", k
+    # an owner in a reference of the data, which anybody may write anew, is no safe one because another address is
+    inner = ["senderIn", [[0], [[], "msgAddr"]]]
+    a = next(x for x in standard_page.answers(result({"data": anyone, "send": [*named, inner]}, [])) if x["topic"] == "owner")
+    assert a["verdict"] == "open" and any("the references of the data" in t for t in a["text"]), a
+    # a wallet the data name, which writes when anybody sends tokens
+    r = result({"send": named}, [])
+    r["probe"]["large"] = True
+    r["paths"] = [{"id": "via0", "via": ["sender", owner], "kind": "internal", "quiet": False, "what": ["send"], "orders": [order]}]
+    a = next(x for x in standard_page.answers(r) if x["topic"] == "orders")
+    assert a["verdict"] == "open" and a["paths"] == ["via0"], a
+    # an owner nobody else can change, and a balance that anybody can
+    a = next(x for x in standard_page.answers(result({"data": None, "send": named}, [])) if x["topic"] == "owner")
+    assert a["verdict"] == "open", a
+    r = result({"data": None, "send": named}, [])
+    r["parts"][0]["rules"] += [{"topic": "field", "field": 0, "name": "Field0", "status": "shown", "who": named, "paths": []},
+                               {"topic": "field", "field": 1, "name": "Field1", "status": "NOT shown", "who": [], "paths": ["op00000007"]}]
+    a = next(x for x in standard_page.answers(r) if x["topic"] == "owner")
+    assert a["verdict"] == "proved" and any("A stranger can change other data" in t and "`field1` (an amount)" in t for t in a["text"]) and a["remark"], a
+
+
+@test()
+def standard_large_words_of_a_log():
+    """What the page of a large code says of the places its first run logs: a notice of tokens answered with `transfer`, one passed on by the wallet the data
+    name, a balance that anybody changes."""
+    sys.path[:0] = [str(HERE.parent), str(HERE.parent.parent / "contract-map")]
+    import standard_large as large
+    wallet = {"after": ["coins"], "part": "msgAddr"}
+    body = lambda n=None, addr=False: {"n": n, "addr": addr, "of": "body"}
+    transfer = {"amount": 0, "mode": 64, "deploys": False, "op": 0x0f8a7ea5, "fields": [body(64), body(4), body(), body(addr=True), body(addr=True), "0" * 6]}
+    line = lambda what, op, who, **x: "[masters] " + json.dumps({"what": what, "kind": "int", "either": [], "facts": x.pop("facts", []), "place": "(code:1)",
+                                                                 "who": [{"op": op}, *who], **x})
+    log = WORK / "words.masters.log"
+    log.parent.mkdir(exist_ok=True)
+    log.write_text("\n".join([
+        line("send", 0x7362d09c, [], sent={**transfer, "to": "sender"}, carries=True),
+        line("send", 0x7362d09c, [{"sender": wallet}], sent={**transfer, "to": {"path": [], "place": wallet}}, carries=False),
+        line("data", 7, [], stays={"addrs": [["coins"]], "nums": [], "rest": None},
+             new=[{"n": 4, "addr": False, "of": "computed"}, {"n": None, "addr": False, "of": "computed"}, {"n": None, "addr": True, "of": {"path": [], "place": wallet}}, ""])]))
+    rs = large.records(log)
+    for i, r in enumerate(rs):
+        r.n = i
+    place = (("coins",), "msgAddr")
+    lists = {"data": [("op", 7)], "send": [("sender", place)], "more": [("sender", place)], "code": []}
+    paths, _ = large.stranger_paths(rs, {**lists, "send": [("sender", place), ("op", 0x7362d09c)]}, [place])
+    fake = next(p for p in paths if p["id"] == "op7362d09c")
+    said = "\n".join(x[0] for x in fake["wordsOf"]["orders"])
+    assert "back to whom it came from" in said and "**this moves tokens**" in said and "how many: out of the message; to whom: out of the message" in said, said
+    assert "anybody can send such a notice" in said and [o["op"] for o in fake["orders"]] == [0x0f8a7ea5], fake
+    moved = next(p for p in paths if p["id"] == "op00000007")
+    assert moved["sets"] == [("an amount at the start of the data", "сумму в начале данных")], moved
+    # only the wallet: it writes when anybody sends the contract tokens
+    paths, _ = large.stranger_paths([rs[1]], {**lists, "data": []}, [place])
+    assert [p["id"] for p in paths] == ["via0"] and "anyone who sends tokens to the contract" in paths[0]["wordsOf"]["orders"][0][0], paths
 
 
 @test(full=True)

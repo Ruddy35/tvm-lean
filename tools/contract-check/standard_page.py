@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "contract-map"))
 import report as rep  # noqa: E402
 import standard_answers  # noqa: E402
+import standard_orders  # noqa: E402
 import words as w  # noqa: E402
 from words import T  # noqa: E402
 
@@ -45,7 +46,8 @@ def sibling_words(r: dict, x: list, path: list = ()) -> str:
     said = []
     for p in parts:
         if p[0] == "lit" and p[1]:
-            said.append(T("zeros", "нули") if not p[1].strip("0") else T(f"the bits {p[1]}", f"биты {p[1]}"))
+            said.append(T("zeros", "нули") if not p[1].strip("0") else T(f"the bits {p[1]}", f"биты {p[1]}") if len(p[1]) <= 12 else
+                        T(f"{len(p[1])} bits written in the code", f"{len(p[1])} бит, записанных в коде"))
         elif p[0] == "me":
             said.append(T("the address of this contract", "адрес этого контракта"))
         elif p[0] == "field":
@@ -143,10 +145,10 @@ def sentence(r: dict, x: dict, scope: str = "all") -> str:
         return (T(f"But for {m}, the contract sends only back to the sender.", f"На любое сообщение, кроме такого: {m}, — контракт отправляет что-либо только обратно отправителю.") if who else
                 T("The contract sends only back to the sender.", "Контракт отправляет только обратно отправителю."))
     if topic == "within":
-        return (T(f"But for {m}, no message it sends carries more than the message it answers brought.",
-                  f"На любое сообщение, кроме такого: {m}, — ни одно ответное не несёт больше, чем принесло входящее.") if who else
-                T("No message it sends carries more than the message it answers brought.",
-                  "Ни одно отправленное сообщение не несёт больше, чем принесло входящее."))
+        return (T(f"But for {m}, no message it sends carries more TON than the message it answers brought.",
+                  f"На любое сообщение, кроме такого: {m}, — ни одно отправленное не несёт больше тонкоинов, чем принесло входящее.") if who else
+                T("No message it sends carries more TON than the message it answers brought.",
+                  "Ни одно отправленное сообщение не несёт больше тонкоинов, чем принесло входящее."))
     if topic == "once":
         return (T(f"But for {m}, the contract sends one message at most.", f"На любое сообщение, кроме такого: {m}, — контракт отправляет не больше одного сообщения.") if who else
                 T("The contract sends one message at most for each it gets.", "На каждое сообщение контракт отправляет не больше одного."))
@@ -224,7 +226,8 @@ def brief(r: dict) -> str:
     for status, text, name, paths in gas_rows(r):
         out.append(f"  {status:<10} {text.replace('`', '')} [{name}]" + (f" on {', '.join(paths)}" if paths else ""))
     if "answers" in r:
-        out.append("  " + "; ".join(f"{standard_answers.title(t)} {standard_answers.label(v)}" for t, v in r["answers"].items()))
+        said = {q["topic"]: q["en"]["remark"].replace("`", "") for q in r.get("questions", [])}
+        out.append("  " + "; ".join(f"{standard_answers.title(t)} {standard_answers.label(v, t)}" + (f" ({m})" if (m := said.get(t)) else "") for t, v in r["answers"].items()))
     return "\n".join(out)
 
 
@@ -279,33 +282,67 @@ def map_of(r: dict) -> dict:
     return maps
 
 
-def answers(r: dict) -> list[dict]:
-    return standard_answers.Answers(json.loads(json.dumps(r)), field_of, who_words).all()
+def sent_by(r: dict, maps: dict):
+    """The messages each path sends, as standard_orders.py says them: read off its trees, or said by standard_large.py."""
+    paths = {p["constructor"]: p for m in maps.values() for p in m["paths"]}
+
+    def of(i: str) -> list[dict]:
+        said = next((p["orders"] for p in r["paths"] if p["id"] == i and "orders" in p), None)
+        return said if said is not None else standard_orders.orders_of(paths[i]) if i in paths else []
+    return of
+
+
+def answers(r: dict, maps: dict | None = None) -> list[dict]:
+    r = json.loads(json.dumps(r))
+    maps = map_of(r) if maps is None else maps
+    paths = {p["constructor"]: p for m in maps.values() for p in m["paths"]}
+    return standard_answers.Answers(r, field_of, who_words, kind_words, sent_by(r, maps), lambda i: rep.op_of(paths[i]) if i in paths else None).all()
+
+
+def questions(r: dict) -> list[dict]:
+    """The answers with their words, for the JSON."""
+    out: dict = {}
+    for w.LANG in ("en", "ru"):
+        for a in answers(r):
+            x = out.setdefault(a["topic"], {k: a[k] for k in ("topic", "verdict", "paths", "rules")})
+            x[w.LANG] = {"question": standard_answers.title(a["topic"]), "answer": standard_answers.label(a["verdict"], a["topic"]), "remark": a["remark"], "text": a["text"]}
+    return list(out.values())
 
 
 def first_screen(r: dict, maps: dict) -> list[str]:
-    """The four answers, for a person who does not program (standard_answers.py)."""
-    def path_words(i: str) -> list[str]:
+    """The answers, for a person who does not program (standard_answers.py)."""
+    sent = sent_by(r, maps)
+
+    def path_words(i: str, topic: str) -> list[str]:
+        """What the path does; of the messages it sends what they order, if that is asked."""
+        orders = list(dict.fromkeys(f"  - {T('this message', 'это сообщение')}: {o['words'][standard_orders.lang()]}" for o in sent(i))) if topic == "orders" else []
         if i in r.get("pathWords", {}):
-            return ["- " + T(*r["pathWords"][i])]
+            p = next(p for p in r["paths"] if p["id"] == i)
+            of = p.get("wordsOf", {})
+            # (asked for who can change a key or an address the answer rests on: what it does to the data)
+            said = of.get({"ton": "ton", "code": "code", "orders": "orders"}.get(topic), of.get("data"))
+            return ["- " + T(*x) if n == 0 else "  - " + T(*x) for n, x in enumerate(said)] if said else ["- " + T(*r["pathWords"][i])]
         k = i.rstrip("0123456789")
         one = {k: dict(maps[k], paths=[p for p in maps[k]["paths"] if p["constructor"] == i])} if k in maps else {}
-        return [l for l in rep.summary(one)[2:] if l]
+        return [l for l in rep.summary(one)[2:] if l] + orders
     out = [T("| What a stranger could do | Answer |", "| Что мог бы посторонний | Ответ |"), "|---|---|"]
-    all_ = answers(r)
-    out += [f"| {standard_answers.title(a['topic'])} | **{standard_answers.label(a['verdict'])}** |" for a in all_] + [""]
-    out += [T("A stranger is anyone the contract does not name in its data: neither by a key nor by an address. `Proved` means a theorem "
+    all_ = answers(r, maps)
+    label = lambda a: standard_answers.label(a["verdict"], a["topic"])
+    out += [f"| {standard_answers.title(a['topic'])} | **{label(a)}**{': ' if a['verdict'] == 'open' and a['remark'] else '; ' if a['remark'] else ''}{a['remark']} |" for a in all_] + [""]
+    out += [T("A stranger is anyone the contract does not name in its data: neither by a key nor by an address. Whoever is named is taken at his word: if that is no person but a "
+              "contract (a token wallet, another part of the same system), those who can make it write act through it. `Proved` means a theorem "
               "about the code itself, true for every message, every order of transactions and every state the contract can reach, and "
               "checked by the Lean 4 kernel; `not proved` is not a fault found, but a place to look at; `not looked at` says nothing.",
-              "Посторонний — любой, кого контракт не называет в своих данных ни ключом, ни адресом. «Доказано» — это теорема о самом "
+              "Посторонний — любой, кого контракт не называет в своих данных ни ключом, ни адресом. Кто назван, тому здесь верят: если это не человек, а контракт (кошелёк "
+              "жетонов, другая часть той же системы), через него действует и тот, кто может заставить его написать. «Доказано» — это теорема о самом "
               "коде: она верна для любых сообщений, любого порядка транзакций и всех состояний, в которые контракт может попасть, и проверена "
               "ядром Lean 4; «не доказано» — не найденная ошибка, а место, куда надо посмотреть; «не проверено» не значит ничего."), ""]
     for a in all_:
-        out += [f"### {standard_answers.title(a['topic'])}", "", f"**{standard_answers.label(a['verdict'])}.** " + " ".join(a["text"]) + (
+        out += [f"### {standard_answers.title(a['topic'])}", "", f"**{label(a)}.** " + " ".join(a["text"]) + (
             f" <sub>({', '.join(a['rules'])})</sub>" if a["rules"] else ""), ""]
         most = 12 if r.get("pathWords") else 3
         for i in a["paths"][:most]:
-            lines = path_words(i)
+            lines = path_words(i, a["topic"])
             out += lines or [f"- {i}"]
         if len(a["paths"]) > most:
             out.append("- " + T("and more: ", "и ещё: ") + ", ".join(a["paths"][most:most + 9]) + (" …" if len(a["paths"]) > most + 9 else ""))
@@ -383,6 +420,9 @@ def page(r: dict, lang: str) -> str:
                 T("Of every run on an external message, also of those that fail; from any data, not only the form below:",
                   "О каждом запуске от внешнего сообщения, и о тех, что падают; от любых данных, не только вида ниже:"), ""]
         out += [f"- **{T('proved', 'доказано') if s == 'shown' else T('not shown', 'не показано')}**: {t} <sub>({n})</sub>" for s, t, n, _ in gas] + [""]
+        if any(s == "shown" for s, _, _, _ in gas):
+            out += [T("Read off the model, no theorem: only `ACCEPT` and `SETGASLIMIT` make an account pay for an external message.",
+                      "Прочитано в модели, не теорема: платить за внешнее сообщение счёт заставляют только `ACCEPT` и `SETGASLIMIT`."), ""]
         if r.get("failsPaid"):
             out += [T(f"After it has paid, a run may fail with the codes {', '.join(r['failsPaid'])} before anything is saved (what the tool met on its way, "
                       "not a theorem; running out of gas besides).",
@@ -424,8 +464,10 @@ def page(r: dict, lang: str) -> str:
             pos = str(fixed) + ("" if not var else " + " + " + ".join(names[v] for v in var))
             out.append(f"| `field{i}` | {pos} | " + (T("a list of addresses (a dictionary)", "список адресов (словарь)") if str(i) in r.get("dicts", {}) else
                                                      kind_words(f['kind'], part)) + " |")
-        out += ["", T("Only the fields the code reads one after another from the start of the data; the names are ours.",
-                      "Только поля, которые код читает подряд с начала данных; имена наши."), ""]
+        out += ["", T("Only the addresses and keys the contract compares who writes with; the names are ours.",
+                      "Только адреса и ключи, с которыми контракт сверяет, кто пишет; имена наши.") if r["probe"].get("large") else
+                T("Only the fields the code reads one after another from the start of the data; the names are ours.",
+                  "Только поля, которые код читает подряд с начала данных; имена наши."), ""]
     if r["notes"]:
         out += ["## " + T("Seen, not proved", "Замечено, не доказано"), ""] + [f"- {T(*n)}" for n in r["notes"]] + [""]
     out += ["## " + T("What else this page does not say", "О чём ещё эта страница не говорит"), "",
@@ -449,6 +491,12 @@ def page(r: dict, lang: str) -> str:
         if part["form"]:
             out.append("- " + T("They hold from a start state whose data has the form above; check the account's data with `--data`.",
                                 "Они верны от начального состояния, данные которого имеют вид, указанный выше; данные счёта проверяет `--data`."))
+    if r["probe"].get("large"):
+        if good:
+            out.append("- " + T("They are about data that are an ordinary cell, whatever is in it, and say that they stay one: of a library cell in the place of the data they say nothing.",
+                                "Они — о данных в обычной ячейке, что бы в ней ни было, и утверждают, что она такой и остаётся: о библиотечной ячейке на месте данных они не говорят."))
+        out.append("- " + T(f"{r['seconds']} s in all.", f"Всего {r['seconds']} с."))
+        return "\n".join(out) + "\n"
     out.append("- " + T(f"{len(r['paths'])} paths of internal and external messages that take effect; {r['seconds']} s in all.",
                         f"{len(r['paths'])} путей внешних и внутренних сообщений, которые срабатывают; всего {r['seconds']} с."))
     return "\n".join(out) + "\n"

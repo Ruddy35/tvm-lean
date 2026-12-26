@@ -28,7 +28,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "contract-map"))
 
-import words
+import standard_orders  # noqa: E402
+import words  # noqa: E402
 
 INV = """-- contract-check: invariant Inv
 -- contract-check: code AnyCode
@@ -73,6 +74,8 @@ class Record:
         self.stays, self.carries, self.sent = j.get("stays"), j.get("carries"), j.get("sent")
         # why the run was let go of at this place: what it does from there on was not looked at
         self.free = j.get("free")
+        # the new data, piece by piece (`dataJson`, TvmLean/Proofs/Engine/Words.lean)
+        self.new = j.get("new")
         self.who = [whose(w) for w in j["who"]]
         # one of several (`sender = owner | sender = admin`): for each side those it may be
         self.either = [[whose(w) for w in side] for side in j.get("either") or []]
@@ -121,19 +124,18 @@ def choose(rs: list[Record]) -> list:
     return out
 
 
-def op_words(n: int) -> str:
-    known = words.OPS.get(n)
-    return f"0x{n:08x}" + (f" ({known[0]}, {known[1]})" if known else "")
+op_words = standard_orders.op_words
 
 
-def sent_words(r: Record, places: list) -> tuple[str, str]:
-    """A message the contract sends: to whom, with which operation, how much, as far as the engine saw it (`messageJson`, TvmLean/Proofs/Engine/Words.lean)."""
+def sent_words(r: Record, places: list, amount_too: bool = True) -> tuple[str, str]:
+    """A message the contract sends: to whom, with which operation, how many TON (`amount_too`), as far as the engine saw it (`messageJson`,
+    TvmLean/Proofs/Engine/Words.lean)."""
     j = r.sent or {}
     to, mode = j.get("to", "?"), j.get("mode")
     if to == "list":
         return "whatever a list says that came with the message", "всё, что велит список, пришедший с сообщением"
     if to == "given":
-        return "a message it was given whole", "сообщение, которое ему дали готовым"
+        return "a message the tool did not see being put together", "сообщение, которое собрано не на глазах у инструмента"
     if isinstance(to, dict):
         s = (tuple(to["place"]["after"]), to["place"]["part"])
         if not to["path"] and s in places:
@@ -150,14 +152,16 @@ def sent_words(r: Record, places: list) -> tuple[str, str]:
     op = ("", "") if "op" not in j else (", with no operation (a plain transfer)", ", без операции (простой перевод)") if j["op"] is None else (
         f", with the operation `{op_words(j['op'])}`", f", с операцией `{op_words(j['op'])}`")
     amount = j.get("amount")
-    if to == "outside":
+    if to == "outside" or not amount_too:
         money = ("", "")
     elif r.carries:
-        money = (", with no more money than came", ", не больше денег, чем пришло")
+        money = (", with no more TON than came", ", не больше тонкоинов, чем пришло")
     elif mode is not None and mode & 128:
-        money = (", with all the money it has, or what it did not reserve before", ", со всеми деньгами, какие есть, или с тем, что не отложено до этого")
+        money = (", with all the TON it has, or what it did not reserve before", ", со всеми тонкоинами, какие есть, или с тем, что не отложено до этого")
     elif isinstance(amount, int):
         money = (f", with {amount / 1e9:g} TON" + (" and what came" if mode is not None and mode & 64 else ""), f", с {amount / 1e9:g} TON" + (" и тем, что пришло" if mode is not None and mode & 64 else ""))
+    elif amount is None:
+        money = (", with an amount the tool did not see", ", с суммой, которой инструмент не увидел")
     else:
         money = (", with an amount it computes" + (" and what came" if mode is not None and mode & 64 else ""), ", с суммой, которую вычисляет" + (" и тем, что пришло" if mode is not None and mode & 64 else ""))
     new = (", deploying a contract", ", разворачивая контракт") if j.get("deploys") else ("", "")
@@ -186,32 +190,148 @@ def what_words(mine: list[Record], what: list[str], places: list) -> tuple[str, 
     return "; ".join(out[0]), "; ".join(out[1])
 
 
-def stranger_paths(rs: list[Record], lists: dict[str, list], places: list) -> list[dict]:
-    """What everybody can do: a path for every operation in the lists, and for every place where nothing is known of the message."""
-    out = []
-    ops = sorted({w[1] for l in lists.values() for w in l if w[0] == "op"})
-    for n in ops:
-        mine = [r for r in rs if ("op", n) in r.who and not any(w[0] != "op" and w in lists[r.what] for w in r.who)]
-        if not mine:
-            continue
+def place_words(s: tuple, places: list) -> tuple[str, str]:
+    """A place of the data in words: its name, or what it is and what is before it."""
+    if s in places:
+        return (f"`field{places.index(s)}`",) * 2
+    kinds = {"coins": ("an amount", "сумма", "сумму"), 267: ("an address", "адрес", "адрес"), "msgAddr": ("an address", "адрес", "адрес"), "optAddr": ("an address", "адрес", "адрес")}
+    kind = lambda x, i: kinds[x][i] if x in kinds else (f"{x} bits", f"{x} бит", f"{x} бит")[i]
+    return tuple(kind(s[1], 2 * i) + ((" at the start of the data", " в начале данных")[i] if not s[0] else
+                                  (" after ", " после: ")[i] + "[" + ", ".join(kind(x, i) for x in s[0]) + "]") for i in (0, 1))
+
+
+def order_of(r: Record, places: list) -> dict:
+    """What a message sent asks of who gets it (standard_orders.py), as far as the engine saw it."""
+    j = r.sent or {}
+    if j.get("to") == "outside":
+        return {"op": None, "to": "outside", "words": ("a log", "запись в журнал"), "said": ("", "")}
+    first = j.get("first")
+    op = j["op"] if "op" in j else "own" if isinstance(first, dict) and (isinstance(first["of"], dict) or first["of"] == "data") and first["n"] not in (32, None) else "?"
+    field = lambda x: None if x.get("path") else place_words((tuple(x["place"]["after"]), x["place"]["part"]), places)[0] if (
+        tuple(x["place"]["after"]), x["place"]["part"]) in places else None
+    seen = standard_orders.pieces_seen(op, j.get("fields") or [], field)
+    said = [standard_orders.said(op, seen, i) for i in (0, 1)]
+    return {"op": op, "to": j["to"] if j.get("to") == "sender" else "?", "said": tuple(said), "words": tuple(standard_orders.meaning(op, i) + (f" ({said[i]})" if said[i] else "") for i in (0, 1))}
+
+
+def asks_words(rs: list[Record]) -> tuple[str, str] | None:
+    """What the places ask of who the message is from, as far as the engine wrote it down: no check, or one it cannot tell whose it is."""
+    seen = lambda r: any(f.startswith("sender = an address not of the data") for f in r.facts)
+    signed = lambda r: any(f.startswith("signed") for f in r.facts)
+    if any(signed(r) for r in rs):
+        return ("a signature is checked on the way, but not with a key the tool finds in the data", "по пути проверяется подпись, но не ключом, который инструмент нашёл в данных")
+    if all(seen(r) for r in rs):
+        return ("who wrote is compared with an address the contract works out or reads; whose that is the tool cannot tell",
+                "отправитель сверяется с адресом, который контракт вычисляет или читает; чей он, инструмент сказать не может")
+    if any(seen(r) for r in rs):
+        return ("on some ways there who wrote is compared with an address the contract works out or reads, on others the tool saw no condition on who wrote that it understands",
+                "на некоторых путях туда отправитель сверяется с адресом, который контракт вычисляет или читает, на других понятного ему условия на отправителя инструмент не увидел")
+    if all(("op", 0x7362d09c) in r.who for r in rs):
+        return ("anybody can send such a notice of tokens that never came: the tool did not see the contract check that it comes from its own token wallet",
+                "такое уведомление о жетонах, которых не было, может прислать кто угодно: проверки, что оно от собственного кошелька жетонов, инструмент не увидел")
+    return ("the tool saw no condition on who wrote that it understands", "условия на отправителя, понятного ему, инструмент не увидел")
+
+
+def words_of(head: tuple[str, str], mine: list[Record], places: list, named: bool) -> dict[str, list]:
+    """What the places `mine` do, by the question asked (standard_answers.py): a line and those under it, each in both languages. `named`: they are of
+    somebody (another contract of the same code), not of anybody."""
+    out: dict = {}
+    where = lambda rs: next((f" (`{r.place}`)" for r in rs if "SCont" not in r.place), "")
+    lost = list(dict.fromkeys(r.free for r in mine if r.free))
+    if lost:
+        x = what_words(mine, ["send"], places)
+        return {k: [tuple(f"{head[i]}: {x[i]}" for i in (0, 1))] for k in ("orders", "ton", "data", "code")}
+    sends = [r for r in mine if r.what == "send"]
+
+    def grouped(amount_too: bool) -> list:
+        groups: dict = {}
+        for r in sends:
+            o = order_of(r, places)
+            if amount_too and r.carries:
+                continue
+            said = sent_words(r, places, amount_too) if r.sent else ("something the tool did not see", "что-то, чего инструмент не увидел")
+            groups.setdefault((said, o["op"]), []).append(r)
+        return sorted(groups.items(), key=lambda g: (g[0][1] not in standard_orders.MOVES, g[0][1] != "?", str(g[0])))
+
+    def meant(op, rs: list[Record], i: int) -> str:
+        """What the messages order, and where the amounts and the new owners in them come from: once if that is all that tells them apart."""
+        said = list(dict.fromkeys(x[i] for x in (order_of(r, places)["said"] for r in rs) if x[i]))
+        return standard_orders.meaning(op, i) + (" (" + (", or ", ", или ")[i].join(said) + ")" if said else "")
+    order = grouped(False)
+    if sends:
+        lines = [tuple((f"sends {w[i]}: " if i == 0 else f"отправляет {w[i]}: ") + meant(op, rs, i) + where(rs) for i in (0, 1)) for (w, op), rs in order]
+        out["orders"] = [tuple(h + ":" for h in head), *lines] + ([] if named else [asks_words(sends)])
+    more = [(w, rs) for (w, _), rs in grouped(True)]
+    if more:
+        out["ton"] = [tuple(h + ":" for h in head), *(tuple((f"sends {w[i]}" if i == 0 else f"отправляет {w[i]}") + where(rs) for i in (0, 1)) for w, rs in more)]
+    data = [r for r in mine if r.what == "data"]
+    if data:
+        out["data"] = [tuple(h + ":" for h in head)] + list(dict.fromkeys(
+            tuple(("changes ", "меняет ")[i] + (", ".join(dict.fromkeys(x[i] for x in changed(r, places))) or ("the data", "данные")[i]) for i in (0, 1)) for r in data))
+        out["data"][-1] = tuple(x + where(data) for x in out["data"][-1])
+    code = [r for r in mine if r.what == "code"]
+    if code:
+        out["code"] = [tuple(h + (": installs a new code", ": ставит новый код")[i] + where(code) for i, h in enumerate(head))]
+    return out
+
+
+def changed(r: Record, places: list) -> list[tuple[str, str]]:
+    """The places of the data that the record writes anew, in words; none if the engine did not see them."""
+    fixed = lambda b, i: "" if b is None else (" (set to ", " (записывает ")[i] + ("0" if not b.strip("0") else b if len(b) <= 12 else ("bits written in the code", "биты из кода")[i]) + ")"
+    return [tuple(place_words((after, part), places)[i] + fixed(b, i) for i in (0, 1)) for after, part, b in standard_orders.rewritten(r.new)] if r.new else []
+
+
+def stranger_paths(rs: list[Record], lists: dict[str, list], places: list) -> tuple[list[dict], dict[str, set]]:
+    """What everybody can do: a path for every operation in the lists, for every place where nothing is known of the message, for a message of its own
+    that came back, for one the data name who writes at the word of others, and for every contract that is one of the named by what it is deployed with (which anybody may do); and which records each speaks of."""
+    out, of = [], {}
+
+    def add(id: str, mine: list[Record], head: tuple[str, str], kind: str = "internal", named: bool = False, **more) -> None:
         what = [k for k in WHAT if any(r.what == k for r in mine)]
         first = {k: next((r.place for r in mine if r.what == k and "SCont" not in r.place), "?") for k in what}
-        out.append({"id": f"op{n:08x}", "op": n, "kind": "internal", "quiet": "send" not in what, "what": what, "places": first,
-                    "words": tuple(("the operation " if i == 0 else "операция ") + f"`{op_words(n)}`: " + what_words(mine, what, places)[i] for i in (0, 1))})
+        orders = list({json.dumps(o, sort_keys=True): o for r in mine if r.what == "send" for o in [
+            {"op": "?", "to": "?", "words": standard_orders.ANYTHING} if r.free else {k: x for k, x in order_of(r, places).items() if k != "said"}]}.values())
+        sets = [changed(r, places) for r in mine if r.what == "data"]
+        of[id] = {r.n for r in mine}
+        out.append({"id": id, "kind": kind, "quiet": "send" not in what, "what": what, "places": first, **more, "orders": orders,
+                    "sets": list(dict.fromkeys(x for l in sets for x in l)) if all(sets) else [], "wordsOf": words_of(head, mine, places, named),
+                    "words": tuple(head[i] + ": " + what_words(mine, what, places)[i] for i in (0, 1))})
+
+    others = lambda r, *mine: any(w not in mine and w[0] != "op" and w in lists[r.what] for w in r.who)
+    for n in sorted({w[1] for l in lists.values() for w in l if w[0] == "op"}):
+        mine = [r for r in rs if ("op", n) in r.who and not others(r)]
+        if mine:
+            add(f"op{n:08x}", mine, (f"**anyone**, by the operation `{op_words(n)}`", f"**кто угодно**, операцией `{op_words(n)}`"), op=n)
+    for x in dict.fromkeys(w for l in lists.values() for w in l if w[0] in ("sibling", "siblingIn")):
+        mine = [r for r in rs if x in r.who and x in lists[r.what] and not any(w != x and w[0] in ("sender", "senderIn", "signer", "listed", "self") and w in lists[r.what] for w in r.who)]
+        if not mine:
+            continue
+        ops = sorted({w[1] for r in mine for w in r.who if w[0] == "op"})
+        path = [*(x[1][0] if x[0] == "siblingIn" else ()), (x[1][1] if x[0] == "siblingIn" else x[1])[0]]
+        at = ".".join(map(str, path))
+        by = [(f", by the operation{'s' if len(ops) > 1 else ''} ", f", операци{'ями' if len(ops) > 1 else 'ей'} ")[i] + ", ".join(f"`{op_words(n)}`" for n in ops) if ops else "" for i in (0, 1)]
+        add(f"sib{len(out)}", mine, (f"**a contract with the code in reference {at} of the data**, deployed by whomever{by[0]}",
+                                     f"**контракт с кодом из ссылки {at} данных**, кто бы его ни развернул{by[1]}"), named=True, sibling=True)
+    # by way of one the data name: a token wallet writes to the contract whenever somebody sends it tokens
+    for n, (en, ru) in standard_orders.PASSED_ON.items():
+        for x in dict.fromkeys(w for l in lists.values() for w in l if w[0] in ("sender", "senderIn")):
+            mine = [r for r in rs if x in r.who and ("op", n) in r.who and x in lists[r.what]]
+            if mine:
+                f = place_words(x[1], places) if x[0] == "sender" else ("a reference of the data", "ссылки данных")
+                add(f"via{len(out)}", mine, (f"**{en}**: the address in {f[0]} then writes to it with the operation `{op_words(n)}`",
+                                             f"**{ru}**: адрес из {f[1]} тогда пишет ему с операцией `{op_words(n)}`"), named=True, via=list(x))
+    mine = [r for r in rs if ("bounced", None) in r.who and ("bounced", None) in lists[r.what] and not others(r, ("bounced", None))]
+    if mine:
+        add("bounced", mine, ("**a message of its own that came back**", "**вернувшееся сообщение самого контракта**"), named=True)
     for kind in KINDS:
         mine = [r for r in rs if not r.who and r.kind == kind]
         if not mine:
             continue
-        what = [k for k in WHAT if any(r.what == k for r in mine)]
-        places = {k: list(dict.fromkeys(r.place for r in mine if r.what == k and "SCont" not in r.place)) for k in what}
         en, ru = {"ext": ("external", "внешнее"), "int": ("internal", "внутреннее"), "tt": ("tick-tock", "tick-tock")}[kind]
-        at = lambda k: ", ".join(f"`{x}`" for x in places[k][:4]) + (" …" if len(places[k]) > 4 else "")
-        out.append({"id": f"any-{kind}", "kind": {"ext": "external", "int": "internal", "tt": "tick-tock"}[kind], "quiet": "send" not in what, "what": what,
-                    "places": {k: x[0] if x else "?" for k, x in places.items()},
-                    "words": (f"some {en} message of which the tool does not see whose it is, nor its operation: " + (what_words(mine, what, places)[0] if any(r.free for r in mine) else "") + ", ".join(f"{WHAT[k][0]} ({at(k)})" for k in what),
-                              f"какое-то {ru} сообщение, о котором инструмент не видит ни от кого оно, ни какая в нём операция: " + (what_words(mine, what, places)[1] if any(r.free for r in mine) else "")
-                              + ", ".join(f"{WHAT[k][1]} ({at(k)})" for k in what))})
-    return out
+        add(f"any-{kind}", mine, (f"**anyone**, by some {en} message of which the tool does not see whose it is, nor its operation",
+                                  f"**кто угодно**, каким-то сообщением ({ru}), о котором инструмент не видит ни от кого оно, ни какая в нём операция"),
+            {"ext": "external", "int": "internal", "tt": "tick-tock"}[kind])
+    return out, of
 
 
 def stops(printed: str) -> dict[str, list[str]]:
@@ -244,6 +364,8 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
 
     _, printed = ask(("[]", "[]", "[.op 1]", "[.op 2]", "[.op 4]", "[.op 3]"), name + "Masters", [], {"ENGINE_MASTERS": "1", "ENGINE_LOG": str(log)}, 0.4)
     rs, stopped = records(log), stops(printed)
+    for i, r in enumerate(rs):
+        r.n = i
     m = re.search(r"the code ([0-9a-f]{64})", printed)
     complete = not stopped and "rests on `sorry`" in printed or "PROVED (" in printed and "NOT PROVED (" not in printed
     say(f"the search for who may do what: {len(rs)} place(s) of the code that change the data, send or install a code, {time.time() - t0:.0f} s"
@@ -257,14 +379,18 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
             s = x if kind == "sender" else x[0] if kind == "signer" else None
             if s is not None and s not in places:
                 places.append(s)
-    out["fields"] = [{"place": s, "kind": "bits" if s[1] == 256 else "addr"} for s in places]
     # who changes these fields: those with a name that change the data; not shown of a field that somebody else does not put back
     # (not those whose messages put all the fields back where they were: a wallet of the same jetton changes the balance, never the owner)
     masters = [w for w in choose([r for r in rs if r.what == "data" and any(w[0] in NAMED for w in r.who) and not all(r.keeps(s) for s in places)]) if w[0] in NAMED]
     others = [r for r in rs if r.what == "data" and not any(w in masters for w in r.who)]
+    # the other addresses and keys it asks for: the lists do without them, the question who can change them does not
+    for s in dict.fromkeys(x if k == "sender" else x[0] for r in rs for k, x in r.who if k in ("sender", "signer")):
+        if s not in places:
+            places.append(s)
+    out["fields"] = [{"place": s, "kind": "bits" if s[1] == 256 else "addr"} for s in places]
     lost = {s: [r for r in others if not r.keeps(s)] for s in places}
     kept = [s for s in places if not lost[s]]
-    strangers = stranger_paths(rs, lists, places)
+    strangers, spoken = stranger_paths(rs, lists, places)
     signed = any("signed" in f and not f.startswith("not (") for r in rs for f in r.facts)
     out["paths"] = strangers + ([{"id": "signed", "kind": "internal", "quiet": True, "signature": True,
                                   "words": ("messages with a signature", "сообщения с подписью")}] if signed else [])
@@ -272,7 +398,7 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
 
     def of_place(r: Record) -> list[str]:
         """The paths of the page that speak of the record."""
-        return [p["id"] for p in strangers if (("op", p["op"]) in r.who if "op" in p else not r.who and p["id"] == f"any-{r.kind}")]
+        return [p["id"] for p in strangers if r.n in spoken[p["id"]]]
 
     def rules(proved: bool, module: str) -> list[dict]:
         made = []

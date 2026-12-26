@@ -14,7 +14,7 @@ Nothing is asked of the user: the bytecode is enough. Three steps:
 What is `shown` is a theorem of the module written (`obeys`: every transaction from every reachable state), checked by the
 kernel and read back from the compiled module; `NOT shown` names the paths, which is no proof of a fault; a `note` is what
 the probe saw and nothing proves. The result: `<name>.standard.json`, and a page in English and in Russian
-(standard_page.py; as HTML, standard_html.py), whose first screen answers four questions (standard_answers.py).
+(standard_page.py; as HTML, standard_html.py), whose first screen answers six questions (standard_answers.py).
 """
 
 from __future__ import annotations
@@ -430,8 +430,13 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
         # after it has paid, a run may fail (exceptions the probe met): then nothing is saved, the counter neither
         result["failsPaid"] = sorted(set(re.findall(r"^\[check\] \[accepted, fails\] (.+)$", log, re.M)), key=lambda x: (len(x), x))
         result |= {"proved": proved, "parts": parts, "invariant": given is not None, "seconds": round(time.time() - t0)}
-        # the four answers of the first screen (standard_answers.py), their words are the page's
-        result["answers"] = {a["topic"]: a["verdict"] for a in standard_page.answers(result)}
+        # the answers of the first screen (standard_answers.py): with their words, and the verdicts alone
+        try:
+            result["questions"] = standard_page.questions(result)
+        except Exception as ex:  # (a reading of the theorems: they stand without it)
+            say(f"the answers could not be put in words: {type(ex).__name__} {ex}")
+            result["questions"] = []
+        result["answers"] = {q["topic"]: q["verdict"] for q in result["questions"]}
         out = work / f"{name}.standard.json"
         out.write_text(json.dumps(result, ensure_ascii=False, indent=1))
         for lang in ("en", "ru"):
