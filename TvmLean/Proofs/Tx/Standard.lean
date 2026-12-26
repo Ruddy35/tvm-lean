@@ -249,6 +249,8 @@ inductive Who where
   | bounced
   /-- nobody: a tick-tock transaction -/
   | clock
+  /-- `w`, by a message that did not come back (`Fresh`): a message of the contract's own that bounced comes from the address it was sent to, whose owner has written nothing -/
+  | fresh (w : Who)
   /-- **anybody**, by any external message -/
   | anyExternal
   /-- **anybody**, by any internal message -/
@@ -322,6 +324,11 @@ def ListKey.Is (e : Env) (key : BitString) : ListKey → Prop
   | .account c => ∃ wc a, (Slice.ofCell (Cell.mkOrdinary e.sender #[])).stdAddr e.gv = some (wc, a) ∧ c.Is e wc ∧ key = natToBits a 256
   | .both => ∃ wc a, (Slice.ofCell (Cell.mkOrdinary e.sender #[])).stdAddr e.gv = some (wc, a) ∧ key = twosBits wc 8 ++ natToBits a 256
 
+/-- The message is none that came back, as the network writes these (`Transaction::prepare_bounce_phase`, transaction.cpp): with the flag `bounced`, and a body that begins with `0xffffffff` and the first bits of
+the body sent (`capBounceMsgBody`, which the network has), or with `0xfffffffe` (`new_bounce_body`). So a contract that looks at the flag and one that asks for another operation both know it. -/
+def Fresh (e : Env) : Prop :=
+  e.info.bounced = false ∨ (bitsToNat (e.body.readBits 32) ≠ 0xffffffff ∧ bitsToNat (e.body.readBits 32) ≠ 0xfffffffe)
+
 /-- The message of `e` comes from this one, by the data `old`. -/
 def Who.Is (e : Env) (old : Cell) : Who → Prop
   | .signer key sig => (e.kind = .external ∨ e.kind = .internal) ∧
@@ -348,6 +355,7 @@ def Who.Is (e : Env) (old : Cell) : Who → Prop
   | .self => e.kind = .internal ∧ e.sender = e.myAddr.bits
   | .bounced => e.kind = .internal ∧ e.info.bounced = true
   | .clock => e.kind ≠ .internal ∧ e.kind ≠ .external
+  | .fresh w => Fresh e ∧ w.Is e old
   | .anyExternal => e.kind = .external
   | .anyInternal => e.kind = .internal
   | .anybody => True

@@ -259,7 +259,36 @@ theorem isBounced {k : Nat} (hk : e.kind = .internal) (h : IntHeader msg e.info)
   · cases e.info.ihrDisabled <;> cases e.info.bounce <;> decide
   · exact fun _ => rfl
 
+/-- The flag as `INMSG_BOUNCED` gives it. -/
+theorem isBounced_flag (hk : e.kind = .internal) (hb : (if e.info.bounced = true then (-1 : Int) else 0) ≠ 0) : Who.bounced.Is e old := by
+  refine ⟨hk, ?_⟩
+  cases h : e.info.bounced
+  · exact absurd (by rw [h]; rfl) hb
+  · rfl
+
 theorem authorised_of {who : List Who} {w : Who} (hw : w ∈ who) (h : w.Is e old) : Authorised who e old := ⟨w, hw, h⟩
+theorem authorised_fresh {who : List Who} {w : Who} (hw : Who.fresh w ∈ who) (hf : Fresh e) (h : w.Is e old) : Authorised who e old := ⟨_, hw, hf, h⟩
+
+/-! That a message did not come back (`Tx.Fresh`): by the flag, as the code reads it from the header or by `INMSG_BOUNCED`, or by its operation. -/
+
+theorem fresh_bits {k : Nat} (h : IntHeader msg e.info)
+    (hb : ¬ (BitVec.ofInt 257 (Int.ofNat (bitsToNat (Slice.readBits ⟨msg, 0, k⟩ 4))) &&& BitVec.ofInt 257 1).toInt ≠ 0) : Fresh e := by
+  refine .inl ?_
+  obtain ⟨h1, _⟩ := h.read
+  rw [show Slice.readBits ⟨msg, 0, k⟩ 4 = msg.bits.extract 0 4 from rfl, h1] at hb
+  revert hb
+  cases e.info.bounced
+  · exact fun _ => rfl
+  · cases e.info.ihrDisabled <;> cases e.info.bounce <;> decide
+
+theorem fresh_flag (hb : ¬ (if e.info.bounced = true then (-1 : Int) else 0) ≠ 0) : Fresh e := by
+  refine .inl ?_
+  cases h : e.info.bounced
+  · rfl
+  · exact absurd (by rw [h]; decide) hb
+
+theorem fresh_op {n : Nat} (h : (Who.op n).Is e old) (h1 : n ≠ 0xffffffff) (h2 : n ≠ 0xfffffffe) : Fresh e :=
+  .inr ⟨by rw [h.2]; exact h1, by rw [h.2]; exact h2⟩
 
 /-! ## The proofs, from the terms of a run -/
 
@@ -392,6 +421,8 @@ structure About where
   /-- Who the message is of if it is signed with the key `key`, the 256 bits of the slice `ks` (`h`: the signature is good; the rest: `SignedPart`):
   `keyBy` (Named.lean). -/
   keyed : (ks key h : Expr) → SignedPart → MetaM (Array (Expr × Expr)) := fun _ _ _ _ => return #[]
+  /-- That the message did not come back (`Tx.Fresh`), if the way says it. -/
+  fresh : MetaM (Option Expr) := return none
 
 /-- An address cut out of a slice: the slice, and the version. -/
 def cut? (x : Expr) : Option (Expr × Expr) := do
@@ -743,6 +774,11 @@ def push? (h ty : Expr) : MetaM (Option (Expr × Expr)) := do
 def bouncedBy (A : About) (h ty : Expr) : MetaM (Array (Expr × Expr)) := do
     let (``Ne, #[_, x, _]) := ty.getAppFnArgs | return #[]
     unless (A.e.getArg! 0).isConstOf ``MsgKind.internal do return #[]
+    if x.isAppOf ``ite then
+      let pf := mkAppN (mkConst ``isBounced_flag) #[A.old, A.e, ← isInternal A.e]
+      let .forallE _ d _ _ ← whnfR (← inferType pf) | return #[]
+      let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) d ty | return #[]
+      return #[(mkConst ``Who.bounced, mkApp pf h)]
     let some (msg, _, hhdr) := A.header? | return #[]
     let some v := x.find? fun e => e.isAppOfArity ``bitsToNat 1 | return #[]
     let (``Slice.readBits, #[s, _]) := v.appArg!.getAppFnArgs | return #[]
@@ -820,13 +856,44 @@ def memberOf (w who : Expr) : (fuel : Nat := 1000) → Option Expr
     if a == w then return mkApp3 (mkConst ``List.Mem.head [0]) ty a l
     return mkApp5 (mkConst ``List.Mem.tail [0]) ty w a l (← memberOf w l fuel)
 
+/-- A proof of `Authorised who e old` from `pf : w.Is e old`: `w` is in the list, or `Who.fresh w` is and the message did not come back. -/
+def About.told (A : About) (who w pf : Expr) : MetaM (Option Expr) := do
+  if let some m := memberOf w who then return some (mkAppN (mkConst ``authorised_of) #[A.old, A.e, who, w, m, pf])
+  let some m := memberOf (mkApp (mkConst ``Who.fresh) w) who | return none
+  let some hf ← A.fresh | return none
+  return some (mkAppN (mkConst ``authorised_fresh) #[A.old, A.e, who, w, m, hf, pf])
+
+/-- That the message did not come back, from the condition `h : ty` of the way. -/
+def freshBy (A : About) (h ty : Expr) : MetaM (Option Expr) := do
+  unless (A.e.getArg! 0).isConstOf ``MsgKind.internal do return none
+  let fits (pf : Expr) : MetaM (Option Expr) := do
+    let .forallE _ d _ _ ← whnfR (← inferType pf) | return none
+    let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) d ty | return none
+    return some (mkApp pf h)
+  if let (``Not, #[p]) := ty.getAppFnArgs then
+    let (``Ne, #[_, x, _]) := p.getAppFnArgs | return none
+    if x.isAppOf ``ite then return ← fits (mkApp (mkConst ``fresh_flag) A.e)
+    let some (msg, _, hhdr) := A.header? | return none
+    let some v := x.find? fun e => e.isAppOfArity ``bitsToNat 1 | return none
+    let (``Slice.readBits, #[s, _]) := v.appArg!.getAppFnArgs | return none
+    let (``Slice.mk, #[_, _, k]) := s.getAppFnArgs | return none
+    return ← fits (mkAppN (mkConst ``fresh_bits) #[msg, A.e, k, hhdr])
+  return none
+
+/-- The same, from what a condition says of the operation. -/
+def freshOp (A : About) (w pf : Expr) : MetaM (Option Expr) := do
+  let some n := (if w.isAppOfArity ``Who.op 1 then w.appArg!.nat? else none) | return none
+  if n == 0xffffffff || n == 0xfffffffe then return none
+  let no (k : Nat) : MetaM Expr := do mkDecideProof (← mkAppM ``Ne #[w.appArg!, toExpr k])
+  return some (mkAppN (mkConst ``fresh_op) #[A.old, A.e, w.appArg!, pf, ← no 0xffffffff, ← no 0xfffffffe])
+
 /-- A proof of `Authorised who e old` from the condition `h : ty`, `who` a list written out. -/
 def authorisedBy (A : About) (who h ty : Expr) : (fuel : Nat := 20) → MetaM (Option Expr)
   | 0 => return none
   | fuel + 1 => do
     if (pushNot? ty).isNone then
       for (w, pf) in ← bouncedBy A h ty do
-        if let some m := memberOf w who then return some (mkAppN (mkConst ``authorised_of) #[A.old, A.e, who, w, m, pf])
+        if let some r ← A.told who w pf then return some r
     if let some (ty', h') ← push? h ty then return ← authorisedBy A who h' ty' fuel
     match ty.getAppFnArgs with
     | (``Or, #[p, q]) =>
@@ -839,7 +906,7 @@ def authorisedBy (A : About) (who h ty : Expr) : (fuel : Nat := 20) → MetaM (O
       authorisedBy A who (mkApp3 (mkConst ``And.right) p q h) q fuel
     | _ =>
       for (w, pf) in ← whoseBy A h ty do
-        if let some m := memberOf w who then return some (mkAppN (mkConst ``authorised_of) #[A.old, A.e, who, w, m, pf])
+        if let some r ← A.told who w pf then return some r
       return none
 
 theorem isClock (h : e.kind = .tick ∨ e.kind = .tock) : Who.clock.Is e old := by
