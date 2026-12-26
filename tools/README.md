@@ -49,6 +49,14 @@ on the hash). The script's docstring has the details.
 
 ## Invariants of a contract over all transactions
 
+> **Do not rely on the answers of `contract-check --standard` yet (26 December 2026).** The theorems behind them are true, but a review of the
+> words against the theorems found 14 ways in which the page says more than is proved; on seven contracts made for the review it says "all six
+> answers are proved" though a stranger can do harm. Among them: a signed message brought inside another contract's message; a receiver, an
+> operation or a counter that is not part of what is signed; a message that bounced from the owner's address; a receiver that anybody can set
+> in the data before the owner pays; the same key at two wallets; an account deleted and deployed anew. It is being fixed: until then read every
+> "No, proved" as "proved only of what its details say", and an exception in the details as an open question.
+
+
 ```sh
 tools/contract-check/contract-check list:tools/txoracle/contracts.txt#wallet3.code \
   tools/contract-check/examples/wallet3.lean --name Wallet3
