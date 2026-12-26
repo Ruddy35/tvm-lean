@@ -59,8 +59,9 @@ def OutMsg.cell (o : OutMsg) : Cell := ((o.header.slice o.init).slice o.body).ce
 /-- The `init` field `s` with its `StateInit` moved into a reference. -/
 def initInRef (s : Slice) : Slice := Slice.ofCell (Cell.mkOrdinary #[true, true] #[(s.advanceBits 2).toCellRemaining])
 
-/-- The `body` field `s` moved into a reference. -/
-def bodyInRef (s : Slice) : Slice := Slice.ofCell (Cell.mkOrdinary #[true] #[(s.advanceBits 1).toCellRemaining])
+/-- The `body` field `s` moved into a reference, where it is not in one already. -/
+def bodyInRef (s : Slice) : Slice :=
+  if (s.readBits 1)[0]! then s else Slice.ofCell (Cell.mkOrdinary #[true] #[(s.advanceBits 1).toCellRemaining])
 
 /-- The parts of a `MsgAddressInt`: its tag, the anycast, the workchain, the length and the address. -/
 def Reader.destParts : Reader (Nat × Option (Nat × BitString) × Int × Nat × BitString) := do
