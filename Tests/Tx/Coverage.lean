@@ -125,6 +125,33 @@ def withWorkchain (cfg : Cell) (wc : Nat) (accept : Bool) : Cell := Id.run do
   | .ok (some root, _, _, _) => withParam cfg 12 ((({} : W).bool true).ref root).cell
   | _ => cfg
 
+/-- Descriptions of a workchain in parameter 12 at the limits of `WorkchainDescr` (block.tlb:654-685): one that breaks a
+constraint makes `Config::unpack` fail (`unpack_workchain_list_ext`, mc-config.cpp:502-520), whatever the transaction. -/
+def workchainDescrs : List (String × BitString) :=
+  let descr (tag mms mn mx basic flags : Nat) (format : W) (tail : BitString := #[]) : BitString :=
+    ((((((((({} : W).uint tag 8).uint 5 32).uint mms 8).uint mn 8).uint mx 8).uint basic 1).uint 3 2).uint flags 13).bits ++
+      Array.replicate 544 true ++ format.bits ++ tail
+  let wb := ((({} : W).uint 1 4).uint 0xffffffff 32).uint 0 64
+  let ext (mn mx st id : Nat) := ((((({} : W).uint 0 4).uint mn 12).uint mx 12).uint st 12).uint id 32
+  let v2 (tag depth : Nat) := ((({} : W).uint tag 4).uint 7 128).uint depth 8 |>.bits
+  [("ok", descr 0xa6 0 0 60 1 0 wb), ("splits", descr 0xa6 60 60 60 1 0 wb), ("trailing", descr 0xa6 0 0 60 1 0 wb #[true]),
+   ("tag", descr 0xa5 0 0 60 1 0 wb), ("monitor", descr 0xa6 2 1 60 1 0 wb), ("min-max", descr 0xa6 0 3 2 1 0 wb),
+   ("max61", descr 0xa6 0 0 61 1 0 wb), ("flags", descr 0xa6 0 0 60 1 1 wb), ("format", descr 0xa6 0 0 60 0 0 wb),
+   ("format-tag", descr 0xa6 0 0 60 1 0 (({} : W).uint 2 4 |>.uint 0 96)), ("short", (descr 0xa6 0 0 60 1 0 wb).pop),
+   ("ext", descr 0xa6 0 0 60 0 0 (ext 64 1023 1023 1)), ("ext-basic", descr 0xa6 0 0 60 1 0 (ext 64 1023 1023 1)),
+   ("ext-min63", descr 0xa6 0 0 60 0 0 (ext 63 1023 1 1)), ("ext-min-max", descr 0xa6 0 0 60 0 0 (ext 100 99 1 1)),
+   ("ext-max1024", descr 0xa6 0 0 60 0 0 (ext 64 1024 1 1)), ("ext-step1024", descr 0xa6 0 0 60 0 0 (ext 64 65 1024 1)),
+   ("ext-id0", descr 0xa6 0 0 60 0 0 (ext 64 65 0 0)), ("ext-step0", descr 0xa6 0 0 60 0 0 (ext 64 65 0 1)),
+   ("v2", descr 0xa7 0 0 60 1 0 wb (v2 0 63)), ("v2-ext", descr 0xa7 0 0 60 0 0 (ext 64 64 0 5) (v2 0 0)),
+   ("v2-depth64", descr 0xa7 0 0 60 1 0 wb (v2 0 64)), ("v2-timings", descr 0xa7 0 0 60 1 0 wb (v2 1 0)),
+   ("v2-short", descr 0xa7 0 0 60 1 0 wb (v2 0 0).pop), ("v2-as-v1", descr 0xa7 0 0 60 1 0 wb)]
+
+/-- Parameter 12 with the description `bits` of workchain `wc`. -/
+def withWorkchainDescr (cfg : Cell) (wc : Nat) (bits : BitString) : Cell :=
+  match dictSetBuilderWithCells ((Config.decode cfg).bind (·.workchains)) (natToBits wc 32) { bits, refs := #[] } .set with
+  | .ok (some root, _, _, _) => withParam cfg 12 ((({} : W).bool true).ref root).cell
+  | _ => cfg
+
 /-- Parameter 12 with workchain `wc` not accepting messages. -/
 def withClosedWorkchain (cfg : Cell) (wc : Nat) : Cell := withWorkchain cfg wc false
 
@@ -190,6 +217,27 @@ def configCases (x : Ctx) : Array TxCase := Id.run do
   let msg := intMsg 0 a1 100000000 false none #[]
   let mcAcc := mkAccount (-1) a1 (.active accept data0) 1000000000 1700000000 0 1000
   let mcMsg := intMsg (-1) a1 100000000 false none #[]
+  -- the global version is an `int` (mc-config.h:594): negative from 2^31 on
+  for v in [17, 2 ^ 31 - 1, 2 ^ 31, 2 ^ 31 + 16, 2 ^ 32 - 1] do
+    -- `SETGASLIMIT` below the gas consumed (by version 4), a failed contract's bounce (4), `GETPARAM 13` (4)
+    for (name, code) in [("gaslimit", asm [.pushInt (.num 1), .tonEnvOp .setGasLimit]), ("param", asm [.tonEnvOp (.getParam 13)]),
+        ("throw", asm [.tonEnvOp .accept, .throw 42])] do
+      out := out.push (x.case s!"config/p8-version{v}/{name}" (active code) (intMsg 0 a1 100000000 true none #[]) (withVersion x.cfg v 46))
+  -- parameter 0 with a reference (only its size in bits is checked), of 255 and 257 bits, absent
+  out := out.push (x.case "config/p0-ref" mcAcc mcMsg (withParam x.cfg 0 (Cell.mkOrdinary x.cfgAddr #[bad])))
+  out := out.push (x.case "config/p0-short" mcAcc mcMsg (withParam x.cfg 0 (Cell.mkOrdinary x.cfgAddr.pop)))
+  out := out.push (x.case "config/p0-long" mcAcc mcMsg (withParam x.cfg 0 (Cell.mkOrdinary (x.cfgAddr.push true))))
+  out := out.push (x.case "config/no-p0" mcAcc mcMsg (withoutParam x.cfg 0))
+  for (name, d) in workchainDescrs do
+    out := out.push (x.case s!"config/p12/{name}" (active accept) msg (withWorkchainDescr x.cfg 5 d))
+  -- a precompiled contract of parameter 45 whose record has data after it is none (`tlb::csr_unpack`)
+  out := out.push (x.case "config/p45" (active acceptC7) msg (withPrecompiled x.cfg [(acceptC7, 100)]))
+  out := out.push (x.case "config/p45-tail" (active acceptC7) msg (withPrecompiled x.cfg [(acceptC7, 100)] #[true]))
+  if let some (_, d) := workchainDescrs.head? then
+    out := out.push (x.case "config/p12/wc-invalid" (active accept) msg (withWorkchainDescr x.cfg (2 ^ 31) d))
+    out := out.push (x.case "config/p12/wc-min" (active accept) msg (withWorkchainDescr x.cfg (2 ^ 31 + 1) d))
+  out := out.push (x.case "config/no-p12" (active accept) msg (withoutParam x.cfg 12))
+  out := out.push (x.case "config/p12-empty" (active accept) msg (withParam x.cfg 12 (({} : W).bool false).cell))
   for n in [18, 20, 21, 24, 25, 14] do
     out := out.push (x.case s!"config/no-p{n}" (active accept) msg (withoutParam x.cfg n))
     -- parameter 18 a dictionary with an entry of another tag (a malformed dictionary makes
@@ -227,6 +275,39 @@ def configCases (x : Ctx) : Array TxCase := Id.run do
   out := out.push (deploy "until-passed" (withSuspended x.cfg [(0, addr)] 1700000200))
   out := out.push (deploy "no-param" (withoutParam x.cfg 44))
   out := out.push (deploy "malformed" (withParam x.cfg 44 (((({} : W).uint 0 8).ref Cell.empty |>.bool true).uint 1800000000 32).cell))
+  return out
+
+/-- The capabilities of parameter 8 are a `long long` (mc-config.h:595): negative from 2^63 on, there are none (`has_capabilities`,
+617), so `capBounceMsgBody` neither: a bounced message has no body. -/
+def capabilityCases (x : Ctx) : Array TxCase :=
+  (#[("negative", 2 ^ 63 + 46), ("none", 42), ("all", 2 ^ 63 - 1), ("minus1", 2 ^ 64 - 1)] : Array (String × Nat)).map fun (name, caps) =>
+    x.case s!"config/p8-capabilities/{name}" (active (asm [.tonEnvOp .accept, .throw 42]))
+      (intMsg 0 a1 100000000 true none (natToBits 0x1234 16)) (withVersion x.cfg x.v caps)
+
+/-- Each parameter a transaction reads absent in turn: most are optional (`Config::unpack`, mc-config.cpp:246-299: without 8 the version
+and the capabilities are 0, without 31 there are no special contracts; `get_unpacked_config_tuple`, 2140-2174: null in `c7`), without
+the others the emulator fails. The contracts read them: the global version's identifier, the fees, the prices of `SENDMSG`. And
+parameter 5 without the address (`get_burning_config`, 2132). -/
+def absentParamCases (x : Ctx) : Array TxCase := Id.run do
+  let mut out : Array TxCase := #[]
+  let num (n : Int) : Instr := .pushInt (.num n)
+  let store (is : List Instr) : Cell := asm ([.tonEnvOp .accept] ++ is ++ [.newc, stur 128, .endc, .popCtr 4])
+  let progs : List (String × Cell) :=
+    [("global-id", asm [.tonEnvOp .accept, .tonEnvOp .globalId, .newc, .stIntFixed false true false 32, .endc, .popCtr 4]),
+      ("gas-fee", store [num 1000, num 0, .tonEnvOp .getGasFee]), ("storage-fee", store [num 10, num 1000, num 100000, num 0, .tonEnvOp .getStorageFee]),
+      ("fwd-fee", store [num 2, num 1000, num (-1), .tonEnvOp .getForwardFee]),
+      ("send-msg", asm [.tonEnvOp .accept, .pushRef (relaxedX (stdA 0 other) 10000000), num 0, .tonEnvOp .sendMsg]),
+      ("params", asm [.tonEnvOp .accept, .tonEnvOp (.getParam 14), .tupleOp (.index 6), .isNull, .newc, .stIntFixed false true false 1, .endc, .popCtr 4])]
+  let p5 := (((({} : W).uint 1 8).bool false).uint 1 32).uint 2 32 |>.cell
+  let cfgs := (("p5-no-address", withParam x.cfg 5 p5) :: [5, 8, 9, 12, 14, 18, 19, 20, 21, 24, 25, 31, 43, 44, 45].map fun n => (s!"no-p{n}", withoutParam x.cfg n))
+  for (cname, cfg) in cfgs do
+    for (pname, code) in progs do
+      out := out.push (x.case s!"config/{cname}/{pname}" (active code) (intMsg 0 a1 100000000 true none (natToBits 5 40)) cfg)
+      out := out.push (x.case s!"config/{cname}/{pname}/mc" (mkAccount (-1) x.cfgAddr (.active code data0) 1000000000 1700000000 0 1000)
+        (intMsg (-1) x.cfgAddr 100000000 true none #[]) cfg)
+    out := out.push (x.tt s!"config/{cname}/tick" (mkAccount (-1) x.cfgAddr (.active accept data0) 1000000000 1700000000 0 1000 (special := some (true, true)))
+      (config := cfg))
+    out := out.push (x.case s!"config/{cname}/burn" (active accept) (intMsg (-1) (natToBits 0 256) 100000000 false none #[]) cfg)
   return out
 
 /-- `prepare_storage_phase` (transaction.cpp:1057-1119): `last_paid` after `now` (the emulator fails); a
@@ -325,8 +406,9 @@ def deployCases (x : Ctx) : Array TxCase := Id.run do
   out := out.push (x.case "deploy/fpl3-prefix/uninit" (mkAccount 0 addr' .uninit 50000000 1700000000 0 1000)
     (intMsg 0 addr' 100000000 false (some s3) #[]))
   -- in workchain 1000 (`addr_var`): before version 10 `recompute_tmp_addr` builds an `addr_var` (418-425)
-  out := out.push (x.case "deploy/fpl3-prefix/wc1000" (mkAccount 1000 addr' .none 0 0 0 0)
-    (intMsg 1000 addr' 100000000 false (some s3) #[]))
+  for wc in [(1000 : Int), -1000] do
+    out := out.push (x.case s!"deploy/fpl3-prefix/wc{wc}" (mkAccount wc addr' .none 0 0 0 0)
+      (intMsg wc addr' 100000000 false (some s3) #[]))
   let smc := si none none
   let mcAddr := bytesToBits smc.hashBytes
   out := out.push (x.case "deploy/mc" (mkAccount (-1) mcAddr .none 0 0 0 0) (intMsg (-1) mcAddr 100000000 false (some smc) #[]))
@@ -349,6 +431,16 @@ def activeStateCases (x : Ctx) : Array TxCase := Id.run do
       (fpl := fpl) (special := sp)) (intMsg 0 a1 100000000 false none #[]))
     out := out.push (x.case s!"active-state/{name}/freeze" (mkAccount 0 a1 (.active accept data0) 1000 1700000000 200000000 1000
       (fpl := fpl) (special := sp)) (intMsg 0 a1 1000 false none #[]))
+  -- frozen for its debt by this transaction (`was_frozen`), and a `StateInit` in the message: it is not taken (1873-1908)
+  let own := stateInitX (some accept) (some data0)
+  for (iname, init) in [("none", none), ("own", some own), ("other", some (stateInitX (some accept) (some data1)))] do
+    for (value, bounce) in [(1000, false), (1000000000, false), (1000000000, true)] do
+      for (bname, bal) in [("", 1000), ("/rich", 1000000000)] do
+        out := out.push (x.case s!"active-state/frozen-now/{iname}{bname}/{value}/{bounce}"
+          (mkAccount 0 (bytesToBits own.hashBytes) (.active accept data0) bal 1700000000 (if bal = 1000 then 200000000 else 5000000000) 1000)
+          (intMsg 0 (bytesToBits own.hashBytes) value bounce init #[]))
+    out := out.push (x.case s!"active-state/frozen-now/{iname}/ext"
+      (mkAccount 0 (bytesToBits own.hashBytes) (.active accept data0) 1000 1700000000 200000000 1000) (extMsg 0 (bytesToBits own.hashBytes) init #[]))
   out := out.push (x.tt "active-state/tick-tock/special-tick" (mkAccount (-1) x.cfgAddr (.active accept data0) 1000000000
     1700000000 0 1000 (special := some (true, true))))
   return out
@@ -471,6 +563,19 @@ def sendCases (x : Ctx) (perVersion : Bool) : Array TxCase := Id.run do
     out := out.push (send "addr-var-dest-wc1000-anycast" (relaxedX (((((({} : W).uint 3 2).bool true).uint 5 5).bitStr pfx5
       |>.uint 256 9 |>.int 1000 32 |>.bitStr other).bits) 10000000) 0 (withWorkchain x.cfg 1000 true))
     out := out.push (send "anycast-dest-mine" (relaxedX (stdA 0 other (some (a1.extract 0 5))) 10000000) 0)
+    -- workchains whose addresses have 64, 128, ... 448 bits (`wfmt_ext`, `WorkchainInfo::is_valid_addr_len`): `addr_var` stays so, but for
+    -- 256 bits in a workchain of 8 bits; an anycast is rewritten in it before version 10 (2606-2658)
+    let ext := ((((((((({} : W).uint 0xa6 8).uint 5 32).uint 0 8).uint 0 8).uint 60 8).uint 0 1).uint 3 2).uint 0 13).bits ++ Array.replicate 544 true ++
+      (((((({} : W).uint 0 4).uint 64 12).uint 448 12).uint 64 12).uint 1 32).bits
+    for (wname, wc) in [("5", 5), ("neg129", 2 ^ 32 - 129), ("neg1000", 2 ^ 32 - 1000), ("neg2", 2 ^ 32 - 2)] do
+      let cfg := withWorkchainDescr x.cfg wc ext
+      for (aname, any) in [("", none), ("/mine", some (a1.extract 0 5)), ("/other", some pfx5), ("/other30", some (natToBits 0x2aaaaaaa 30))] do
+        for len in [63, 64, 100, 128, 256, 448, 511] do
+          let w := ({} : W).uint 3 2
+          let w := match any with | some p => ((w.bool true).uint p.size 5).bitStr p | none => w.bool false
+          let dest := (((w.uint len 9).uint wc 32).bitStr (natToBits (2 ^ 63 + 5) len)).bits
+          out := out.push (send s!"ext-workchain/{wname}{aname}/{len}" (relaxedX dest 10000000) 0 cfg)
+        out := out.push (send s!"ext-workchain/{wname}{aname}/std" (relaxedX (stdA (if wc = 5 then 5 else -2) other any) 10000000) 0 cfg)
     if x.v ≥ 15 then
       out := out.push (send "ext-total" (relaxedExtX 8 (natToBits 0 300)) 0 (limitsTotal x.cfg))
       out := out.push (send "ext-total-skip" (relaxedExtX 8 (natToBits 0 300)) 2 (limitsTotal x.cfg))
@@ -484,6 +589,13 @@ def sendCases (x : Ctx) (perVersion : Bool) : Array TxCase := Id.run do
           (fwdFee := gramsBits big)
         for mode in [1, 3] do
           out := out.push (x.case s!"send/never-fits/d{d}/{mode}" (active (asm (sendRaw m mode)) (2 ^ 119)) msg)
+        -- the same with a body and a `StateInit`, inline or in a reference: what is a reference already does not move (2727)
+        let st := stateInitX (some accept) (some data0)
+        for (bname, body, ref) in [("inline", natToBits 5 9, none), ("ref", #[], some data1)] do
+          for (iname, init, inline) in [("", none, false), ("/init", some st, true), ("/init-ref", some st, false)] do
+            let m := relaxedX (stdA 0 other (some (natToBits 0 d))) big (ihrDisabled := false) (extraFlags := gramsBits big)
+              (fwdFee := gramsBits big) (body := body) (bodyRef := ref) (init := init) (initInline := inline)
+            out := out.push (x.case s!"send/never-fits/d{d}/{bname}{iname}" (active (asm (sendRaw m 1)) (2 ^ 119)) msg)
   else
     out := out.push (send "init-inline-big-body" (relaxedX dest 10000000 (init := some (stateInitX (some accept) (some data0)))
       (initInline := true) (body := natToBits 0 600)) 0)
@@ -553,6 +665,15 @@ def inMsgCases (x : Ctx) : Array TxCase := Id.run do
   let acc := active accept
   let dest := stdA 0 a1
   out := out.push (x.case "in-msg/created-lt-later" acc (intMsgX dest 100000000 (createdLt := 5000000)))
+  -- an external message whose source has the tag `$10` or `$11`: unpacked as `addr_extern$01` (931), refused only when
+  -- `serialize` validates the transaction, so that an account that does not accept it answers with its exit code
+  for tag in [0, 1, 2, 3] do
+    let src : W := (({} : W).uint 2 2).uint tag 2
+    let src := if tag = 0 then src else (src.uint 13 9).uint 0x1abc 13
+    let m := (((src.bitStr dest).grams 0).bool false).bool false |>.uint 7 32 |>.cell
+    for (cname, code) in [("accept", accept), ("no-accept", asm [.throw 33]), ("silent", asm [])] do
+      out := out.push (x.case s!"in-msg/ext-src-tag{tag}/{cname}" (active code) m)
+    out := out.push (x.case s!"in-msg/ext-src-tag{tag}/none" (mkAccount 0 a1 .none 0 0 0 0) m)
   let header : W := (((((((({} : W).bool false).bool true).bool false).bool false).bitStr (stdA 0 src0)).bitStr dest).grams 100000000
     |>.bool false |>.grams 0 |>.grams 0 |>.uint 2000 64 |>.uint 1700000100 32)
   let badLib := stateInitX (some accept) (some data0) (library := some Cell.empty)
@@ -611,6 +732,11 @@ def levelCases (x : Ctx) : Array TxCase := Id.run do
 the account's (493), a storage dictionary hash (276-277: kept from version 11 in the basechain while the
 references do not change); an anycast account in workchain 127 (`compute_my_addr` builds `addr_var` for
 it, 350-372), and without anycast; an absent account at an `addr_var` destination (`init_new`, 555-561).
+
+An absent account (`account_none`) is made by the emulator itself (emulator-extern.cpp:134-179), not by
+`Account::unpack`: it is not special though the configuration lists its address (parameter 31, the configuration
+address: `last_paid` is then the time and not 0, the gas limits are the usual ones), and data after `account_none` or
+after the `ShardAccount` is allowed (`tlb::unpack`), where `Account::unpack` refuses it.
 -/
 def accountCases (x : Ctx) (perVersion : Bool) : Array TxCase := Id.run do
   let mut out : Array TxCase := #[]
@@ -622,7 +748,34 @@ def accountCases (x : Ctx) (perVersion : Bool) : Array TxCase := Id.run do
       data0) 1000000000 1700000000 0 1000 (dictHash := some h)) (intMsg 0 a1 100000000 false none #[]))
     out := out.push (x.case "account/dict-hash/mc" (mkAccount (-1) a1 (.active accept data0) 1000000000 1700000000 0 1000
       (dictHash := some h)) (intMsg (-1) a1 100000000 false none #[]))
+    out := out.push (x.case "account/none-special/transfer" (mkAccount (-1) x.cfgAddr .none 0 0 0 0)
+      (intMsg (-1) x.cfgAddr 100000000 false none #[]))
+    out := out.push (x.case "account/none-special/bounce" (mkAccount (-1) x.cfgAddr .none 0 0 0 0)
+      (intMsg (-1) x.cfgAddr 100000000 true none #[]))
+    let smc := stateInitX (some acceptC7) (some data0)
+    let smcAddr := bytesToBits smc.hashBytes
+    let special := (dictSetBuilderWithCells none smcAddr Builder.empty .set).toOption.bind (·.1)
+    out := out.push (x.case "account/none-special/deploy" (mkAccount (-1) smcAddr .none 0 0 0 0)
+      (intMsg (-1) smcAddr 100000000 false (some smc) #[]) (withParam x.cfg 31 (({} : W).maybeRef special).cell))
   else
+    let none0 := mkAccount 0 a1 .none 0 0 0 0
+    let shard (acc : Cell) (bits : BitString := #[]) (refs : Array Cell := #[]) (lt : Nat := 0) : Cell :=
+      Cell.mkOrdinary (natToBits 7 256 ++ natToBits lt 64 ++ bits) (#[acc] ++ refs)
+    let acc0 := none0.refs[0]!
+    for (name, sa) in [("shard-bits", shard acc0 (bits := #[true, false])), ("shard-ref", shard acc0 (refs := #[data0])),
+        ("bits", shard (Cell.mkOrdinary #[false, true, true])), ("ref", shard (Cell.mkOrdinary #[false] #[data0])),
+        ("lt", shard acc0 (lt := 5000000)), ("empty", shard (Cell.mkOrdinary #[])),
+        ("short", Cell.mkOrdinary (natToBits 7 319) #[acc0]), ("no-ref", Cell.mkOrdinary (natToBits 7 320))] do
+      out := out.push (x.case s!"account/none/{name}" sa (intMsg 0 a1 100000000 false none #[]))
+      out := out.push { x.case s!"account/none/{name}/lt0" sa (intMsg 0 a1 100000000 true none #[]) with lt := 0 }
+      out := out.push (x.case s!"account/none/{name}/ext" sa (extMsg 0 a1 none #[]))
+    let act := active accept
+    for (name, sa) in [("shard-bits", Cell.mkOrdinary (act.bits ++ #[true]) act.refs),
+        ("shard-ref", Cell.mkOrdinary act.bits (act.refs.push data0)),
+        ("bits", Cell.mkOrdinary act.bits #[let a := act.refs[0]!; Cell.mkOrdinary (a.bits ++ #[true]) a.refs])] do
+      out := out.push (x.case s!"account/trailing/{name}" sa (intMsg 0 a1 100000000 false none #[]))
+      out := out.push (x.tt s!"account/trailing/{name}/tick" sa)
+    out := out.push (x.tt "account/none/tick" none0)
     out := out.push (x.case "account/addr-var" (mkAccount 1000 a1 (.active accept data0) 1000000000 1700000000 0 1000)
       (intMsg 1000 a1 100000000 false none #[]))
     let sa := active accept
@@ -655,7 +808,9 @@ not fit its store, and the emulator fails (`serialize`, transaction-emulator.cpp
   (the difference is stored) and one that shrinks (the subtraction wraps around below 0, the store
   fails).
 The cells of the storage statistics are the account's (below 2^48 as read) or counted from the cells of
-the new storage: they cannot reach 2^48. -/
+the new storage: they cannot reach 2^48.
+* the storage of a frozen account after its header with the hash of the storage dictionary (parameter 43 from one cell, an
+  extra currency) and a due payment of 8 to 15 bytes (`append_cellslice_bool(new_storage)`, 3725): on both sides of 1023 bits. -/
 def stateCases (x : Ctx) : Array TxCase := Id.run do
   let mut out : Array TxCase := #[]
   let big := 2 ^ 120 - 1
@@ -677,6 +832,11 @@ def stateCases (x : Ctx) : Array TxCase := Id.run do
     (mkAccount 0 a1 (.active accept data0) 1000 1700000000 0 1000 (usedBits := some 0)) (msg 10000000000))
   out := out.push (x.case "state/used-bits/below-root-shrinks"
     (mkAccount 0 a1 (.active accept data0) (2 ^ 32) 1700000000 0 1000 (usedBits := some 0)) (msg 1))
+  let oneCell := withParam x.cfg 43 (Configs.limitsV2 (Configs.defaultsV1 (({} : W).uint 2 8)) (2 ^ 16) (2 ^ 11) 256 256 2 8 1).cell
+  for l in [8, 9, 10, 11, 12, 13, 14, 15] do
+    for (bname, bal) in [("zero", 0), ("ton", 1000000000)] do
+      out := out.push (x.case s!"state/frozen-due{l}/{bname}"
+        (mkAccount 0 a1 (.active accept data0) bal 1700000000 (2 ^ (8 * l - 1)) 1000 extra2) (msg 100000000) oneCell)
   return out
 
 /-- `Transaction::serialize` (transaction.cpp:3746-3860) fails when a field of the transaction does not
@@ -957,6 +1117,161 @@ def setGasLimitCases (x : Ctx) : Array TxCase := Id.run do
       out := out.push (x.case s!"setgaslimit/{name}/ext" (active code) (extMsg 0 a1 none #[]))
   return out
 
+/-- `n` extra currencies with keys spread over 32 bits, `units` of each: `2n - 1` dictionary nodes, all
+different. -/
+def manyExtra (n : Nat) (units : Nat := 1000000) : Option Cell :=
+  extraOf ((List.range n).map fun i => ((i * 0x9e3779b1) % 2 ^ 32, amt units))
+
+/-- The dictionary with `n`-bit keys of the `2 ^ k` keys below `2 ^ k` (`0 < k < n`), all with the value
+`bits`, `refs`: `k + 1` distinct cells, but `2 ^ (k + 1) - 1` nodes for a validation, which visits a
+shared subtree every time. -/
+def sharedDict (n k : Nat) (bits : BitString) (refs : Array Cell := #[]) : Cell :=
+  let leaf := Cell.mkOrdinary (dictLabelEncode #[] 0 0 ++ bits) refs
+  let sub := (List.range (k - 1)).foldl (fun c j => dictFork #[] (j + 1) c c) leaf
+  dictFork (natToBits 0 (n - k)) n sub sub
+
+/-- A dictionary of `n` libraries (`SimpleLib`, public), as `simpleLibs`. -/
+def manyLibs (n : Nat) : Option Cell := simpleLibs true ((List.range n).map fun i => (({} : W).uint (i + 5) 32).cell)
+
+/-- Parameter 43 v2 with at most 1000 extra currencies in a message. -/
+def limitsManyExtra (cfg : Cell) : Cell :=
+  withParam cfg 43 (Configs.limitsV2 (Configs.defaultsV1 (({} : W).uint 2 8)) (2 ^ 16) (2 ^ 11) 256 256 1000 8 26).cell
+
+/-- `relaxedX` with extra currencies in the value. -/
+def relaxedXE (dest : BitString) (value : Nat) (extra : Option Cell) (init : Option Cell := none)
+    (initInline : Bool := false) (bodyRef : Option Cell := none) (bodyRefs : Array Cell := #[]) : Cell :=
+  let w : W := (((({} : W).bool false).bool true).bool false).bool false
+  let w := (((w.uint 0 2).bitStr dest).grams value).maybeRef extra
+  let w := W.initBody ((((w.grams 0).grams 0).uint 0 64).uint 0 32) init initInline #[] bodyRef
+  { w with refs := w.refs ++ bodyRefs }.cell
+
+/-- The budget of the TL-B validations of a transaction: `validate_ref` and `validate_csr` without
+one stop at 1024 cells (`default_validate_max_cells`, tlblib.hpp:35, `validate_ref_internal`,
+tlblib.cpp:128-148), those of the transaction (transaction.cpp:3834, 3843) at 4096. A dictionary of `n`
+entries has `2n - 1` nodes. For each validation the largest value accepted and the smallest refused:
+* the shard account (474): the account and its currencies, 512 (1 + 1023); the new account (3733) the
+  same, its currencies those of the account and of the message;
+* the `StateInit` of the inbound message (1001, 1009): the cell and its libraries, 512;
+* an action (2169), the code 34 or the action skipped: the node, the message, its currencies, a
+  `^StateInit` and a `^` body: 511 currencies with at most one of the two, 510 with both; a reserve: the
+  node and its currencies, 512. The libraries of the message's `StateInit` (2704, 512) have their own
+  budget;
+* the message built (3107, 3112), the code 34 whatever the mode: before version 10 it takes the
+  currencies of the balance (mode 128) or of the inbound message (mode 64), 512 with neither a
+  `^StateInit` nor a `^` body, 511 with them, also where only the rewrite puts the `StateInit` into a
+  reference; the grams and the value of the inbound message were taken before the check;
+* the transaction (3834, 3843): a bounce has the currencies of the inbound message three times (the
+  message, the credit, the bounced message), 682 (7 + 3 * 1363 = 4096), one less if the VM ran or the
+  message has a `^` body; four messages of 511, 510, 510 and 510 currencies (4096 cells), and a `^` body
+  or a `^StateInit` more; the same in a tick transaction.
+A dictionary whose subtrees are shared costs all its nodes, though it has few cells. A fork with a bit
+after its two references is no `Hashmap` for any of them. The groups that do not depend on the
+version (`all`) run at versions 9 and 16. -/
+def budgetCases (x : Ctx) (all : Bool) : Array TxCase := Id.run do
+  let mut out : Array TxCase := #[]
+  let ton := 1000000000
+  let dest := stdA 0 other
+  let plain := intMsg 0 a1 ton false none #[]
+  let extras := [510, 511, 512, 513].map fun n => (n, manyExtra n)
+  let extra (n : Nat) : Option Cell := (extras.lookup n).getD none
+  let rich := manyExtra 512 100000000
+  let acc (code : Cell) (e : Option Cell) : Cell := mkAccount 0 a1 (.active code data0) (100 * ton) 1700000000 0 1000 e
+  let one := extraOf [(3000000001, amt 5)]
+  let si := stateInitX (some accept) (some data0)
+  let body := Cell.mkOrdinary (natToBits 0xabcd 16)
+  -- the modes: an invalid action skipped (from version 8), one that bounces; a message whose
+  -- `StateInit` has too many libraries skipped from version 13; the message built with the
+  -- currencies of the balance, invalid in every mode
+  let m512 := relaxedXE dest ton (extra 512)
+  out := out.push (x.case "budget/action/512/skip" (acc (asm (sendRaw m512 2)) rich) plain)
+  out := out.push (x.case "budget/action/512/bounce" (acc (asm (sendRaw m512 16)) rich) (intMsg 0 a1 ton true none #[]))
+  for mode in [0, 2] do
+    out := out.push (x.case s!"budget/action-libs/513/ref/{mode}" (active (asm (sendRaw (relaxedX dest ton
+      (init := some (stateInitX (some accept) (some data0) (library := manyLibs 513)))) mode)) (100 * ton)) plain)
+  let all512 := relaxedXE dest 0 none (bodyRef := some body)
+  for mode in [128, 130] do
+    out := out.push (x.case s!"budget/message/512-body/{mode}" (acc (asm (sendRaw all512 mode)) (extra 512)) plain)
+  out := out.push (x.case "budget/message/512-body/144" (acc (asm (sendRaw all512 144)) (extra 512))
+    (intMsg 0 a1 ton true none #[]))
+  if !all then return out
+  let shared (k : Nat) : Option Cell := some (sharedDict 32 k (amt 1000000))
+  let forkBits : Option Cell := (extraOf [(7, amt 500), (100, amt 1000000)]).map fun c => { c with bits := c.bits.push true }
+  -- the shard account
+  for (name, e) in [("512", extra 512), ("513", extra 513), ("shared-512", shared 9), ("shared-1024", shared 10),
+      ("fork-bits", forkBits)] do
+    out := out.push (x.case s!"budget/account/{name}" (acc accept e) plain)
+  -- the new account
+  for (name, e, m) in [("511+1", extra 511, one), ("512+1", extra 512, one),
+      ("512+same", extra 512, extraOf [(0, amt 5)])] do
+    out := out.push (x.case s!"budget/new-account/{name}" (acc accept e) (intMsg 0 a1 ton false none #[] (extra := m)))
+  for n in [512, 513] do
+    out := out.push (x.case s!"budget/new-account/none-{n}" (mkAccount 0 a1 .none 0 0 0 0)
+      (intMsg 0 a1 ton false none #[] (extra := extra n)))
+  -- the `StateInit` of the inbound message
+  let sharedLibs (k : Nat) : Option Cell := some (sharedDict 256 k #[true] #[libCell])
+  let forkLibs : Option Cell := (simpleLibs true [libCell, data1]).map fun c => { c with bits := c.bits.push true }
+  let libs := [("512", manyLibs 512), ("513", manyLibs 513), ("shared-1024", sharedLibs 10), ("fork-bits", forkLibs)]
+  for (name, l) in libs do
+    let si := stateInitX (some accept) (some data0) (library := l)
+    let addr := bytesToBits si.hashBytes
+    for (iname, inline) in [("ref", false), ("inline", true)] do
+      out := out.push (x.case s!"budget/in-init/{name}/{iname}" (mkAccount 0 addr .uninit ton 1700000000 0 1000)
+        (intMsgX (stdA 0 addr) ton (init := some si) (initInline := inline)))
+  -- the actions; from version 10 with a configuration that allows 1000 extra currencies in a message
+  for (name, e, init, initInline, bodyRef) in
+      [("511", extra 511, none, false, none), ("512", extra 512, none, false, none),
+       ("511-body", extra 511, none, false, some body), ("511-init", extra 511, some si, false, none),
+       ("511-init-inline-body", extra 511, some si, true, some body),
+       ("510-init-body", extra 510, some si, false, some body),
+       ("511-init-body", extra 511, some si, false, some body), ("shared-256", shared 8, none, false, none),
+       ("shared-512", shared 9, none, false, none), ("fork-bits", forkBits, none, false, none)] do
+    let bal := if name == "fork-bits" then extra2 else if name.startsWith "shared" then e else rich
+    let a := acc (asm (sendRaw (relaxedXE dest ton e init initInline bodyRef) 0)) bal
+    out := out.push (x.case s!"budget/action/{name}" a plain (if x.v ≥ 10 then limitsManyExtra x.cfg else x.cfg))
+    if x.v ≥ 10 && (name == "511" || name == "512") then
+      out := out.push (x.case s!"budget/action/{name}/two" a plain)
+  for n in [512, 513] do
+    let c5 := node Cell.empty (natToBits 0x36e6b809 32 ++ natToBits 0 8 ++ gramsBits 1000 ++ #[true])
+      #[(extra n).getD Cell.empty]
+    out := out.push (x.case s!"budget/reserve/{n}" (acc (asm (setC5 c5)) rich) plain)
+  for (name, l) in libs do
+    for (iname, inline) in [("ref", false), ("inline", true)] do
+      let m := relaxedX dest ton (init := some (stateInitX (some accept) (some data0) (library := l))) (initInline := inline)
+      out := out.push (x.case s!"budget/action-libs/{name}/{iname}" (active (asm (sendRaw m 0)) (100 * ton)) plain)
+  -- the message built with the currencies of the balance, then of the inbound message
+  if x.v < 10 then
+    for (name, n, init, initInline, bodyRef, bodyRefs) in
+        [("512", 512, none, false, none, #[]), ("511-body", 511, none, false, some body, #[]),
+         ("511-init", 511, some si, false, none, #[]), ("512-init", 512, some si, false, none, #[]),
+         ("511-init-body", 511, some si, false, some body, #[]),
+         ("511-init-moved", 511, some si, true, none, #[data0, data1]),
+         ("512-init-moved", 512, some si, true, none, #[data0, data1])] do
+      let m := relaxedXE dest 0 none init initInline bodyRef bodyRefs
+      out := out.push (x.case s!"budget/message/{name}" (acc (asm (sendRaw m 128)) (extra n)) plain)
+    out := out.push (x.case "budget/message/512-body/second"
+      (acc (asm (sendRaw (relaxedX dest ton) 1 ++ sendRaw all512 128)) (extra 512)) plain)
+    for mode in [64, 80] do
+      out := out.push (x.case s!"budget/message/512-body/{mode}" (acc (asm (sendRaw all512 mode)) none)
+        (intMsg 0 a1 ton true none #[] (extra := extra 512)))
+  -- the transaction
+  let none0 := mkAccount 0 a1 .none 0 0 0 0
+  let thrower := active (asm [.throw 42])
+  for (name, acc, n, bodyRefs) in [("682", none0, 682, none), ("683", none0, 683, none), ("682-body", none0, 682, some body),
+      ("681-vm", thrower, 681, none), ("682-vm", thrower, 682, none)] do
+    let m := intMsg 0 a1 (10 * ton) true none #[] (extra := manyExtra n)
+    -- `body:(Either X ^X)`, the last bit of the message
+    let m := match bodyRefs with | some b => Cell.mkOrdinary (m.bits.set! (m.bits.size - 1) true) (m.refs.push b) | none => m
+    out := out.push (x.case s!"budget/transaction/bounce-{name}" acc m)
+  let send (n : Nat) (init bodyRef : Option Cell := none) : List Instr :=
+    sendRaw (relaxedXE dest ton (extra n) init (bodyRef := bodyRef)) 1
+  for (name, init, bodyRef) in [("4096", none, none), ("4097-body", none, some body), ("4097-init", some si, none)] do
+    let code := asm (send 511 ++ send 510 ++ send 510 ++ send 510 init bodyRef)
+    out := out.push (x.case s!"budget/transaction/{name}" (acc code rich) plain (limitsManyExtra x.cfg))
+  for (name, bodyRef) in [("4096", none), ("4097", some body)] do
+    let code := asm (send 511 ++ send 510 ++ send 510 none bodyRef ++ send 510 none (some body))
+    out := out.push (x.tt s!"budget/tick/{name}" (acc code rich) (config := limitsManyExtra x.cfg))
+  return out
+
 end Cov
 
 open Cov in
@@ -973,7 +1288,8 @@ def coverageCases (cfg0 : Cell) (versions : List Nat) : Array TxCase := Id.run d
         Cov.bounceCases x ++ Cov.inMsgCases x ++ Cov.levelCases x ++ Cov.accountCases x false
     if [4, 5, 9, 16].contains v then out := out ++ Cov.gasOverrideCases x
     if [3, 4, 7, 9].contains v then out := out ++ Cov.tickTockCarryCases x
-    out := out ++ Cov.deployCases x ++ Cov.activeStateCases x ++ Cov.activeInitCases x ++ Cov.actionListCases x true ++ Cov.sendCases x true ++
+    if [4, 9, 13, 16].contains v then out := out ++ Cov.budgetCases x once
+    out := out ++ Cov.capabilityCases x ++ Cov.absentParamCases x ++ Cov.deployCases x ++ Cov.activeStateCases x ++ Cov.activeInitCases x ++ Cov.actionListCases x true ++ Cov.sendCases x true ++
       Cov.accountCases x true ++ Cov.stateCases x ++ Cov.serializeCases x ++ Cov.gas64Cases x ++ Cov.tickTockAddrCases x ++
       Cov.setGasLimitCases x ++ Cov.gasWrapCases x ++ Cov.flatGasCases x ++ Cov.fwd64Cases x ++
       Cov.storage64Cases x ++ Cov.lt64Cases x ++ Cov.fine64Cases x

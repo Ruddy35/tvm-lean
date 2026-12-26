@@ -30,6 +30,10 @@ structure VmState where
   starts with a jump (an instruction, an implicit `RET` or `JMPREF`, an exception) and ends when an
   ordinary continuation is entered or the VM halts; the model makes one step per continuation. -/
   chainJumps : Nat := 0
+  /-- The current chain of jumps is that of `throw_exception` called by `run_inner` for an exception
+  it caught (`VmState.raiseException`): an exception raised in the chain is not handled, it ends the VM
+  ("exception while handling exception", vm.cpp:495-501). False once the chain ends. -/
+  handlingExc : Bool := false
   /-- C++ `VmState::steps` (the `vm_steps` of a transaction): one per step that runs an instruction,
   an implicit `RET` or `JMPREF` (`VmState::step`), one per exception handled and one for an out of gas
   that ends the VM (`run_inner`, `run`), and the steps of a `RUNVM` child (`restore_parent_vm`). -/

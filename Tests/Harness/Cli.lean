@@ -43,6 +43,26 @@ def parseCliArgs (args : List String) (opts : RunnerOpts := {}) : IO RunnerOpts 
       parseCliArgs rest { opts with opcodeShare := true }
   | "--dump-cases" :: names :: rest =>
       parseCliArgs rest { opts with dumpCases? := some names }
+  | "--splice-tx" :: ns :: rest => do
+      let [n, seed] := ns.splitOn "/" | throw (IO.userError s!"--splice-tx: expected count/seed, got {ns}")
+      let n ← parsePositiveNatArg "--splice-tx" n
+      let seed ← parsePositiveNatArg "--splice-tx" seed
+      parseCliArgs rest { opts with spliceTx? := some (n, seed) }
+  | "--digits" :: ns :: rest => do
+      let [n, seed] := ns.splitOn "/" | throw (IO.userError s!"--digits: expected count/seed, got {ns}")
+      let n ← parsePositiveNatArg "--digits" n
+      let seed ← parsePositiveNatArg "--digits" seed
+      parseCliArgs rest { opts with digits? := some (n, seed) }
+  | "--shape" :: ns :: rest => do
+      let [n, seed] := ns.splitOn "/" | throw (IO.userError s!"--shape: expected count/seed, got {ns}")
+      let n ← parsePositiveNatArg "--shape" n
+      let seed ← parsePositiveNatArg "--shape" seed
+      parseCliArgs rest { opts with shape? := some (n, seed) }
+  | "--splice" :: ns :: rest => do
+      let [n, seed] := ns.splitOn "/" | throw (IO.userError s!"--splice: expected count/seed, got {ns}")
+      let n ← parsePositiveNatArg "--splice" n
+      let seed ← parsePositiveNatArg "--splice" seed
+      parseCliArgs rest { opts with splice? := some (n, seed) }
   | "--cases-file" :: path :: rest =>
       parseCliArgs rest { opts with casesFile? := some path }
   | "--" :: rest =>

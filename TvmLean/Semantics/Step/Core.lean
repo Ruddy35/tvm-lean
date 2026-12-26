@@ -93,10 +93,11 @@ def VmState.applyCregsCdata (st : VmState) (cregs : OrdCregs) (cdata : OrdCdata)
 /-- C++ `run_inner` handling an exception `e` raised in a step: `throw_exception(e)` makes the stack
 `[0, e]`, charges the exception gas (`consume_gas_chk`: out of gas at once) and jumps to `c2`. If that
 jump fails (`c2` expects more arguments), the VM ends with stk_und ("exception while handling
-exception"). The jump (`VmState::jump`) applies the closure stack of `c2` at once
-(`adjust_jump_cont`), its stack gas `consume_gas`: out of gas at once from version 4; before, no
-`gas.check()` follows this jump (it is made after the step's check), and the handler's first
-instruction runs. The jump to `c2` starts a new chain of jumps. -/
+exception"); so does an exception raised later in the same chain of jumps, before an ordinary
+continuation is entered (`handlingExc`, `VmState.raiseInChain`). The jump (`VmState::jump`) applies
+the closure stack of `c2` at once (`adjust_jump_cont`), its stack gas `consume_gas`: out of gas at
+once from version 4; before, no `gas.check()` follows this jump (it is made after the step's check),
+and the handler's first instruction runs. The jump to `c2` starts a new chain of jumps. -/
 def VmState.raiseException (st : VmState) (e : Int) : StepResult :=
   let st := { st with steps := st.steps + 1 }
   let stExc := (st.throwException e).consumeGas exceptionGasPrice
@@ -112,7 +113,62 @@ def VmState.raiseException (st : VmState) (e : Int) : StepResult :=
       | .envelope ext cregs cdata =>
           { stExc.applyCregsCdata OrdCregs.empty cdata with cc := .envelope ext cregs OrdCdata.empty }
       | _ => stExc
-    if stJ.gasExhaustedNow then stJ.outOfGasHalt else .continue { stJ with chainJumps := 0 }
+    if stJ.gasExhaustedNow then stJ.outOfGasHalt else .continue { stJ with chainJumps := 0, handlingExc := true }
+
+/-- An exception `e` raised in a chain of jumps, by the condition a loop continuation pops
+(`WhileCont::jump`, `UntilCont::jump`) or by a continuation expecting more arguments
+(`adjust_jump_cont`, vm.h:394-399). C++ `run_inner` (vm.cpp:477-504): raised in the step of an
+instruction (`THROW*` included) it is handled; raised in the jump to the handler that `run_inner`
+itself makes for an exception, it ends the VM with exit code `~e` ("exception while handling
+exception"), without `try_commit`. -/
+def VmState.raiseInChain (st : VmState) (e : Int) : StepResult :=
+  if st.handlingExc then .halt (~~~ e) st else st.raiseException e
+
+/-- Before version 9: whether the chain of jumps starting at `k`, its closure data applied, raises an
+exception on the stack `s`. Only the conditions that `WhileCont` and `UntilCont` pop can (`pop_bool`:
+stk_und, type_chk, int_ov); the closure data of the continuations after the first are not applied
+(`VmState.enteredCdata`). -/
+def Continuation.chainRaises : Continuation → Stack → Bool
+  | .ordinary _ _ _ _, _ | .quit _, _ | .excQuit, _ => false
+  | .envelope ext _ _, s => ext.chainRaises s
+  | .whileCond _ body after, s =>
+      match s.back? with
+      | some (.int (.num n)) => if n ≠ 0 then body.chainRaises s.pop else after.chainRaises s.pop
+      | _ => true
+  | .whileBody cond _ _, s => cond.chainRaises s
+  | .untilBody body after, s =>
+      match s.back? with
+      | some (.int (.num n)) => if n ≠ 0 then after.chainRaises s.pop else body.chainRaises s.pop
+      | _ => true
+  | .repeatBody body after count, s => if count = 0 then after.chainRaises s else body.chainRaises s
+  | .againBody body, s => body.chainRaises s
+  | .pushInt n next, s => next.chainRaises (s.push (.int (.num n)))
+
+/-- The gas and the steps of `VmState.finishJump` before version 4: the closure data of the
+continuation jumped to is applied (`VmState.enteredCdata`; `adjust_jump_cont`, its stack gas charged);
+an exception raised there or in the chain of jumps is counted as a step and finds no gas for its price
+(`run_inner`, vm.cpp:495-498, `throw_exception`). -/
+def VmState.finishJumpGas (st : VmState) : GasLimits × Nat :=
+  let raised (g : GasLimits) : GasLimits × Nat := (g.consume exceptionGasPrice, st.steps + 1)
+  let enter (cdata : OrdCdata) (raises : Stack → Bool) : GasLimits × Nat :=
+    let cdata := st.enteredCdata cdata
+    if cdata.needsMoreArgs st.stack.size then raised st.gas else
+      let st1 := st.applyCregsCdata OrdCregs.empty cdata
+      if raises st1.stack then raised st1.gas else (st1.gas, st.steps)
+  match st.cc with
+  | .ordinary _ _ _ cdata => enter cdata fun _ => false
+  | .envelope ext _ cdata => enter cdata ext.chainRaises
+  | k => enter OrdCdata.empty k.chainRaises
+
+/-- The state in which the `gas.check()` ending a step of C++ (`run_inner`, vm.cpp:485) finds out of
+gas a step that `st` ends out of gas in the model: the instruction (or the implicit `RET`) done, the
+jump it makes to `st.cc` not made yet. From version 4 every charge checks the gas, so the step ends
+where the gas ran out, before the jump: `st`. Before version 4 a charge only subtracts (vm.h:203-209)
+and C++ makes the jump first, which may charge more gas or raise an exception
+(`VmState.finishJumpGas`). -/
+def VmState.finishJump (st : VmState) : VmState :=
+  if st.globalVersion ≥ 4 then st
+  else { st with gas := st.finishJumpGas.1, steps := st.finishJumpGas.2 }
 
 def cp0InvOpcodeGasBits (code : Slice) : Nat :=
   -- Approximate C++ opcode-table charging for invalid/too-short opcodes:
@@ -175,7 +231,7 @@ def VmState.stepOnceWith (exec : Instr → VM Unit) (st : VmState) : StepResult 
       -- C++ `WhileCont::jump[_w]` at the end of the condition: on true run `body`, installing the
       -- loop as `c0` unless `body` has `c0`; on false jump to `after`
       match VM.popBool.run st with
-      | (.error e, st') => st'.raiseException e.toInt
+      | (.error e, st') => st'.raiseInChain e.toInt
       | (.ok true, st') =>
           if body.hasC0 then
             VmState.jumped { st' with cc := body }
@@ -192,7 +248,7 @@ def VmState.stepOnceWith (exec : Instr → VM Unit) (st : VmState) : StepResult 
       -- C++ `UntilCont::jump[_w]` at the end of the body: on true jump to `after`; on false run `body`
       -- again, installing the loop as `c0` unless `body` has `c0`
       match VM.popBool.run st with
-      | (.error e, st') => st'.raiseException e.toInt
+      | (.error e, st') => st'.raiseInChain e.toInt
       | (.ok true, st') => VmState.jumped { st' with cc := after }
       | (.ok false, st') =>
           if body.hasC0 then
@@ -219,17 +275,17 @@ def VmState.stepOnceWith (exec : Instr → VM Unit) (st : VmState) : StepResult 
       VmState.jumped { st with stack := st.stack.push (.int (.num n)), cc := next }
   | .envelope ext cregs cdata =>
       let cdata := st.enteredCdata cdata
-      if cdata.needsMoreArgs st.stack.size then st.raiseException Excno.stkUnd.toInt else
+      if cdata.needsMoreArgs st.stack.size then st.raiseInChain Excno.stkUnd.toInt else
       -- Mirrors C++ `ArgContExt::jump`: apply saved control regs, closure stack and nargs, then jump to `ext`.
       let st' := st.applyCregsCdata cregs cdata
       -- the stack gas of that jump is `consume_stack_gas` (adjust_jump_cont)
       if VmState.ranOutEntering st st' then
-        st'.outOfGasHalt
+        (VmState.finishJump { st' with cc := ext, chainJumps := st'.chainJumps + 1 }).outOfGasHalt
       else
         VmState.jumped { st' with cc := ext }
   | .ordinary code saved cregs cdata =>
       let cdata := st.enteredCdata cdata
-      if cdata.needsMoreArgs st.stack.size then st.raiseException Excno.stkUnd.toInt else
+      if cdata.needsMoreArgs st.stack.size then st.raiseInChain Excno.stkUnd.toInt else
       -- Apply pending continuation control regs (MVP: c0,c1,c2,c3,c4,c5,c7), once.
       let st2 := st.applyCregsCdata cregs cdata
       -- the stack gas of applying a closure (the jump to this continuation) is `consume_stack_gas`
@@ -244,7 +300,7 @@ def VmState.stepOnceWith (exec : Instr → VM Unit) (st : VmState) : StepResult 
         let cdata' : OrdCdata := { cdata with stack := #[], nargs := -1 }
         -- a step of C++ `VmState::step`: the next instruction, the implicit `RET` or `JMPREF`
         let st : VmState := { st3 with cc := .ordinary code saved OrdCregs.empty cdata', chainJumps := 0,
-                                       steps := st3.steps + 1 }
+                                       handlingExc := false, steps := st3.steps + 1 }
         if code.bitsRemaining == 0 then
           if code.refsRemaining == 0 then
             -- Implicit RET.
@@ -256,7 +312,7 @@ def VmState.stepOnceWith (exec : Instr → VM Unit) (st : VmState) : StepResult 
               match res with
               | .ok _ =>
                   -- `gas.check()` ends the step (the stack gas of the jump to `c0`)
-                  if decide (st1.gas.remaining < 0) then st1.outOfGasHalt else .continue st1
+                  if decide (st1.gas.remaining < 0) then st1.finishJump.outOfGasHalt else .continue st1
               | .error e =>
                   st1.raiseException e.toInt
           else
@@ -325,7 +381,7 @@ def VmState.stepOnceWith (exec : Instr → VM Unit) (st : VmState) : StepResult 
                     if decide (st1.gas.remaining < 0) then
                       -- C++ gas.check() after step → VmNoGas → propagates to run(),
                       -- bypassing throw_exception.  No exception_gas charged.
-                      st1.outOfGasHalt
+                      st1.finishJump.outOfGasHalt
                     else
                       .continue st1
                 | .error e =>

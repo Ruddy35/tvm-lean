@@ -1,6 +1,7 @@
 import Lean
 import TvmLean.Proofs.Fast.Twin
 import TvmLean.Proofs.DecEq
+import TvmLean.Proofs.Exec.StateExpr
 import TvmLean.Proofs.Exec.Run
 import TvmLean.Proofs.Exec.Spec.Stack
 import TvmLean.Proofs.Exec.Spec.Arith
@@ -797,7 +798,7 @@ changes as holes: the gas, the loaded cells, the counters of jumps and steps, `c
 of the top `k` stack entries. Returns the values of the holes in `S`, the function that fills them,
 and the index of the hole of the jump counter. -/
 def loopHoles (S : Expr) (k : Nat) : MetaM (Array Expr × (Array Expr → Expr) × Nat) := do
-  unless S.isAppOfArity ``VmState.mk 20 do throwError "vm_loop: the state is not written out"
+  unless TvmLean.Exec.isVmStateMk S do throwError "vm_loop: the state is not written out"
   let fields := getStructureFields (← getEnv) ``VmState
   let idx (n : Name) : MetaM Nat := do
     let some i := fields.idxOf? n | throwError "vm_loop: no field {n}"
@@ -992,7 +993,8 @@ macro_rules
       VmState.enter_empty, VmState.applyCregsCdata_empty, VmState.countJump_of_lt, VmState.jumpRanOut_of_lt,
       VmState.consumeGas, GasLimits.consume, GasLimits.remaining, TvmLean.Exec.int64WrapEval, Int.reduceMod,
       instrGas, gasPerInstr, implicitRetGasPrice, implicitJmpRefGasPrice,
-      exceptionGasPrice, VmState.gasExhaustedNow, VmState.outOfGasHalt, VmState.raiseException,
+      exceptionGasPrice, VmState.gasExhaustedNow, ↓ VmState.outOfGasHalt_finishJump, VmState.outOfGasHalt, VmState.raiseException,
+      VmState.raiseInChain,
       VmState.excHandlerNeedsMoreArgs, Option.isNone_none, Array.isEmpty_empty,
       Array.size_push, Array.pop_push, Array.size_pop, if_true,
       if_false, dite_true, dite_false, Bool.false_eq_true, Bool.true_eq_false, decide_true, decide_false,

@@ -87,6 +87,15 @@ decreasing_by
     simp_wf
     omega
 
+/-- Whether the oracle can be given `v` on the initial stack: NaN (pushed by the prelude of the code,
+`injectNaNPrelude`), or a value with tokens. -/
+def oracleStackValueEncodable (v : Value) : Bool :=
+  match v with
+  | .int .nan => true
+  | _ => match valueToTokens v with
+    | .ok _ => true
+    | .error _ => false
+
 private def stackToTokens (stack : Array Value) : Except String (List String) := do
   let mut out : List String := []
   for v in stack do

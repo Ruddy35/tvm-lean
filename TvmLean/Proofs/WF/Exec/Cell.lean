@@ -309,7 +309,7 @@ theorem execInstrCellExt_WF : FamilyWF execInstrCellExt := by
       extract_lets c h
       clear_value h
       generalize IntVal.num (Int.ofNat h) = x
-      refine Triple.bind _ _ (VM.spec_mono (VM.checkNewCellDepth_spec b.refs) (fun _ h => h.1)
+      refine Triple.bind _ _ (VM.spec_mono (VM.checkNovmCellDepth_spec b.refs) (fun _ h => h.1)
         (fun _ _ h => h) (fun _ _ h => h)) fun _ => ?_
       exact VM.spec_mono (VM.pushIntQuiet_spec x false) (fun _ h => h)
         (fun _ _ h => ⟨h, trivial⟩) (fun _ _ h => h)

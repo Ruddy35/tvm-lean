@@ -33,6 +33,29 @@ theorem noAccount_good (Inv : Option Cell → Option Cell → Prop) {hash : BitS
   rw [Rem.readBit0 hr] at hbit
   cases hbit
 
+set_option maxHeartbeats 2000000 in
+theorem unpack_library (sa : Cell) (wc : Int) (addr : BitString) (sp : Bool) :
+    OKo (fun a : Account => ∃ acc p,
+      Reader.runExact (do return (← Reader.ref, ← Reader.bits 256, ← Reader.uint 64)) sa = some (acc, p) ∧
+      (((Slice.ofCell acc).readBits 1)[0]! = true ∨ a.library = none)) (Account.unpack sa wc addr sp) := by
+  unfold Account.unpack
+  tx_vcg
+  all_goals first
+    | exact ⟨_, _, ‹_›, Or.inr rfl⟩
+    | exact ⟨_, _, ‹_›, Or.inl (not_not_eq ‹_›)⟩
+
+/-- `noAccount` has no libraries of its own. -/
+theorem noAccount_library {hash : BitString} (hh : hash.size = 256) (lt : Nat) {wc : Int} {addr : BitString} {sp : Bool}
+    {a : Account} (hu : Account.unpack (noAccount hash lt) wc addr sp = some a) : a.library = none := by
+  obtain ⟨acc, x, hsa, hbit | h⟩ := OKo_of (unpack_library _ wc addr sp) hu
+  · have := shardAccount_read hh hsa
+    subst this
+    have hr := Rem.ofCell (W.bool {} false).cell
+    rw [show (W.bool {} false).cell.bits.toList = [false] from rfl] at hr
+    rw [Rem.readBit0 hr] at hbit
+    cases hbit
+  · exact h
+
 /-- The cell of a `StateInit` with code and data. -/
 def HasCodeData (c : Cell) : Prop :=
   ∀ si, Reader.runExact Account.Reader.stateInit c = some si → si.code.isSome ∧ si.data.isSome
@@ -52,7 +75,7 @@ theorem codeData_persist (configRoot : Cell) {hash : BitString} (hh : hash.size 
     rcases hn with ⟨rfl, _⟩ | ⟨c, rfl, _⟩ <;> rfl
 
 /-- A committed run leaves code and data (the obligation of `codeData_persist`). -/
-theorem codeData_run : RunPreserves (fun code data => code.isSome ∧ data.isSome) := by
+theorem codeData_run : RunPreserves .any (fun code data => code.isSome ∧ data.isSome) := by
   intro code data c4 c5 _ _ code' hn
   refine ⟨?_, rfl⟩
   rcases hn with ⟨rfl, _⟩ | ⟨c, rfl, _⟩ <;> rfl
@@ -61,11 +84,11 @@ theorem codeData_run : RunPreserves (fun code data => code.isSome ∧ data.isSom
 data, so has every active account of the shard account of the account an ordinary transaction the
 model returns writes, if it deploys only a `StateInit` with code and data. -/
 theorem codeData_step {configRoot sa inMsg : Cell} {now lt : Nat} {seed : BitString} {libs : Option Cell}
-    {tx acc : Cell} (h : emulate configRoot sa inMsg now lt seed libs = .ok tx acc)
+    {prevBlocks : Value} {tx acc : Cell} (h : emulate configRoot sa inMsg now lt seed libs prevBlocks = .ok tx acc)
     (hdep : ∀ tf sl, EmulateFinal configRoot sa inMsg now lt seed libs tf sl → DeployOK HasCodeData tf)
     (hg : Good (fun code data => code.isSome ∧ data.isSome) sa)
     {hash : BitString} (hh : hash.size = 256) (lt' : Nat) :
     Good (fun code data => code.isSome ∧ data.isSome) (shardAccountCell acc hash lt') :=
-  Step.good (fun _ si hc hsi => hc si hsi) codeData_run (Step.of_emulate h hdep hash hh lt') hg
+  StepWith.good (fun _ si hc hsi => hc si hsi) codeData_run (Step.of_emulate h hdep hash hh lt') hg
 
 end TvmLean.Tx

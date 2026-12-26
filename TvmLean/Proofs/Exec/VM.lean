@@ -332,6 +332,17 @@ theorem VM.run_eta (m : VM α) (st : VmState) : ExceptT.run m st = ((ExceptT.run
   simp only [VM.consumeGas, VM.run_bind, VM.run_modify, VM.bindRes_ok, VM.run_get, VM.run_ite, VM.run_throw,
     VM.run_pure]
 
+@[vm_run] theorem VM.run_checkNewCellDepth (refs : Array Cell) (st : VmState) :
+    ExceptT.run (VM.checkNewCellDepth refs) st =
+      if Cell.refsDepthOk refs then (.ok (), st)
+      else if st.gasExhaustedNow then (.error .outOfGas, st) else (.error .cellOv, st) := by
+  unfold VM.checkNewCellDepth
+  cases h : Cell.refsDepthOk refs
+  · simp only [Bool.not_false, if_true, VM.run_bind, VM.run_get, VM.bindRes_ok, VM.run_ite, VM.run_throw, Bool.false_eq_true,
+      if_false]
+    split <;> rfl
+  · simp only [Bool.not_true, Bool.false_eq_true, if_false, if_true, VM.run_pure]
+
 /-! ## Jumps, calls, returns, exceptions -/
 
 /-- The return continuation `VM.call` installs as `c0` (C++ `VmState::call`, the return
@@ -375,7 +386,7 @@ current one. -/
   · simp [VM.run_bind, VM.run_get, VM.bindRes_ok, VM.run_pure, VM.run_set]
     split <;> simp_all
 
-/-- `VmState.callTo` (the call `IFELSE`, `DICT*GETEXEC` and `PFXDICTGETEXEC` make, C++
+/-- `VmState.callTo` (the call `DICT*GETEXEC` and `PFXDICTGETEXEC` make, C++
 `VmState::call` of a continuation without closure data): the return continuation
 (`VmState.retCont`) becomes `c0`, `k` the current continuation. -/
 @[vm_run] theorem VmState.callTo_eq (st : VmState) (k : Continuation) :
@@ -401,18 +412,19 @@ current one. -/
 
 /-- An exception raised by an instruction (C++ `VmState::throw_exception`): the state `raise`
 makes (the exception's stack, `c2` the current continuation) is charged the exception gas (out of
-gas at once), and the jump to the handler fails with stk_und if it expects more arguments. -/
+gas at once in every version, `consume_gas_chk`), and the jump to the handler fails with stk_und if it expects more arguments. -/
 @[vm_run] theorem VM.run_throwToHandler (raise : VmState → VmState) (st : VmState) :
     ExceptT.run (VM.throwToHandler raise) st =
-      if ((raise st).consumeGas exceptionGasPrice).gasExhaustedNow then
+      if ((raise st).consumeGas exceptionGasPrice).gas.remaining < 0 then
         (.error .outOfGas, (raise st).consumeGas exceptionGasPrice)
       else if ((raise st).consumeGas exceptionGasPrice).excHandlerNeedsMoreArgs then
         (.error .stkUnd, (raise st).consumeGas exceptionGasPrice)
       else (.ok (), (raise st).consumeGas exceptionGasPrice) := by
-  simp only [VM.throwToHandler, VM.run_bind, VM.run_modify, VM.bindRes_ok, VM.run_consumeGas]
+  simp only [VM.throwToHandler, VM.run_bind, VM.run_modify, VM.bindRes_ok, VM.run_get, VM.run_ite, VM.run_throw,
+    VM.run_pure]
   split
   · simp [VM.bindRes_error]
-  · simp only [VM.bindRes_ok, VM.run_bind, VM.run_get, VM.run_ite, VM.run_throw, VM.run_pure]
+  · simp only [VM.bindRes_ok]
 
 /-! ## Cells -/
 

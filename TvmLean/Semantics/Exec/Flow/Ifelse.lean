@@ -9,10 +9,13 @@ def execInstrFlowIfelse (i : Instr) (next : VM Unit) : VM Unit := do
       VM.checkUnderflow 3
       let cont0 ← VM.popCont
       let cont1 ← VM.popCont
+      -- C++ `exec_if_else` (contops.cpp:389-400) ends with `st->call(cont0)`, the call of `IF`: the
+      -- callee's `nargs` and captured stack shape the stack, and the values under its arguments are
+      -- saved in the return continuation
       if (← VM.popBool) then
-        modify fun st => st.callTo cont1
+        VM.call cont1
       else
-        modify fun st => st.callTo cont0
+        VM.call cont0
   | _ => next
 
 end TvmLean

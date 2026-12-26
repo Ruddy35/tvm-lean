@@ -73,8 +73,7 @@ def execInstrDictDictGetMinMax (i : Instr) (next : VM Unit) : VM Unit := do
                     loaded1 := loadedDel
           for c in loaded1 do
             VM.registerCellLoad c
-          if created > 0 then
-            VM.chargeCellCreates created
+          VM.chargeDictDeleteCreates dictOut? created (dictKeyPath · keyBits)
 
           if remove then
             match dictOut? with

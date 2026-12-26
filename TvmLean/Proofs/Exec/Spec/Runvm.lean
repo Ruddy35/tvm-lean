@@ -265,7 +265,8 @@ integer): see the module doc. The child runs `exec` (`childRun`, the term of its
   else if (popped st s n.toNat).gas.remaining < 0 then (.error .outOfGas, popped st s n.toNat)
   else if isolate = true ∧
       ((popped st s n.toNat).consumeGas (popped st s n.toNat).freeGasConsumed).gasExhaustedNow = true then
-    (.error .outOfGas, (popped st s n.toNat).consumeGas (popped st s n.toNat).freeGasConsumed)
+    (.error .outOfGas,
+      ((popped st s n.toNat).consumeGas (popped st s n.toNat).freeGasConsumed).loseLibraries)
   else
     let p := parent (popped st s n.toNat) isolate
     let vals := s.extract (s.size - n.toNat) s.size
@@ -288,6 +289,15 @@ theorem execInstr_runvm (m : Nat) (st : VmState) :
       VM.bindRes (ExceptT.run (runChildVm (execInstrNested (st.gas.remaining.toNat / runvmGasPrice.toNat + 1))
         st (m &&& 0xfff)) st) (fun st' => set st') := by
   simp only [TvmLean.Exec.reduceExecInstrRun, VM.run_bind, VM.run_get, VM.bindRes_ok]
+
+/-- The free gas paid (`VM.payFreeGas`): out of gas at once, without the libraries. -/
+theorem Runvm.run_payFreeGas (st : VmState) :
+    ExceptT.run VM.payFreeGas st =
+      if (st.consumeGas st.freeGasConsumed).gasExhaustedNow = true then
+        (.error .outOfGas, (st.consumeGas st.freeGasConsumed).loseLibraries)
+      else (.ok (), st.consumeGas st.freeGasConsumed) := by
+  simp only [VM.payFreeGas, VM.run_bind, VM.run_modify, VM.bindRes_ok, VM.run_get, VM.run_ite, VM.run_throw,
+    VM.run_pure]
 
 /-- `VM.popSlice` on a stack with a slice on top. -/
 theorem Runvm.run_popSlice_of (st : VmState) (t : Stack) (c : Slice) (h : st.stack = t.push (.slice c)) :
@@ -498,7 +508,7 @@ theorem runChildVm_plain (exec : Instr → VM Unit) (st : VmState) (s : Stack) (
   all_goals simp only [Bool.false_eq_true, false_and, true_and, if_false, if_true]
   · rw [VM.run_bind (pure PUnit.unit), VM.run_pure, VM.bindRes_ok]
     runvm_tail
-  · rw [VM.run_bind, VM.run_get, VM.bindRes_ok, VM.run_bind, VM.run_consumeGas, VM.bindRes_ite]
+  · rw [VM.run_bind, Runvm.run_payFreeGas, VM.bindRes_ite]
     split
     · rename_i hL
       rw [VM.bindRes_error]

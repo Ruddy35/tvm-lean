@@ -1,4 +1,5 @@
 import TvmLean.Model.Basics.Bytes
+import TvmLean.Model.Basics.Sha256
 import TvmLean.Model.Basics.Nat
 import TvmLean.Model.Basics.Result
 import TvmLean.Model.Error.Excno
@@ -7,6 +8,7 @@ import TvmLean.Model.Value.IntVal
 import TvmLean.Model.Value.Value
 import TvmLean.Model.Cell.Bitstring
 import TvmLean.Model.Cell.Cell
+import TvmLean.Model.Cell.LevelInfo
 import TvmLean.Model.Cell.Slice
 import TvmLean.Model.Cell.Builder
 import TvmLean.Model.Cell.Primitives

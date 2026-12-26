@@ -692,6 +692,7 @@ theorem computeState_pieces (t : Tx) (sl : SizeLimits) :
       let (used, dictHash) ← t'.storageStat sl w.cell
       if used.cells ≥ 2 ^ 48 || used.bits ≥ 2 ^ 48 then none
       if t'.duePayment ≥ 2 ^ 120 then none
+      if (preW (csAddr t t') used dictHash t'.lastPaid t'.duePayment).bits.size + w.cell.bits.size > 1023 then none
       return (t', ((preW (csAddr t t') used dictHash t'.lastPaid t'.duePayment).slice
         (Slice.ofCell w.cell)).cell)) := by
   unfold Tx.computeState csAdjust csState csAddr preW csFpl csTT csW csFrozenHash
@@ -754,9 +755,11 @@ theorem computeState_some {t : Tx} {sl : SizeLimits} {p : StateParts} (hp : t.co
           split at h
           · cases h
           · rename_i hdue
-            cases h
-            simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Nat.not_le] at hcb
-            exact ⟨rfl, rfl, Nat.lt_of_not_le hbal, hcb.1, hcb.2, Nat.lt_of_not_le hdue⟩
+            split at h
+            · cases h
+            · cases h
+              simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Nat.not_le] at hcb
+              exact ⟨rfl, rfl, Nat.lt_of_not_le hbal, hcb.1, hcb.2, Nat.lt_of_not_le hdue⟩
 
 theorem computeState_none {t : Tx} {sl : SizeLimits} (hp : t.computeStateParts sl = none) {t' : Tx} {acc : Cell}
     (h : t.computeState sl = some (t', acc)) : acc = (W.bool {} false).cell := by

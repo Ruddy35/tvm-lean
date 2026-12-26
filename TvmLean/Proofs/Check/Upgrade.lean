@@ -15,7 +15,7 @@ predicate of its kind of transaction. With it:
 * `ReachableWhile.good_codes` (TvmLean/Proofs/Tx/Upgrade.lean): any code the condition `K` admits
   may be installed; while the code is `C`, the data satisfies `P`, and the code is `C` or one that
   `K` admits for the body of some message (`Installable K`, `ran_installs_of`);
-* `Reachable.code_self`: the condition is `c = C` (the code installs only itself, `Acts.setCode_of_actionIn`);
+* `Reachable.code_self`: the condition is `c = C` (the code installs only itself, `Acts.code_of_installs`);
   the code is `C` and the data satisfies `P` in every reachable shard account (`ran_self_of`).
 -/
 
@@ -70,9 +70,9 @@ def Installable (K : Option Slice → Cell → Prop) (c : Cell) : Prop :=
 
 /-- **The six kinds of transaction with a condition on the codes installed** (`ran_keeps_of` with the
 action lists `Acts (K (some body))` of a message and `Acts (K none)` of tick-tock): every committed run
-of `C` from data satisfying `P` commits data satisfying `P`, and every `SETCODE` of its action list
+of `C` from data satisfying `P` commits data satisfying `P`, and the last `SETCODE` of its action list
 installs a code that `K` admits for the body of some message (`Installable K`,
-`Acts.setCode_of_actionIn`). The obligation of `ReachableWhile.good_codes`. -/
+`Acts.code_of_installs`). The obligation of `ReachableWhile.good_codes`. -/
 theorem ran_installs_of {C : Cell} {P : Option Cell → Prop} {K : Option Slice → Cell → Prop}
     (hC : C.special = false)
     (hext : ∀ bal val msg body,
@@ -86,19 +86,19 @@ theorem ran_installs_of {C : Cell} {P : Option Cell → Prop} {K : Option Slice 
     (htt : ∀ bal addr tock, RunsKeepActs C P (Acts (K none)) (tickTockStack bal addr tock) (4 ≤ ·))
     (httOld : ∀ bal addr tock, RunsKeepActs C P (Acts (K none)) (tickTockStack bal addr tock) (· < 4)) :
     ∀ data c4 c5, P data → Ran C data c4 c5 →
-      P (some c4) ∧ ∀ c, ActionIn c5 (.setCode c) → Installable K c := by
+      P (some c4) ∧ ∀ c, Installs c5 c → Installable K c := by
   intro data c4 c5 hP hr
   obtain ⟨h4, h5⟩ := ran_keeps_of (Aext := fun _ _ _ body => Acts (K (some body)))
     (Aint := fun _ _ _ body => Acts (K (some body))) (Att := fun _ _ _ => Acts (K none))
     hC hext hextOld hint hintOld htt httOld data c4 c5 hP hr
   refine ⟨h4, fun c hin => ?_⟩
   rcases h5 with ⟨_, _, _, body, h⟩ | ⟨_, _, _, body, h⟩ | ⟨_, _, _, h⟩
-  · exact Or.inl ⟨body, h.setCode_of_actionIn hin⟩
-  · exact Or.inl ⟨body, h.setCode_of_actionIn hin⟩
-  · exact Or.inr (h.setCode_of_actionIn hin)
+  · exact Or.inl ⟨body, h.code_of_installs hin⟩
+  · exact Or.inl ⟨body, h.code_of_installs hin⟩
+  · exact Or.inr (h.code_of_installs hin)
 
 /-- The obligation of `Reachable.code_self` from the six kinds of transaction, the action lists
-`Acts (· = C)`: every `SETCODE` installs `C` itself. -/
+`Acts (· = C)`: the last `SETCODE` installs `C` itself. -/
 theorem ran_self_of {C : Cell} {P : Option Cell → Prop} (hC : C.special = false)
     (hext : ∀ bal val msg body,
       RunsKeepActs C P (Acts (· = C)) (computePhaseStack bal val msg body true) (4 ≤ ·))
@@ -110,12 +110,12 @@ theorem ran_self_of {C : Cell} {P : Option Cell → Prop} (hC : C.special = fals
       RunsKeepActs C P (Acts (· = C)) (computePhaseStack bal val msg body false) (· < 4))
     (htt : ∀ bal addr tock, RunsKeepActs C P (Acts (· = C)) (tickTockStack bal addr tock) (4 ≤ ·))
     (httOld : ∀ bal addr tock, RunsKeepActs C P (Acts (· = C)) (tickTockStack bal addr tock) (· < 4)) :
-    ∀ data c4 c5, P data → Ran C data c4 c5 → P (some c4) ∧ ∀ c, ActionIn c5 (.setCode c) → c = C := by
+    ∀ data c4 c5, P data → Ran C data c4 c5 → P (some c4) ∧ ∀ c, Installs c5 c → c = C := by
   intro data c4 c5 hP hr
   obtain ⟨h4, h5⟩ := ran_keeps_of (Aext := fun _ _ _ _ => Acts (· = C)) (Aint := fun _ _ _ _ => Acts (· = C))
     (Att := fun _ _ _ => Acts (· = C)) hC hext hextOld hint hintOld htt httOld data c4 c5 hP hr
   have ha : Acts (· = C) c5 := by
     rcases h5 with ⟨_, _, _, _, h⟩ | ⟨_, _, _, _, h⟩ | ⟨_, _, _, h⟩ <;> exact h
-  exact ⟨h4, fun c hin => ha.setCode_of_actionIn hin⟩
+  exact ⟨h4, fun c hin => ha.code_of_installs hin⟩
 
 end TvmLean.Check

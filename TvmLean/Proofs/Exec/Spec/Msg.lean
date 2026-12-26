@@ -38,13 +38,15 @@ be in `0..255` (range_chk), the action `OutAction.sendMsg mode c5 msg` becomes `
         if Cell.refsDepthOk #[st.regs.c5, msg] then
           (.ok (), { st with stack := s, gas := st.gas.consume cellCreateGasPrice,
                              regs := { st.regs with c5 := OutAction.sendMsg mode.toNat st.regs.c5 msg } })
+        else if ({ st with stack := s, gas := st.gas.consume cellCreateGasPrice } : VmState).gasExhaustedNow then
+          (.error .outOfGas, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
         else (.error .cellOv, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
       else (.error .rangeChk, { st with stack := s.push (.cell msg) }) := by
   by_cases hm : 0 ≤ mode ∧ mode ≤ 255
   · have h1 : ¬ mode < 0 := by omega
     have h2 : ¬ mode.toNat > 255 := by omega
     rw [if_pos hm]
-    vm_simp [hs, h1, h2, VM.checkNewCellDepth, VmState.consumeGas, OutAction.sendMsg]
+    vm_simp [hs, h1, h2, VmState.consumeGas, OutAction.sendMsg]
   · rw [if_neg hm]
     by_cases h1 : mode < 0
     · vm_simp [hs, h1]
@@ -57,8 +59,10 @@ be in `0..255` (range_chk), the action `OutAction.sendMsg mode c5 msg` becomes `
       if Cell.refsDepthOk #[st.regs.c5, code] then
         (.ok (), { st with stack := s, gas := st.gas.consume cellCreateGasPrice,
                            regs := { st.regs with c5 := OutAction.setCode st.regs.c5 code } })
+      else if ({ st with stack := s, gas := st.gas.consume cellCreateGasPrice } : VmState).gasExhaustedNow then
+        (.error .outOfGas, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
       else (.error .cellOv, { st with stack := s, gas := st.gas.consume cellCreateGasPrice }) := by
-  vm_simp [hs, VM.checkNewCellDepth, VmState.consumeGas, OutAction.setCode]
+  vm_simp [hs, VmState.consumeGas, OutAction.setCode]
 
 set_option maxHeartbeats 1000000 in
 /-- `RAWRESERVE` (C++ `exec_reserve_raw`, tonops.cpp) from version 4 on the stack `s x f`: the
@@ -73,6 +77,8 @@ mode `f` must be in `0..31` and the amount `x` non-negative (range_chk), of fewe
             if Cell.refsDepthOk #[st.regs.c5] then
               (.ok (), { st with stack := s, gas := st.gas.consume cellCreateGasPrice,
                                  regs := { st.regs with c5 := OutAction.reserve f.toNat x.toNat st.regs.c5 } })
+            else if ({ st with stack := s, gas := st.gas.consume cellCreateGasPrice } : VmState).gasExhaustedNow then
+              (.error .outOfGas, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
             else (.error .cellOv, { st with stack := s, gas := st.gas.consume cellCreateGasPrice })
           else (.error .cellOv, { st with stack := s })
         else (.error .rangeChk, { st with stack := s })

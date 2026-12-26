@@ -350,7 +350,7 @@ open Lean Meta
 /-- `TvmLean.Exec.loopHoles` without the hole of `c5`: the gas, the loaded cells, the counters of
 jumps and steps, and the payloads of the top `k` stack entries. -/
 def loopHolesKeepC5 (S : Expr) (k : Nat) : MetaM (Array Expr × (Array Expr → Expr) × Nat) := do
-  unless S.isAppOfArity ``VmState.mk 20 do throwError "vm_loop_keep_c5: the state is not written out"
+  unless TvmLean.Exec.isVmStateMk S do throwError "vm_loop_keep_c5: the state is not written out"
   let fields := getStructureFields (← getEnv) ``VmState
   let idx (n : Name) : MetaM Nat := do
     let some i := fields.idxOf? n | throwError "vm_loop_keep_c5: no field {n}"
@@ -448,7 +448,7 @@ elab "vm_forget" : tactic => withMainContext do
   let t ← instantiateMVars (← g.getType)
   let some r := t.find? (·.isAppOfArity ``VmState.runWith 3) | throwError "vm_forget: no run in the goal"
   let S := r.getArg! 2
-  unless S.isAppOfArity ``VmState.mk 20 do throwError "vm_forget: the state is not written out"
+  unless TvmLean.Exec.isVmStateMk S do throwError "vm_forget: the state is not written out"
   let fields := getStructureFields (← getEnv) ``VmState
   let mut idxs : Array Nat := #[]
   for n in [`gas, `loadedCells, `steps] do
@@ -481,7 +481,7 @@ elab "vm_forget_c7" : tactic => withMainContext do
   let t ← instantiateMVars (← g.getType)
   let some r := t.find? (·.isAppOfArity ``VmState.runWith 3) | throwError "vm_forget_c7: no run in the goal"
   let S := r.getArg! 2
-  unless S.isAppOfArity ``VmState.mk 20 do throwError "vm_forget_c7: the state is not written out"
+  unless TvmLean.Exec.isVmStateMk S do throwError "vm_forget_c7: the state is not written out"
   let fields := getStructureFields (← getEnv) ``VmState
   let some iR := fields.idxOf? `regs | throwError "vm_forget_c7: no field regs"
   let regs := S.getArg! iR
@@ -515,7 +515,7 @@ elab "vm_forget_stack" : tactic => withMainContext do
   let t ← instantiateMVars (← g.getType)
   let some r := t.find? (·.isAppOfArity ``VmState.runWith 3) | throwError "vm_forget_stack: no run in the goal"
   let S := r.getArg! 2
-  unless S.isAppOfArity ``VmState.mk 20 do throwError "vm_forget_stack: the state is not written out"
+  unless TvmLean.Exec.isVmStateMk S do throwError "vm_forget_stack: the state is not written out"
   let fields := getStructureFields (← getEnv) ``VmState
   let some iS := fields.idxOf? `stack | throwError "vm_forget_stack: no field stack"
   -- the entries, top first

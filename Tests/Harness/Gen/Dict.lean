@@ -132,7 +132,12 @@ def overflowCasesFor (suite : String) : Array OracleCase :=
       sizes 1016 (fun n => onDict suite s!"replace-root-{n}" #[(zeros 8, 0), (zeros n, 0)] #[]) ++
       sizes 1017 (fun n => onDict suite s!"split-{n}" #[(zeros 8, 128), (zeros n, 0)] #[]) ++
       sizes 1017 (fun n => onDict suite s!"replace-depth1-{n}" #[(zeros 8, 128), (zeros 8, 0), (zeros n, 0)] #[])
+  | "DICTUADDGET" =>
+      sizes 1016 (fun n => { onDict suite s!"empty-{n}" #[] #[] with
+        codeCell? := some (Tests.Gen.Control.codeOf #[.dictExt (.mutGet true true false .add)]), initStack := #[zeros n, iv 0, .null, iv 8] })
   | "DICTUSETGET" =>
+      sizes 1016 (fun n => { onDict suite s!"empty-{n}" #[] #[] with
+        codeCell? := some (Tests.Gen.Control.codeOf #[setget]), initStack := #[zeros n, iv 0, .null, iv 8] }) ++
       sizes 1016 (fun n => onDict suite s!"replace-root-{n}" #[(zeros 8, 0)] (withKey (.pushInt (.num 0)) setget) #[zeros n]) ++
       sizes 1017 (fun n => onDict suite s!"split-{n}" #[(zeros 8, 128)] (withKey (.pushInt (.num 0)) setget) #[zeros n])
   | "DICTUSETB" =>
@@ -284,20 +289,37 @@ def libCasesFor (suite : String) : Array OracleCase :=
             initStack := #[key p, iv p.length, .cell d, iv 4], initLibraries := libs }
   | _ => #[]
 
+/-- A fork whose label takes all the `n` bits of a key, which only a dictionary made for longer keys has: `pfx_dict_set` leaves it
+as it is (`m == l`, dict.cpp:876-879; unlike `lookup_prefix` it does not ask for bits left), after the check of the node
+(868-870), so `PFXDICTSET` answers false. The node whole, with a bit too many, with one reference, a leaf; keys equal to the
+label, unlike it, shorter, longer. -/
+private def fullForkCases (suite : String) (op : Instr) (below : String → Array Value) : Array OracleCase :=
+  let node (n : Nat) (tail : BitString) (refs : Array Cell) : Cell :=
+    let l := bitsOf (("0110" ++ "0110").take n)
+    Cell.mkOrdinary (dictLabelEncode l n n ++ tail) refs
+  let leaf := Cell.mkOrdinary #[false, false, true] #[]
+  (#[1, 4] : Array Nat).flatMap fun n =>
+    let dicts : Array (String × Cell) := #[("fork", node n #[true] #[leaf, leaf]), ("bit", node n #[true, true] #[leaf, leaf]),
+      ("ref", node n #[true] #[leaf]), ("leaf", node n #[false, true] #[]), ("empty", node n #[] #[])]
+    let l := "0110".take n
+    dicts.flatMap fun (dn, d) => (#[l, "1" ++ l.drop 1, l.take (n - 1), l ++ "0"] : Array String).mapIdx fun i k =>
+      { name := s!"oracle/full-fork{n}/{dn}/key{i}", instr := { name := suite }, program := #[op],
+        initStack := below k ++ #[.cell d, iv n] }
+
 /-- Oracle cases of the suite named `suite`. -/
 def casesFor (suite : String) : Array OracleCase :=
   match suite with
-  | "PFXDICTDEL" => pfxCases suite (.dictExt .pfxDel) (fun p => #[key p])
-  | "PFXDICTGET" => pfxCases suite (.dictExt (.pfxGet .get)) (fun p => #[key p])
-  | "PFXDICTGETQ" => pfxCases suite (.dictExt (.pfxGet .getQ)) (fun p => #[key p])
+  | "PFXDICTDEL" => pfxCases suite (.dictExt .pfxDel) (fun p => #[key p]) ++ fullForkCases suite (.dictExt .pfxDel) (fun p => #[key p])
+  | "PFXDICTGET" => pfxCases suite (.dictExt (.pfxGet .get)) (fun p => #[key p]) ++ fullForkCases suite (.dictExt (.pfxGet .get)) (fun p => #[key p])
+  | "PFXDICTGETQ" => pfxCases suite (.dictExt (.pfxGet .getQ)) (fun p => #[key p]) ++ fullForkCases suite (.dictExt (.pfxGet .getQ)) (fun p => #[key p])
   | "PFXDICTGETJMP" => pfxCases suite (.dictExt (.pfxGet .getJmp)) (fun p => #[key p])
   | "PFXDICTGETEXEC" => pfxCases suite (.dictExt (.pfxGet .getExec)) (fun p => #[key p])
   | "PFXDICTSET" => pfxCases suite (.dictExt (.pfxSet .set)) (fun p => #[val 9, key p]) ++
-      pfxDepthCases suite (.dictExt (.pfxSet .set))
+      pfxDepthCases suite (.dictExt (.pfxSet .set)) ++ fullForkCases suite (.dictExt (.pfxSet .set)) (fun p => #[val 9, key p])
   | "PFXDICTADD" => pfxCases suite (.dictExt (.pfxSet .add)) (fun p => #[val 9, key p]) ++
-      pfxDepthCases suite (.dictExt (.pfxSet .add))
+      pfxDepthCases suite (.dictExt (.pfxSet .add)) ++ fullForkCases suite (.dictExt (.pfxSet .add)) (fun p => #[val 9, key p])
   | "PFXDICTREPLACE" => pfxCases suite (.dictExt (.pfxSet .replace)) (fun p => #[val 9, key p]) ++
-      pfxDepthCases suite (.dictExt (.pfxSet .replace))
+      pfxDepthCases suite (.dictExt (.pfxSet .replace)) ++ fullForkCases suite (.dictExt (.pfxSet .replace)) (fun p => #[val 9, key p])
   | "DICTIDEL" => intKeyCases suite (.dictExt (.del true false)) false
   | "DICTUDEL" => intKeyCases suite (.dictExt (.del true true)) true
   | "DICTIDELGET" => intKeyCases suite (.dictExt (.mutGet true false false .del)) false

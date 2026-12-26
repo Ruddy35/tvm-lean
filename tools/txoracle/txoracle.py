@@ -11,6 +11,8 @@ Reads one JSON object per line on stdin and writes one per line on stdout:
   out: the emulator's JSON answer: {"success": true, "transaction": b64, "shard_account": b64, ...},
        {"success": false, "external_not_accepted": true, "vm_exit_code": n, ...} or
        {"success": false, "error": "..."}
+With --isolate a request that kills the process (C++ aborts on an exception nothing catches, a null
+reference) answers {"success": false, "aborted": true}, and the others go on in a new process.
 The library: TVMLEAN_EMULATOR_LIB (default: libemulator.so of TVMLEAN_TON_BUILD/emulator)."""
 import ctypes
 import json
@@ -69,8 +71,40 @@ def emulate(lib, req):
         lib.transaction_emulator_destroy(em)
 
 
+def isolated(lib, lines):
+    """The answers for `lines`, computed in child processes: one goes on until a request kills it (with TVMLEAN_COVERAGE, for the
+    coverage of the C++, it answers one request and ends by the `exit` of C, where gcov writes its counters)."""
+    i, coverage = 0, bool(os.environ.get("TVMLEAN_COVERAGE"))
+    while i < len(lines):
+        r, w = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.close(r)
+            ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE: no core dump, a second each
+            os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+            with os.fdopen(w, "w") as out:
+                for line in lines[i:i + 1] if coverage else lines[i:]:
+                    print(json.dumps(emulate(lib, json.loads(line))), file=out, flush=True)
+            if coverage:
+                ctypes.CDLL(None).exit(0)
+            os._exit(0)
+        os.close(w)
+        with os.fdopen(r) as answers:
+            for answer in answers:
+                if answer.endswith("\n"):
+                    yield answer.strip()
+                    i += 1
+        if os.waitpid(pid, 0)[1] != 0 and i < len(lines):
+            yield json.dumps({"success": False, "aborted": True})
+            i += 1
+
+
 def main():
     lib = load()
+    if "--isolate" in sys.argv[1:]:
+        for answer in isolated(lib, [line for line in sys.stdin if line.strip()]):
+            print(answer, flush=True)
+        return
     for line in sys.stdin:
         if line.strip():
             print(json.dumps(emulate(lib, json.loads(line))), flush=True)

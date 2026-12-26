@@ -158,6 +158,21 @@ def childRun (exec : Instr → VM Unit) (st : VmState) : Int × VmState :=
   | .halt exitCode st' => (exitCode, st')
   | .continue st' => (Excno.fatal.toInt, st')
 
+/-- The state of a VM that runs out of gas paying its free gas in `run_child_vm` (vm.cpp:742): the
+loaded libraries, and before version 10 the libraries, are the child's by then (vm.cpp:733-735,
+747-749), and the child never runs. This VM ends without them, and a parent waiting for it gets none
+back (`restore_parent_vm`, vm.cpp:776-777). -/
+def VmState.loseLibraries (st : VmState) : VmState :=
+  { st with loadedLibraries := #[], libraries := if st.globalVersion < 10 then #[] else st.libraries }
+
+/-- C++ `consume_gas(free_gas_consumed)` in `run_child_vm` (vm.cpp:742), with isolated gas: the VM pays
+its free gas; out of gas at once (`RUNVM` exists from version 4), without its libraries. -/
+def VM.payFreeGas : VM Unit := do
+  modify fun st => st.consumeGas st.freeGasConsumed
+  if (← get).gasExhaustedNow then
+    modify VmState.loseLibraries
+    throw .outOfGas
+
 set_option maxHeartbeats 1000000 in
 def runChildVm (childExec : Instr → VM Unit) (parent : VmState) (mode : Nat) : VM VmState := do
   if mode ≥ 512 then
@@ -258,7 +273,7 @@ def runChildVm (childExec : Instr → VM Unit) (parent : VmState) (mode : Nat) :
   -- the child starts with the parent's counters; from version 10 its gas limits are clamped again by
   -- what is left after that (vm.cpp:752-757).
   if isolateGas then
-    VM.consumeGas (← get).freeGasConsumed
+    VM.payFreeGas
     modify fun st => { st with chksgnCounter := 0, getExtraBalanceCounter := 0, freeGasConsumed := 0 }
 
   let parentAfterPops ← get

@@ -2,6 +2,7 @@ import TvmLean.Proofs.Tx.Decompose
 import TvmLean.Proofs.Tx.Compute
 import TvmLean.Proofs.Tx.ActionPhase
 import TvmLean.Proofs.Tx.InMsg
+import TvmLean.Proofs.Tx.Libs
 
 /-!
 # What a transaction does to the code and data of an account
@@ -14,6 +15,8 @@ active at the end of the transaction (before `Tx.computeState` writes it), its c
   phase failed, did not commit, or the action phase failed); or
 * the committed `c4` of a run of the compute phase from `VmStart` of that code and data (`Ran`),
   with the code given by the `SETCODE` actions of the committed action list `c5` (`NewCode`).
+`RanWith Lib` and `EffectWith Lib` say also what the VM was given (`Lib`: a condition on its global version and its library
+collections, TvmLean/Proofs/Tx/Libs.lean): what a code kept in a library needs.
 Everything else (storage, credit and bounce phases, rollback of a failed compute or action phase,
 deployment by `StateInit`) is settled here once and for all.
 -/
@@ -32,18 +35,29 @@ def Source (t₀ tf : Tx) (code data : Option Cell) : Prop :=
 /-- A committed run of the compute phase: from a state of `VmStart` of the code `code` and the data
 `data`, the run committed (with no gas credit left) the data `c4` and the action list `c5`; the
 message cell of the state, if any, is ordinary (`MsgOrd`, TvmLean/Proofs/Tx/InMsg.lean: C++ refuses a
-special one before any phase, and so does the model). -/
-def Ran (code : Cell) (data : Option Cell) (c4 c5 : Cell) : Prop :=
+special one before any phase, and so does the model), and the global version and the library collections of the state satisfy `Lib`. -/
+def RanWith (Lib : LibCond) (code : Cell) (data : Option Cell) (c4 c5 : Cell) : Prop :=
   ∃ st, VmStart code (data.getD Cell.empty) st ∧ (vmFinal st).cstate.committed = true ∧
     (vmFinal st).gas.gasCredit = 0 ∧ c4 = (vmFinal st).cstate.c4 ∧ c5 = (vmFinal st).cstate.c5 ∧
-    MsgOrd st
+    MsgOrd st ∧ Lib.Of st.globalVersion st.libraries
+
+/-- `RanWith` with any libraries. -/
+abbrev Ran : Cell → Option Cell → Cell → Cell → Prop := RanWith .any
+
+theorem RanWith.ran {Lib : LibCond} {code : Cell} {data : Option Cell} {c4 c5 : Cell}
+    (h : RanWith Lib code data c4 c5) : Ran code data c4 c5 := by
+  obtain ⟨st, h1, h2, h3, h4, h5, h6, _⟩ := h
+  exact ⟨st, h1, h2, h3, h4, h5, h6, LibCond.of_any _ _⟩
 
 /-- What a transaction from `t₀` to `tf` does to the code and data of an account active at its end:
 see the module docstring. -/
-def Effect (t₀ tf : Tx) : Prop :=
+def EffectWith (Lib : LibCond) (t₀ tf : Tx) : Prop :=
   tf.accStatus = .active → ∃ code data, Source t₀ tf code data ∧
     ((tf.newCode = code ∧ tf.newData = data) ∨
-      ∃ c c4 c5, code = some c ∧ Ran c data c4 c5 ∧ tf.newData = some c4 ∧ NewCode c5 code tf.newCode)
+      ∃ c c4 c5, code = some c ∧ RanWith Lib c data c4 c5 ∧ tf.newData = some c4 ∧ NewCode c5 code tf.newCode)
+
+/-- `EffectWith` with any libraries. -/
+abbrev Effect : Tx → Tx → Prop := EffectWith .any
 
 /-- The storage and credit phases keep the code, the data and the flags of the message's
 `StateInit`, and change the status by `StatusStep`. -/
@@ -72,7 +86,7 @@ theorem StorageCredit.spec {pr : Array StoragePrices} {gas : GasPrices} {nc : Bo
       · exact Or.inr (Or.inr ⟨e1, e2.trans f1⟩)
 
 /-- The phases from the compute phase on: from `t2` (before the compute phase) to `tf`. -/
-theorem effect_of_phases {t₀ t2 t3 t4 tf : Tx} {gas : GasPrices} {sl : SizeLimits} {seed : BitString}
+theorem effect_of_phases {Lib : LibCond} {t₀ t2 t3 t4 tf : Tx} {gas : GasPrices} {sl : SizeLimits} {seed : BitString}
     (h0 : t₀.accStatus = .active → t2.accStatus = .active → t2.newCode = t₀.newCode ∧ t2.newData = t₀.newData ∧
       t₀.accStatus = .active)
     (h0' : t2.accStatus = .active → t₀.accStatus = .active)
@@ -83,8 +97,9 @@ theorem effect_of_phases {t₀ t2 t3 t4 tf : Tx} {gas : GasPrices} {sl : SizeLim
     (hb : t4.accStatus = .active → tf.accStatus = .active ∧ tf.newCode = t4.newCode ∧
       tf.newData = t4.newData ∧ tf.inMsgState = t4.inMsgState ∧ tf.useMsgState = t4.useMsgState)
     (hb' : tf.accStatus = .active → t4.accStatus = .active)
-    (hm : t2.kind = .ord → t2.inMsg.special = false) :
-    Effect t₀ tf := by
+    (hm : t2.kind = .ord → t2.inMsg.special = false)
+    (hl : tf.inMsgState = t2.inMsgState → Lib.Of t3.gv t3.vmLibs) :
+    EffectWith Lib t₀ tf := by
   intro hact
   have hact4 := hb' hact
   obtain ⟨_, hcode, hdata, _, huse⟩ := hb hact4
@@ -126,7 +141,11 @@ theorem effect_of_phases {t₀ t2 t3 t4 tf : Tx} {gas : GasPrices} {sl : SizeLim
         rw [hmsg3]; exact hm (hk3 ▸ hk)
       rw [hact5] at h5
       cases h5
-      refine Or.inr ⟨code, _, _, hcode3, ⟨st, hstart, hcomm, hcred, rfl, rfl, hord⟩, ?_, ?_⟩
+      refine Or.inr ⟨code, _, _, hcode3, ⟨st, hstart, hcomm, hcred, rfl, rfl, hord, ?_⟩, ?_, ?_⟩
+      · rw [hf.libs, hf.gv]
+        refine hl ?_
+        have := OKo_of (OKe_of (actionPhaseRun_spec t3 sl) hap) rfl
+        rw [(hb hact4).2.2.2.1, this.2.2.1, hin3]
       · rw [hdata, hd, hnd]
       · rw [hcode]; exact hnc
   · exact Or.inl ⟨hcode, hdata⟩
@@ -135,9 +154,10 @@ theorem effect_of_phases {t₀ t2 t3 t4 tf : Tx} {gas : GasPrices} {sl : SizeLim
 state `t₀` read from the shard account. -/
 theorem EmulateFinal.effect {configRoot shardAccount inMsg : Cell} {now lt : Nat} {randSeed : BitString}
     {libs : Option Cell} {tf : Tx} {sl : SizeLimits}
-    (h : EmulateFinal configRoot shardAccount inMsg now lt randSeed libs tf sl) :
-    ∃ cfg wc addr t₀, StartsFrom shardAccount cfg wc addr .ord t₀ ∧ Effect t₀ tf := by
-  obtain ⟨cfg, wc, addr, addrBits, t0, pricing, gas, fwd, t1, t2, t3, t4, _, _, hnew, hin,
+    (h : EmulateFinal configRoot shardAccount inMsg now lt randSeed libs tf sl) {Lib : LibCond}
+    (hl : LibsOf Lib configRoot shardAccount libs tf) :
+    ∃ cfg wc addr t₀, StartsFrom shardAccount cfg wc addr .ord t₀ ∧ EffectWith Lib t₀ tf := by
+  obtain ⟨cfg, wc, addr, addrBits, t0, pricing, gas, fwd, t1, t2, t3, t4, ⟨c, pb, hdec, hcfg⟩, _, hnew, hin,
     ⟨nc, hsc⟩, hc, ha, hb⟩ := h
   have hstart := OKe_of (newTx_spec cfg shardAccount inMsg .ord wc addr addrBits lt now libs) hnew
   -- the message unpacked is ordinary, and no phase changes it
@@ -149,7 +169,8 @@ theorem EmulateFinal.effect {configRoot shardAccount inMsg : Cell} {now lt : Nat
   have ⟨_, ⟨c1, d1, _, s1, u1, w1, _⟩, cp1, _⟩ := OKe_of (OKo_of (unpackInputMsg_spec t0 sl fwd) hin) rfl
   have ⟨⟨_, _, cp2, _⟩, c2, d2, u2, w2, st2⟩ := StorageCredit.spec hsc
   refine effect_of_phases (t2 := t2) (t3 := t3) (t4 := t4) (gas := gas) (sl := sl) (seed := randSeed)
-    ?_ ?_ ?_ ?_ ?_ hc ha ?_ ?_ ?_
+    ?_ ?_ ?_ ?_ ?_ hc ha ?_ ?_ ?_ (fun hin' => vmLibs_of hnew ((unpackInputMsg_libs hin).trans hsc.libs) hc hin' hl
+      (by rw [gv_of_msg hnew hin hsc hc, hcfg]; exact hl.ver c hdec))
   · intro h0 h2
     exact ⟨c2.trans c1, d2.trans d1, h0⟩
   · intro h2
@@ -176,18 +197,18 @@ theorem EmulateFinal.effect {configRoot shardAccount inMsg : Cell} {now lt : Nat
 /-- **What an ordinary transaction does** (`emulate`): the new account is `Tx.computeState` of a state
 `tf` with `Effect t₀ tf`, `t₀` the state read from the shard account (`StartsFrom`). -/
 theorem emulate_effect (configRoot shardAccount inMsg : Cell) (now lt : Nat) (randSeed : BitString)
-    (libs : Option Cell) :
+    (libs : Option Cell) (prevBlocks : Value) :
     OKp (OKout fun _ acc => ∃ tf sl t' cfg wc addr t₀, tf.computeState sl = some (t', acc) ∧
         StartsFrom shardAccount cfg wc addr .ord t₀ ∧ Effect t₀ tf)
-      (emulate configRoot shardAccount inMsg now lt randSeed libs) := by
-  have h := emulate_final configRoot shardAccount inMsg now lt randSeed libs
+      (emulate configRoot shardAccount inMsg now lt randSeed libs prevBlocks) := by
+  have h := emulate_final configRoot shardAccount inMsg now lt randSeed libs prevBlocks
   unfold OKp at h ⊢
   revert h
-  cases emulate configRoot shardAccount inMsg now lt randSeed libs with
+  cases emulate configRoot shardAccount inMsg now lt randSeed libs prevBlocks with
   | ok tx acc =>
     intro h
     obtain ⟨tf, sl, t', hacc, hf⟩ := h
-    obtain ⟨cfg, wc, addr, t₀, hs, he⟩ := hf.effect
+    obtain ⟨cfg, wc, addr, t₀, hs, he⟩ := hf.effect (LibsOf.trivial _ _ _ _)
     exact ⟨tf, sl, t', cfg, wc, addr, t₀, hacc, hs, he⟩
   | _ => intro _; trivial
 
@@ -195,9 +216,10 @@ theorem emulate_effect (configRoot shardAccount inMsg : Cell) (now lt : Nat) (ra
 state `t₀` read from the shard account. -/
 theorem TickTockFinal.effect {configRoot shardAccount : Cell} {isTock : Bool} {now lt : Nat}
     {randSeed : BitString} {libs : Option Cell} {tf : Tx} {sl : SizeLimits}
-    (h : TickTockFinal configRoot shardAccount isTock now lt randSeed libs tf sl) :
-    ∃ cfg wc addr kind t₀, StartsFrom shardAccount cfg wc addr kind t₀ ∧ Effect t₀ tf := by
-  obtain ⟨cfg, kind, wc, addr, addrBits, t0, pricing, gas, fwd, t2, t3, _, _, hnew, _, hs, hc, ha⟩ := h
+    (h : TickTockFinal configRoot shardAccount isTock now lt randSeed libs tf sl) {Lib : LibCond}
+    (hl : LibsOf Lib configRoot shardAccount libs tf) :
+    ∃ cfg wc addr kind t₀, StartsFrom shardAccount cfg wc addr kind t₀ ∧ EffectWith Lib t₀ tf := by
+  obtain ⟨cfg, kind, wc, addr, addrBits, t0, pricing, gas, fwd, t2, t3, ⟨c, pb, hdec, hcfg⟩, _, hnew, _, hs, hc, ha⟩ := h
   have hstart := OKe_of (newTx_spec cfg shardAccount Cell.empty kind wc addr addrBits lt now libs) hnew
   -- no message: the message cell is the empty cell
   have hm0 : t0.inMsg = Cell.empty :=
@@ -207,7 +229,8 @@ theorem TickTockFinal.effect {configRoot shardAccount : Cell} {isTock : Bool} {n
   obtain ⟨a, _, _, _, _, _, hu0, hw0, _, hs0, _, _, _⟩ := hstart
   have ⟨⟨_, _, cp2, _⟩, c2, d2, _, u2, w2, st2⟩ := OKo_of (storagePhaseRun_spec t0 pricing gas false) hs
   refine effect_of_phases (t2 := t2) (t3 := t3) (t4 := tf) (gas := gas) (sl := sl) (seed := randSeed)
-    ?_ ?_ ?_ ?_ ?_ hc ha ?_ ?_ ?_
+    ?_ ?_ ?_ ?_ ?_ hc ha ?_ ?_ ?_ (fun hin' => vmLibs_of hnew (storagePhaseRun_libs hs) hc hin' hl
+      (by rw [gv_of_tickTock hnew hs hc, hcfg]; exact hl.ver c hdec))
   · intro h0 _
     exact ⟨c2, d2, h0⟩
   · intro h2
@@ -225,18 +248,18 @@ theorem TickTockFinal.effect {configRoot shardAccount : Cell} {isTock : Bool} {n
 
 /-- **What a tick-tock transaction does** (`emulateTickTock`). -/
 theorem emulateTickTock_effect (configRoot shardAccount : Cell) (isTock : Bool) (now lt : Nat)
-    (randSeed : BitString) (libs : Option Cell) :
+    (randSeed : BitString) (libs : Option Cell) (prevBlocks : Value) :
     OKp (OKout fun _ acc => ∃ tf sl t' cfg wc addr kind t₀, tf.computeState sl = some (t', acc) ∧
         StartsFrom shardAccount cfg wc addr kind t₀ ∧ Effect t₀ tf)
-      (emulateTickTock configRoot shardAccount isTock now lt randSeed libs) := by
-  have h := emulateTickTock_final configRoot shardAccount isTock now lt randSeed libs
+      (emulateTickTock configRoot shardAccount isTock now lt randSeed libs prevBlocks) := by
+  have h := emulateTickTock_final configRoot shardAccount isTock now lt randSeed libs prevBlocks
   unfold OKp at h ⊢
   revert h
-  cases emulateTickTock configRoot shardAccount isTock now lt randSeed libs with
+  cases emulateTickTock configRoot shardAccount isTock now lt randSeed libs prevBlocks with
   | ok tx acc =>
     intro h
     obtain ⟨tf, sl, t', hacc, hf⟩ := h
-    obtain ⟨cfg, wc, addr, kind, t₀, hs, he⟩ := hf.effect
+    obtain ⟨cfg, wc, addr, kind, t₀, hs, he⟩ := hf.effect (LibsOf.trivial _ _ _ _)
     exact ⟨tf, sl, t', cfg, wc, addr, kind, t₀, hacc, hs, he⟩
   | _ => intro _; trivial
 

@@ -30,6 +30,8 @@ C++, если **после такого списания в той же инст
 | `Exec/CellOp/Ext.lean` (`ENDXC`) | `finalize_copy` → `register_cell_create` до проверки особой ячейки | после переполнения бросалось `cell_ov` | `ENDXC`: `gas/invalid-special/*` |
 | `Exec/TonEnv/SetRand.lean` | `consume_tuple_gas(tpay)`, затем `consume_tuple_gas(c7)` | оба списания до проверки | `SETRAND`: `oracle/gas/short-params/*` |
 | `Exec/Crypto/Ext.lean` (34 цены) | фиксированная цена `consume_gas(price)`; у `RIST255_*` и `BLS_*` — до разбора операндов | после переполнения бросалась ошибка разбора, +50 | 23 набора: `oracle/gas-at-price/*` |
+| `VM/Ops/State.lean` (`RAND`, `RANDU256`) | `consume_tuple_gas(t1)`, затем `consume_tuple_gas(tuple)` (tonops.cpp:564-566) | оба списания до проверки (исправлено 2026-12-23; аудит 2026-10-19 считал первое равным 0 — оно равно длине кортежа параметров) | `RAND`, `RANDU256`: `oracle/gas/two-charges/*` |
+| `Exec/Common.lean` (`extract_cc`) | `consume_stack_gas(new_stk)` (vm.cpp:359), затем стек вызываемого в `adjust_jump_cont` | списание отделённых значений до проверки (исправлено 2026-12-23; аудит учитывал не больше 15 значений, `CALLCCVARARGS` отделяет до 254) | `CALLCCVARARGS`: `oracle/closures/gas/*` |
 
 ## Проверено, расхождения нет
 
@@ -42,9 +44,8 @@ C++, если **после такого списания в той же инст
 | `Exec/Crypto/{ChkSignU,ChkSignS}.lean` (`registerChkSgnCall`) | после него только проверка подписи и результат |
 | `Exec/Tuple/*` (14), `Exec/TonEnv/{SetGlob,SetGlobVar}` | газ кортежа — единственное и последнее списание (`exec_untuple`, `exec_set_global_common` и др.) |
 | `Exec/Exception/{Throw*,ThrowAny}` | газ исключения — последнее списание; `throw_exception` в C++ тоже списывает его последним перед прыжком в `c2` (газ стека замыкания — см. выше; отказ прыжка в замыкание, ждущее больше аргументов, — `docs/model-changes.md`, раздел 1.1) |
-| `Exec/Exception/Try.lean`, `Exec/Common.lean` (`extract_cc`), `Exec/Cont/{SetContArgs,SetContVarArgs,ReturnArgs,Bless}` | газ стека — последнее списание; при разбиении стека не более 15 значений газ равен 0 (бесплатная глубина 32) |
+| `Exec/Exception/Try.lean`, `Exec/Cont/{SetContArgs,SetContVarArgs,ReturnArgs,Bless}` | газ стека — последнее списание; при разбиении стека не более 15 значений газ равен 0 (бесплатная глубина 32) |
 | `VM/Ops/Cont.lean` (переходы и вызовы) | газ стека при прыжке — последнее списание инструкции |
-| `VM/Ops/State.lean` (`RAND`, `RANDU256`) | первая доплата (`tpay`) всегда 0: семя читается из `c7[0][6]`, кортеж уже длиной ≥ 7 |
 
 Вывод: после этих исправлений каждое списание, за которым в той же инструкции может последовать
 другое списание или исключение, проверяет лимит сразу, как C++.

@@ -144,7 +144,7 @@ theorem runs_ttOld (key : Nat) : ∀ bal addr tock,
 that the condition admits for the body of some message (`ran_installs_of`, the obligation of
 `ReachableWhile.good_codes`). -/
 theorem preserves (key : Nat) : ∀ data c4 c5, (Inv key) data → Ran code data c4 c5 →
-    (Inv key) (some c4) ∧ ∀ c, ActionIn c5 (.setCode c) → Installable (Signed key) c :=
+    (Inv key) (some c4) ∧ ∀ c, Installs c5 c → Installable (Signed key) c :=
   ran_installs_of (by rfl) (runs_ext key) (runs_extOld key) (runs_int key)
     (runs_intOld key) (runs_tt key) (runs_ttOld key)
 

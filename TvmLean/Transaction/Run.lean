@@ -312,7 +312,7 @@ def Tx.storagePhaseRun (t : Tx) (pricing : Array StoragePrices) (gas : GasPrices
 fails). -/
 def Tx.creditPhaseRun (t : Tx) : Except String (Option Tx) :=
   match extraAdd t.balanceExtra t.msgExtra with
-  | .error _ => .error "malformed extra currencies"
+  | .error _ => .error "malformed extra currencies (C++ aborts)"
   | .ok none => .ok none
   | .ok (some e) =>
       .ok (some { t with creditPhase := some { grams := t.msgBalanceRemaining, extra := t.msgExtra },
@@ -321,15 +321,18 @@ def Tx.creditPhaseRun (t : Tx) : Except String (Option Tx) :=
 
 /-! ## The inbound message (`Transaction::unpack_input_msg`) -/
 
-/-- `StateInitWithLibs` validated: a `StateInit` whose library is a dictionary of
-`simple_lib$_ public:Bool root:^Cell`. -/
+/-- `block::gen::t_StateInitWithLibs.validate_skip(ops, cs)` to the end of `c` (block.tlb:149-153): a
+`StateInit` whose library is a dictionary of `simple_lib$_ public:Bool root:^Cell`. Only the nodes of the
+dictionary are paid for: the code, the data and the root of a library are skipped (`^Cell`;
+`SimpleLib::validate_skip` is `advance_ext(0x10001)`). -/
+def validateStateInitWithLibs (c : Cell) (ops : Nat) : Option Nat := do
+  let si ← Reader.runExact Account.Reader.stateInit c
+  validateDictE (fun v ops => if v.bitsRemaining == 1 && v.refsRemaining == 1 then some ops else none) 256 si.library ops
+
+/-- `block::gen::t_StateInitWithLibs.validate_ref(c)` with the default budget of 1024 cells
+(tlblib.hpp:35, 184-186), the cell `c` one of them: at most 512 libraries. -/
 def validStateInitWithLibs (c : Cell) : Bool :=
-  match Reader.runExact Account.Reader.stateInit c with
-  | none => false
-  | some si =>
-      match dictEntries si.library 256 with
-      | none => false
-      | some es => es.all fun (_, v) => v.bitsRemaining == 1 && v.refsRemaining == 1
+  ((validateCell c validateMaxCells).bind (validateStateInitWithLibs c)).isSome
 
 /-- The extent of a `StateInit` stored inline (`t_StateInit.fetch_to`), as a cell. -/
 def Reader.stateInitCell : Reader Cell := do
@@ -380,7 +383,8 @@ def Tx.unpackInputMsg (t : Tx) (sl : SizeLimits) (fwdPrices : MsgPrices) : Optio
   match t with
   | .error e => return .error e
   | .ok t =>
-  -- init:(Maybe (Either StateInit ^StateInit))
+  -- init:(Maybe (Either StateInit ^StateInit)); `t_StateInitWithLibs.validate_ref(in_msg_state)` of the
+  -- cell made of an inline one (transaction.cpp:1001) and of the one referenced (1009)
   let (state, s) ←
     if s.haveBits 2 && bitsToNat (s.readBits 2) == 2 then do
       let (c, s) ← Reader.stateInitCell (s.advanceBits 2)
@@ -403,7 +407,7 @@ def Tx.unpackInputMsg (t : Tx) (sl : SizeLimits) (fwdPrices : MsgPrices) : Optio
       let s := s.advanceBits 1
       if s.bitsRemaining != 0 || s.refsRemaining != 1 then none
       let c := s.cell.refs[s.refPos]!
-      if c.special then return .error "exotic message body"
+      if c.special then return .error "an exotic message body (C++ aborts)"
       some (Slice.ofCell c)
   let t := { t with inMsgState := state, inMsgBody := body, totalFees := t.totalFees + t.inFwdFee }
   -- the blackhole address of the masterchain (parameter 5) burns the grams of the message
@@ -420,7 +424,8 @@ def isPublicLibrary (key : BitString) (v : Slice) : Bool :=
 
 /-- `Transaction::check_state_limits` for the new code, data and library: `some true` within the
 limits, `some false` for limits exceeded (`errorcode_limits_exceeded`: too many cells, a Merkle depth
-above 2, too many public libraries in the masterchain), `none` for another error. -/
+above 2, too many public libraries in the masterchain), `none` where counting the public libraries throws
+(`get_public_libraries_count`, transaction.cpp:3263-3271, a malformed dictionary: C++ aborts). -/
 def Tx.checkStateLimits (t : Tx) (sl : SizeLimits) (maxPublicLibraries : Nat) : Option Bool := do
   let same (a b : Option Cell) : Bool :=
     match a, b with
@@ -440,6 +445,30 @@ def Tx.checkStateLimits (t : Tx) (sl : SizeLimits) (maxPublicLibraries : Nat) : 
     let count := (entries.filter fun (k, v) => isPublicLibrary k v).size
     if count > maxPublicLibraries then return false
   return true
+
+/-- `Tx.checkStateLimits` for compiled code: one memo of the hashes for the comparisons, the statistic and the depths. -/
+def Compiled.checkStateLimits (t : Tx) (sl : SizeLimits) (maxPublicLibraries : Nat) : Option Bool := do
+  let (sameCode, memo) := sameHash t.account.code t.newCode .empty
+  let (sameData, memo) := sameHash t.account.data t.newData memo
+  let (sameLibrary, memo) := sameHash t.account.library t.newLibrary memo
+  if sameCode && sameData && sameLibrary then
+    return true
+  let roots := [t.newCode, t.newData, t.newLibrary].filterMap id
+  let (memo, m) := collectCellsM roots memo
+  if anyDeeper m 2 roots memo then return false
+  let (cells, _) := cellsAndBits m
+  let maxCells := if t.account.isMasterchain && t.gv ≥ 12 then sl.maxMcAccStateCells else sl.maxAccStateCells
+  if cells > maxCells then return false
+  if t.account.isMasterchain && !sameLibrary then
+    let entries ← dictEntries t.newLibrary 256
+    let count := (entries.filter fun (k, v) => isPublicLibrary k v).size
+    if count > maxPublicLibraries then return false
+  return true
+
+@[csimp] theorem Compiled.checkStateLimits_eq : @Tx.checkStateLimits = @Compiled.checkStateLimits := by
+  funext t sl maxPublicLibraries
+  simp only [Tx.checkStateLimits, Compiled.checkStateLimits, sameHash_fst, collectCellsM_snd, anyDeeper_eq]
+  rfl
 
 /-- The balance as a VM tuple (`CurrencyCollection::as_vm_tuple`): `[grams, extra]`. -/
 def balanceTuple (grams : Nat) (extra : Option Cell) : Value :=
@@ -492,7 +521,7 @@ def Tx.c7 (t : Tx) (blockSeed : BitString) : Value :=
   let v4 : Array Value :=
     if t.gv ≥ 4 then
       #[match t.newCode with | some c => .cell c | none => .null, balanceTuple t.msgBalanceRemaining t.msgExtra,
-        n ((t.storagePhase.map (·.feesCollected)).getD 0), .null]
+        n ((t.storagePhase.map (·.feesCollected)).getD 0), t.cfg.prevBlocks]
     else #[]
   let v6 : Array Value :=
     if t.gv ≥ 6 then
@@ -594,20 +623,35 @@ def Tx.payGas (t : Tx) (gas : GasPrices) (cp : ComputePhase) : Except String (Tx
   if !cp.accepted then return (t, cp)
   if t.account.isSpecial then return (t, { cp with gasFees := 0 })
   let fees := (gas.gasPriceOf cp.gasUsed).toNat
-  if fees > t.balance then throw "gas fees above balance"
+  if fees > t.balance then throw "gas fees above the balance (C++ aborts)"
   return ({ t with totalFees := t.totalFees + fees, balance := t.balance - fees }, { cp with gasFees := fees })
+
+/-- `gas_usage` of `code` in parameter 45 (`PrecompiledContractsConfig::get_contract`, mc-config.cpp:2488-2502), for an
+ordinary transaction: the value is the whole record (`tlb::csr_unpack`). -/
+def Tx.precompiledUsage (t : Tx) (code : Cell) : Except String (Option Nat) :=
+  if t.kind != .ord then .ok none else
+  match dictLookup t.cfg.precompiledList (bytesToBits code.hashBytes) with
+  | .error _ => .error "a malformed list of precompiled contracts: vm::Dictionary::lookup throws (C++ aborts)"
+  | .ok none => .ok none
+  | .ok (some v) =>
+      match (do if (← Reader.uint 8) != 0xb0 then Reader.fail
+                Reader.uint 64 : Reader Nat) v with
+      | some (g, r) => .ok (if r.bitsRemaining == 0 && r.refsRemaining == 0 then some g else none)
+      | none => .ok none
 
 /-- `Transaction::prepare_compute_phase` (no precompiled contract has an implementation: a
 precompiled code runs the VM with the gas limits of the configuration, its gas usage reported).
 `Except.error` for a path not modelled, `.ok none` where C++ fails (a precompiled contract out of gas). -/
 def Tx.computePhaseRun (t : Tx) (gas : GasPrices) (sl : SizeLimits) (blockSeed : BitString) :
     Except String (Option Tx) := do
-  -- `original_balance`: from version 9 the balance less the message's value, before it the account's
-  -- balance less the fees so far (invalid below zero)
+  -- `original_balance`: from version 9 the balance less the message's value (invalid if the extra currencies do
+  -- not subtract: an amount of the message that `block::tlb` does not take, zero or with a leading zero byte, for
+  -- which `serialize` fails in the end), before it the account's balance less the fees so far (invalid below zero)
   let t ← if t.gv ≥ 9 then
       match extraSub t.balanceExtra t.msgExtra with
       | .ok (some e) => pure { t with originalBalance := t.balance - t.msgBalanceRemaining, originalExtra := e }
-      | _ => throw "original balance"
+      | .ok none => pure { t with originalInvalid := true }
+      | .error _ => throw "malformed extra currencies (C++ aborts)"
     else pure { t with originalBalance := t.originalBalance - t.totalFees,
                        originalInvalid := t.originalBalance < t.totalFees }
   let skip (t : Tx) (reason : Nat) : Except String (Option Tx) :=
@@ -666,13 +710,7 @@ def Tx.computePhaseRun (t : Tx) (gas : GasPrices) (sl : SizeLimits) (blockSeed :
       if t0.gasFeesNegative gas cp0 then return none
       let (t1, cp1) ← t0.payGas gas cp0
       return some { t1 with computePhase := cp1 }
-  let precompiled : Option Nat :=
-    if t.kind != .ord then none else
-    (dictGet t.cfg.precompiledList (bytesToBits code.hashBytes)).bind fun v =>
-      match (do if (← Reader.uint 8) != 0xb0 then Reader.fail
-                Reader.uint 64 : Reader Nat) v with
-      | some (g, _) => some g
-      | none => none
+  let precompiled ← t.precompiledUsage code
   let (gl, gm, gc) := (t.computePhase.gasLimit, t.computePhase.gasMax, t.computePhase.gasCredit)
   let (gl, gm, gc) ← match precompiled with
     | none => pure (gl, gm, gc)
@@ -750,14 +788,45 @@ def Tx.storageStat (t : Tx) (sl : SizeLimits) (storage : Cell) : Option (Storage
     some ({ t.account.storageUsed with bits := t.account.storageUsed.bits + storage.bits.size - oldBits },
       if storeDictHash then t.account.storageDictHash else none)
 
+/-- `Tx.storageStat` for compiled code: one memo of the hashes for the comparison of the old and the new references, which
+have most of their cells in common, and for the statistic. -/
+def Compiled.storageStat (t : Tx) (sl : SizeLimits) (storage : Cell) : Option (StorageUsed × Option BitString) :=
+  let withoutExtra (rs : Array Cell) (extra : Bool) : Array Cell :=
+    if t.gv ≥ 10 && extra then rs.extract 1 rs.size else rs
+  let oldRefs : Option (Array Cell) := t.account.storage.map fun s =>
+    withoutExtra (s.cell.refs.extract s.refPos s.cell.refs.size) t.account.balance.extra.isSome
+  let newRefs := withoutExtra storage.refs t.balanceExtra.isSome
+  let oldBits : Nat := (t.account.storage.map (·.bitsRemaining)).getD 0
+  let (refsChanged, memo) : Bool × LevelMemo :=
+    match oldRefs with
+    | none => (true, .empty)
+    | some rs => refsDiffer rs newRefs
+  let storeDictHash := t.gv ≥ 11 && !t.account.isMasterchain
+  if refsChanged || (storeDictHash && t.account.storageDictHash.isNone && t.account.storageUsed.cells > 25) then
+    let m := (collectCellsM newRefs.toList memo).2
+    let (c, b) := cellsAndBits m
+    let used : StorageUsed := { cells := c + 1, bits := b + storage.bits.size }
+    let dh := if storeDictHash && used.cells ≥ sl.accStateCellsForStorageDict then TvmLean.Tx.storageDictHash m else none
+    some (used, dh)
+  else if t.account.storageUsed.bits + storage.bits.size < oldBits then none
+  else
+    some ({ t.account.storageUsed with bits := t.account.storageUsed.bits + storage.bits.size - oldBits },
+      if storeDictHash then t.account.storageDictHash else none)
+
+@[csimp] theorem Compiled.storageStat_eq : @Tx.storageStat = @Compiled.storageStat := by
+  funext t sl storage
+  simp only [Tx.storageStat, Compiled.storageStat, collectCellsM_snd]
+  cases t.account.storage with
+  | none => rfl
+  | some s => simp only [Option.map_some, refsDiffer_fst]
+
 /-- `Transaction::compute_state` (transaction.cpp:3552-3735): the new `Account` cell, or `none` where C++
 returns `false` (a store of a `FAIL_UNLESS` that does not fit; `serialize` fails and so does the
 emulator, transaction-emulator.cpp:70-73): the balance and the due payment are `Grams` (below 2^120),
-the storage statistics `VarUInteger 7` (below 2^48). The other stores cannot fail: `store_long_bool`
-keeps the low bits of a value (the logical time, the fixed prefix length, the last paid time), and the
-account has at most 1023 bits (an `addr_std` address with an anycast prefix of 30 bits and every other
-field at its largest; an anycast account in workchain 127 has a longer `addr_var` address, which fails
-`accountAddrValid`) and 4 references; the balance of an account written as `account_none` is zero. -/
+the storage statistics `VarUInteger 7` (below 2^48), and the storage goes after them into one cell: a frozen account with
+the hash of its storage dictionary and a due payment and a balance of 13 bytes together does not fit into 1023 bits. The
+other stores cannot fail: `store_long_bool` keeps the low bits of a value (the logical time, the fixed prefix length, the
+last paid time), and the account has at most 4 references; the balance of an account written as `account_none` is zero. -/
 def Tx.computeState (t : Tx) (sl : SizeLimits) : Option (Tx × Cell) := do
   let zero := t.balance = 0 && t.balanceExtra.isNone
   let t := if t.accStatus == .uninit && !t.wasActivated && zero then { t with accStatus := .nonexist, wasCreated := false } else t
@@ -800,6 +869,9 @@ def Tx.computeState (t : Tx) (sl : SizeLimits) : Option (Tx × Cell) := do
     | none => w.uint 0 3
   let w := w.uint t.lastPaid 32
   let w := if t.duePayment ≠ 0 then (w.bool true).grams t.duePayment else w.bool false
+  -- `cb.append_cellslice_bool(new_storage)` (3725): a frozen account with the hash of its storage dictionary and large
+  -- amounts does not fit
+  if w.bits.size + storage.bits.size > 1023 then none
   return (t, (w.slice (Slice.ofCell storage)).cell)
 
 /-- `serialize_compute_phase`. -/

@@ -36,7 +36,7 @@ def delGetWith (dictCell? : Option Cell) (keyBits : BitString) (pushOld : Slice 
   | .ok (oldVal?, newRoot?, created, loaded) =>
       let loaded := loadedWithoutRoot dictCell? loaded
       registerLoaded loaded
-      consumeCreatedGas created
+      VM.chargeDictDeleteCreates newRoot? created (dictKeyPath · keyBits)
       pushDictRoot newRoot?
       match oldVal? with
       | none =>
@@ -99,15 +99,15 @@ the model computes it (default resolver); never unfolded by `vm_run`: known thro
   | .error (e, loaded) => .error (e, Dict.withoutRoot root loaded)
 
 /-- **A delete-and-get on a well-formed dictionary**, as `DICT{,I,U}DELGET{,REF}` run it: the root
-and the cells on the key's path loaded (`VM.loadOrd`), the cells created charged, the new root
-(`null` if empty) pushed, then the old value and `-1` (`Dict.pushOld`), or `0` if the key was
+and the cells on the key's path loaded (`VM.loadOrd`), the cells created charged (cell_ov
+at one too deep), the new root (`null` if empty) pushed, then the old value and `-1` (`Dict.pushOld`), or `0` if the key was
 absent. -/
 def Dict.delGetRun (root : Option Cell) (key : BitString) (byRef : Bool) : VM Unit :=
   match Dict.delGetRes root key with
   | .error (e, rest) => do VM.loadOrd (Dict.loadsOf root rest); throw e
   | .ok (old?, newRoot?, created, rest) => do
       VM.loadOrd (Dict.loadsOf root rest)
-      VM.chargeCellCreates created
+      VM.chargeDictDeleteCreates newRoot? created (dictKeyPath · key)
       match newRoot? with
       | none => VM.push .null
       | some c => VM.push (.cell c)
@@ -204,7 +204,7 @@ theorem DictTail.delGetWith_run (st : VmState) (root : Option Cell) (key : BitSt
       · rfl
       · simp only [VM.bindRes_ok, VM.cellResolver, VM.run_bind, VM.run_get, VM.run_pure, hdr, hdel,
           DictTail.registerLoaded, VM.forIn_registerCellLoad,
-          VM.run_registerCellLoadList_ord _ hord', VM.bindRes_bindRes_pure, DictTail.consumeCreatedGas,
+          VM.run_registerCellLoadList_ord _ hord', VM.bindRes_bindRes_pure,
           DictTail.pushDictRoot, DictTail.pushBool]
         cases r <;> cases old <;> rfl
 

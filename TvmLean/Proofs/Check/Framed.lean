@@ -1,13 +1,18 @@
 import TvmLean.Proofs.Check.Tactic
 import TvmLean.Proofs.Check.Attr
 import TvmLean.Proofs.Check.Forget
-import TvmLean.Proofs.Exec.Framed
+import TvmLean.Proofs.Check.Committed
+import TvmLean.Proofs.Check.Found
+import TvmLean.Proofs.Exec.JoinFuel
+import TvmLean.Proofs.Exec.Spec.DictEmpty
 import TvmLean.Proofs.Exec.FramedDict
+import TvmLean.Proofs.Exec.FramedDictSlice
 import TvmLean.Proofs.Exec.FramedConfig
 import TvmLean.Proofs.Exec.FramedAddr
 import TvmLean.Proofs.Exec.FramedStdAddr
 import TvmLean.Proofs.Exec.FramedDictMinMax
 import TvmLean.Proofs.Exec.FramedDictNear
+import TvmLean.Proofs.Exec.Spec.DictNearEmpty
 import TvmLean.Proofs.Exec.FramedDictSet
 import TvmLean.Proofs.Exec.FramedDictOptRef
 import TvmLean.Proofs.Exec.FramedDictPfx
@@ -29,6 +34,9 @@ framed instructions of TvmLean/Proofs/Exec/Framed.lean and FramedDict.lean:
   are any;
 * `DICTIGET`/`DICTUGET` on a dictionary the run does not know (`vm_dict_get_any`): a value found, any,
   or none, or an exception;
+* `DICT{,I,U}GETREF` on one (`dictGetRefAny`): a cell found, any, or none, or an exception;
+* `DICT{,I,U}DEL` on one of which no `Dict.WF` is known (`dictDelAny`): a new root, null or any cell, and a flag, or an
+  exception;
 * `CONFIGPARAM`/`CONFIGOPTPARAM` on a configuration the run does not know (`vm_config_param_any`,
   TvmLean/Proofs/Exec/FramedConfig.lean): the parameter's cell, any, or none, or an exception;
 * `REWRITEVARADDR`/`REWRITEVARADDRQ` on a slice the run does not know (`vm_rewrite_var_addr_any`,
@@ -56,6 +64,8 @@ framed instructions of TvmLean/Proofs/Exec/Framed.lean and FramedDict.lean:
   TvmLean/Proofs/Exec/FramedDictSubdict.lean): a new root, null or any cell, or an exception;
 * `GETEXTRABALANCE` on any balance (`vm_extra_balance_any`, TvmLean/Proofs/Exec/FramedExtraBalance.lean):
   any integer, or an exception; the counters of its cheap calls any (`Framed.afterC`);
+* `GETSTORAGEFEE`, `GETGASFEE`, `GETFORWARDFEE` and their kin (`feeAny`, TvmLean/Proofs/Exec/FramedFees.lean): any
+  integer, or an exception;
 * `BLS_AGGREGATE`, `BLS_FASTAGGREGATEVERIFY`, `BLS_AGGREGATEVERIFY`, `BLS_G1_MULTIEXP`,
   `BLS_G2_MULTIEXP`, `BLS_PAIRING` with a count the run does not know (`vm_bls_any`,
   TvmLean/Proofs/Exec/FramedBls.lean): some entries of the stack popped and a slice or an integer
@@ -99,11 +109,24 @@ theorem keeps_of_not_committed {P : Option Cell → Prop} (r : StepResult) (h : 
   cases h'
 
 /-- `keeps_of_not_committed` for `KeepsActs`. -/
-theorem keepsActs_of_not_committed {P : Option Cell → Prop} {A : Cell → Prop} (r : StepResult)
+theorem keepsActs_of_not_committed {P : Option Cell → Prop} {A : Cell → Cell → Prop} (r : StepResult)
     (h : r.state.cstate.committed = false) : KeepsActs P A r := by
   intro h'
   rw [h] at h'
   cases h'
+
+/-- `check_not_committed r h`: the goal about the run `r`, which commits nothing (`h`): `Keeps`,
+`KeepsActs` or `MapsTo` (TvmLean/Proofs/Check/MapsTo.lean). -/
+syntax "check_not_committed" ident ident : tactic
+macro_rules
+  | `(tactic| check_not_committed $r $h) => `(tactic| first
+      | exact keeps_of_not_committed $r $h
+      | exact keepsActs_of_not_committed $r $h
+      | exact mapsTo_of_not_committed $r $h)
+
+/-- The instructions decoded (`nextInstr?`), by the code (a closed slice; none at the end of a cell):
+several tactics ask for it at each step, and each evaluation compiles the term. -/
+initialize decodedInstrs : IO.Ref (Std.HashMap Expr (Option Instr)) ← IO.mkRef {}
 
 /-- The instruction the run of the goal `t` (`Keeps P (VmState.runWith exec fuel S)` or `KeepsActs P A
 (VmState.runWith exec fuel S)`, no `if` left around the run) is about to run, decoded from its code,
@@ -112,16 +135,19 @@ def nextInstr? (t : Expr) : MetaM (Option (Instr × Expr)) := do
   let some (_, r) ← keepsParts? t | return none
   unless r.isAppOfArity ``VmState.runWith 3 do return none
   let S := r.getArg! 2
-  unless S.isAppOfArity ``VmState.mk 20 do return none
+  unless TvmLean.Exec.isVmStateMk S do return none
   let cc ← whnfCore (← whnfR (← mkAppM ``VmState.cc #[S]))
   unless cc.isAppOfArity ``Continuation.ordinary 4 do return none
   let code := cc.getArg! 0
   unless Exec.isClosed code do return none
-  let sv ← Exec.evalSlice code
-  if sv.bitsRemaining == 0 then return none
-  match decodeCp0WithBits sv with
-  | .ok (i, _, _) => return some (i, S)
-  | .error _ => return none
+  let i? ← match (← decodedInstrs.get)[code]? with
+    | some i? => pure i?
+    | none =>
+      let sv ← codeValue code
+      let i? := if sv.bitsRemaining == 0 then none else (decodeCp0WithBits sv).toOption.map (·.1)
+      decodedInstrs.modify (·.insert code i?)
+      pure i?
+  return i?.map (·, S)
 
 /-- The top `k + 1`-th entry of the stack of the state `S` (written out as `Array.push`es). -/
 def stackEntry? (S : Expr) (k : Nat) : MetaM (Option Expr) := do
@@ -170,37 +196,29 @@ def ctosAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   unless top.isAppOfArity ``Value.cell 1 do throwError "check_ctos_any: no cell"
   if (← specialOf? top.appArg!).isSome || Exec.isClosed top.appArg! then
     throwError "check_ctos_any: a cell the run knows"
-  evalTactic (← `(tactic| vm_ctos_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
-  evalTactic (← `(tactic| (intro sl g lc ll fuel hfuel; simp only [Framed.after]; vm_clear_unused)))
-
-/-- `DICTIGET`/`DICTUGET` (`i`, not `REF`) from the state `S` on a dictionary the run does not know:
-by `vm_dict_get_any`, the runs with a value found (any slice) and with none. -/
-def dictGetAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
-  unless i matches .dictGet true _ false do throwError "check_dict_get_any: not DICTIGET/DICTUGET"
-  let some root ← stackEntry? S 1 | throwError "check_dict_get_any: the stack"
-  unless root.isAppOfArity ``Value.cell 1 do throwError "check_dict_get_any: no cell"
-  if Exec.isClosed root.appArg! then throwError "check_dict_get_any: a dictionary the run knows"
-  evalTactic (← `(tactic| vm_dict_get_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
-  evalTactic (← `(tactic| all_goals (intros; simp only [Framed.after]; vm_clear_unused)))
+  -- (the message cell of a run with rules: ordinary, and its header, the sender in it, is that of the environment)
+  for d in ← getLCtx do
+    if d.type.isAppOfArity `TvmLean.Tx.IntHeader 2 && d.type.getArg! 0 == top.appArg! then
+      throwError "check_ctos_any: the message"
+  framedAny S (← `(tactic| (vm_ctos_any; · intro r h; check_not_committed r h)))
+  if ← byFramed? S then
+    let rflI := mkIdent `rfl
+    evalTactic (← `(tactic| (intro s' g lc ll fuel hfuel h; obtain ⟨sl, $rflI:ident⟩ := h)))
+  else evalTactic (← `(tactic| intro sl g lc ll fuel hfuel))
+  evalTactic (← `(tactic| (simp only [Framed.after]; vm_forget_unused)))
 
 /-- `CONFIGPARAM`/`CONFIGOPTPARAM` (`i`) on a configuration the run does not know (`c7` any): by
 `vm_config_param_any`, the runs with the parameter found (any cell) and with none. -/
-def configParamAny (i : Instr) : TacticM Unit := withMainContext do
+def configParamAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   unless i matches .tonEnvOp (.configParam _) do throwError "check_framed: not CONFIGPARAM"
-  evalTactic (← `(tactic| vm_config_param_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  framedAny S (← `(tactic| (vm_config_param_any; · intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| simp only [Framed.ConfigOk] at h))
   -- `rfl` of a pattern by `mkIdent`: written in the quotation it is a hygienic name, which `rcases`
   -- takes for a new hypothesis, not for the substitution
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| rcases h with $rflI:ident | ⟨c, $rflI:ident⟩))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- The step of the instruction itself at the main goal (`check_step`), kept if it runs the
 instruction through: no goal left with an instruction unreduced (`execInstr`). A fuel that is a
@@ -235,7 +253,7 @@ def exactStep? (left : Bool := false) : TacticM Bool := do
           out := out ++ [g]
           continue
         setGoals [g]
-        evalTactic (← `(tactic| check_step []))
+        evalTactic (← `(tactic| first | check_fast_step [] | check_step []))
         stepped := true
         out := out ++ (← getGoals)
       unless stepped do throwError "check_framed: no step"
@@ -258,17 +276,15 @@ def rewriteVarAddrAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext d
   let some top ← stackEntry? S 0 | throwError "check_framed: the stack"
   unless top.isAppOfArity ``Value.slice 1 do throwError "check_framed: no slice"
   if Exec.isClosed top.appArg! then throwError "check_framed: a slice the run knows"
-  evalTactic (← `(tactic| vm_rewrite_var_addr_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  framedAny S (← `(tactic| (vm_rewrite_var_addr_any; · intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| simp only [Framed.RewriteOk] at h))
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| first | obtain ⟨wc, a, $rflI:ident⟩ := h | rcases h with ⟨wc, a, $rflI:ident⟩ | $rflI:ident))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- `REWRITESTDADDR`/`REWRITESTDADDRQ` (`i`) from the state `S` on a slice the run does not know
-(the sender's address): its step itself where that runs it through (`exactStep?`), else by
+(the sender's address): the fast step, which keeps what address was read as a hypothesis, else by
 `vm_rewrite_std_addr_any`, the runs with any workchain and address (and, for `REWRITESTDADDRQ`,
 with none). -/
 def rewriteStdAddrAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
@@ -276,16 +292,20 @@ def rewriteStdAddrAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext d
   let some top ← stackEntry? S 0 | throwError "check_framed: the stack"
   unless top.isAppOfArity ``Value.slice 1 do throwError "check_framed: no slice"
   if Exec.isClosed top.appArg! then throwError "check_framed: a slice the run knows"
-  if ← exactStep? then return
-  evalTactic (← `(tactic| vm_rewrite_std_addr_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  -- the fast step: by the address the slice has (`Slice.stdAddr`)
+  let s ← saveState
+  try
+    evalTactic (← `(tactic| check_mark_pos))
+    evalTactic (← `(tactic| check_fast_step []))
+    return
+  catch _ => s.restore
+  framedAny S (← `(tactic| (vm_rewrite_std_addr_any; · intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| simp only [Framed.RewriteStdOk] at h))
   -- `rfl` by `mkIdent`, as in `rewriteVarAddrAny`: a hygienic `rfl` would name a hypothesis
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| first | obtain ⟨wc, a, $rflI:ident⟩ := h | rcases h with ⟨wc, a, $rflI:ident⟩ | $rflI:ident))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- A hypothesis says the dictionary of the root cell `rc` well formed: it mentions `Dict.WF` and
 `rc`. -/
@@ -297,10 +317,63 @@ def wfKnown (rc : Expr) : TacticM Bool := withMainContext do
       return true
   return false
 
+/-- `DICTGET`/`DICTIGET`/`DICTUGET` (`i`, not `REF`) from the state `S` on a dictionary the run does not know:
+by `vm_dict_get_any`, the runs with a value found (any slice) and with none. A lookup by a slice in a dictionary known well-formed is
+left to the fast step (`Framed.Fine.getRun`: what its map says of the key, too). -/
+def dictGetAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
+  unless i matches .dictGet _ _ false do throwError "check_dict_get_any: not DICTGET/DICTIGET/DICTUGET"
+  let some root ← stackEntry? S 1 | throwError "check_dict_get_any: the stack"
+  unless root.isAppOfArity ``Value.cell 1 do throwError "check_dict_get_any: no cell"
+  if Exec.isClosed root.appArg! then throwError "check_dict_get_any: a dictionary the run knows"
+  if i matches .dictGet false _ _ then
+    if ← wfKnown root.appArg! then throwError "check_dict_get_any: left to the fast step"
+  -- (for the probe of `contract-check --standard`: the size of the keys of a dictionary it may ask to be well formed)
+  if check.progress.get (← getOptions) then
+    if let some n ← stackEntry? S 0 then
+      if let some k ← getIntValue? (n.getArg! 0).appArg! then progressLine s!"[dict] {k}"
+  framedAny S (← if i matches .dictGet false _ _ then
+      `(tactic| (vm_dict_get_slice_any; · intro r h; check_not_committed r h))
+    else `(tactic| (vm_dict_get_any; · intro r h; check_not_committed r h)))
+  if ← byFramed? S then
+    let rflI := mkIdent `rfl
+    evalTactic (← `(tactic| (intro s' g lc ll fuel hfuel h; simp only [Framed.DictOk] at h
+                             rcases h with ⟨sl, $rflI:ident⟩ | $rflI:ident)))
+  evalTactic (← `(tactic| all_goals (intros; simp only [Framed.after]; vm_forget_unused)))
+
+/-- Fails unless the dictionary of the state `S` (the second entry of its stack) is a cell the run does not know and no
+hypothesis says well formed: of one that is, the specifications say what the map has. -/
+def unknownDict (S : Expr) : TacticM Unit := do
+  let some root ← stackEntry? S 1 | throwError "check_framed: the stack"
+  unless root.isAppOfArity ``Value.cell 1 do throwError "check_framed: no cell"
+  if Exec.isClosed root.appArg! then throwError "check_framed: a dictionary the run knows"
+  if ← wfKnown root.appArg! then throwError "check_framed: a dictionary known well formed"
+
+/-- `DICT{,I,U}DEL` from the state `S` on a dictionary the run does not know (`unknownDict`): the runs with any new root
+(null or a cell) and any flag (TvmLean/Proofs/Exec/FramedDictDel.lean). -/
+def dictDelAny (S : Expr) : TacticM Unit := withMainContext do
+  unknownDict S
+  framedBy S
+  let rflI := mkIdent `rfl
+  evalTactic (← `(tactic| (intro s' g lc ll fuel hfuel h; simp only [Framed.RootFlagOk] at h
+                           rcases h with ⟨f, $rflI:ident⟩ | ⟨c, f, $rflI:ident⟩)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
+
+/-- `DICT{,I,U}GETREF` from the state `S` on a dictionary the run does not know (no `Dict.WF` of it known: else the
+specifications say what the map has): the runs with a cell found, any, and with none
+(TvmLean/Proofs/Exec/FramedDictGetRef.lean). -/
+def dictGetRefAny (S : Expr) : TacticM Unit := withMainContext do
+  unknownDict S
+  framedBy S
+  let rflI := mkIdent `rfl
+  evalTactic (← `(tactic| (intro s' g lc ll fuel hfuel h; simp only [Framed.DictRefOk] at h
+                           rcases h with ⟨c, $rflI:ident⟩ | $rflI:ident)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
+
 /-- `DICT*MIN`/`MAX` (`i`, any form) from the state `S` on a dictionary the run does not know: by
 `vm_dict_minmax_any`, the runs with the minimum or maximum found (any value and key, and for `REM`
-any new root, null or a cell) and with none. A `REM` form on a dictionary known well formed
-(`wfKnown`) runs by its own step where that step runs it through (`exactStep?`): the new root is
+any new root, null or a cell) and with none. On a dictionary known well formed (`wfKnown`) by the fast step
+(`Framed.Fine.minMax`, `Framed.Fine.remMinMax`: the value found is that of the key in the map); a `REM` form
+there else by its own step where that step runs it through (`exactStep?`). The new root of a `REM` form is
 then the root the deletion computes (`dictDeleteWithLoads`), of which an invariant of the dictionary
 can be shown (`Dict.WF.delete`, `Dict.value_deleteAny`), not any root. Of a dictionary with no such
 fact nothing could be shown, and its step splits on every way the walk and the deletion may go. -/
@@ -309,12 +382,15 @@ def dictMinMaxAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   let some root ← stackEntry? S 1 | throwError "check_framed: the stack"
   unless root.isAppOfArity ``Value.cell 1 do throwError "check_framed: no cell"
   if Exec.isClosed root.appArg! then throwError "check_framed: a dictionary the run knows"
-  if args5 &&& 16 == 16 then
-    if ← wfKnown root.appArg! then
+  if ← wfKnown root.appArg! then
+    let s ← saveState
+    try
+      evalTactic (← `(tactic| (check_mark_pos; check_fast_step [])))
+      return
+    catch _ => s.restore
+    if args5 &&& 16 == 16 then
       if ← exactStep? (left := true) then return
-  evalTactic (← `(tactic| vm_dict_minmax_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  framedAny S (← `(tactic| (vm_dict_minmax_any; · intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| try simp only [Framed.MinMaxOk] at h))
   let rflI := mkIdent `rfl
@@ -323,7 +399,7 @@ def dictMinMaxAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
       rcases h with ⟨v, k, $rflI:ident⟩ | ⟨r, v, k, $rflI:ident⟩ | $rflI:ident | ⟨r, $rflI:ident⟩))
   else
     evalTactic (← `(tactic| rcases h with ⟨v, k, $rflI:ident⟩ | $rflI:ident))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- `DICT*GETNEXT`/`PREV` (`i`, any form) from the state `S` on a dictionary the run does not know: by
 `vm_dict_near_any`, the runs with a key found (any value and key) and with none. -/
@@ -332,31 +408,54 @@ def dictNearAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   let some root ← stackEntry? S 1 | throwError "check_framed: the stack"
   unless root.isAppOfArity ``Value.cell 1 do throwError "check_framed: no cell"
   if Exec.isClosed root.appArg! then throwError "check_framed: a dictionary the run knows"
-  evalTactic (← `(tactic| vm_dict_near_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  framedAny S (← `(tactic| (vm_dict_near_any; · intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| try simp only [Framed.NearOk] at h))
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| rcases h with ⟨v, k, $rflI:ident⟩ | $rflI:ident))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
+
+/-- Whether the predicate of the goal's results (the invariant, a rule), or a hypothesis, speaks of the map of a
+dictionary: a constant of the namespace `TvmLean.Dict` in it, or in the definitions it is made of (at most 10000),
+those of the library that are no part of a layout left out. Where none does, the dictionary a run writes may be any. -/
+def mapsAsked (g : MVarId) : MetaM Bool := g.withContext do
+  if (← instantiateMVars (← g.getType)).isAppOf ``MapsTo then return true
+  let env ← getEnv
+  let ofDict (n : Name) : Bool := (`TvmLean.Dict).isPrefixOf n && n != `TvmLean.Dict
+  let mut todo := ((← keepsParts? (← instantiateMVars (← g.getType))).map (·.1.getUsedConstants)).getD #[]
+  for d in ← getLCtx do
+    if d.isImplementationDetail then continue
+    if ← isProp d.type then todo := todo ++ (← instantiateMVars d.type).getUsedConstants
+  let mut seen : NameSet := {}
+  for _ in [0:10000] do
+    let some n := todo.back? | return false
+    todo := todo.pop
+    if seen.contains n then continue
+    seen := seen.insert n
+    if ofDict n then return true
+    -- the definitions of the invariant's file, and of the layouts
+    let own := (`TvmLean.Contracts).isPrefixOf n || !(`TvmLean).isPrefixOf n && (env.getModuleIdxFor? n).isNone
+    unless own do continue
+    if let some (.defnInfo v) := env.find? n then todo := todo ++ v.value.getUsedConstants
+  return true
 
 /-- A set (`i`: `DICT{,I,U}SET{,REF,B}` in any mode, `DICT{,I,U}REPLACEB`) from the state `S` on a
 dictionary the run does not know and of which no `Dict.WF` is known (a dictionary known well formed
 is left to the specifications of TvmLean/Proofs/Exec/Spec/DictSet.lean, which say what it maps), or
-`REPLACEB` on the empty dictionary (null; no specification has it): by `vm_dict_set_any`, the runs
-with any new root (null or a cell) and any flag. -/
+on the empty dictionary (null) if nothing asks what the new one maps (`mapsAsked`; its cell written out, the label
+of a key the run does not know in each of its forms, is ten times the state) or for `REPLACEB` (no
+specification has it): by `vm_dict_set_any`, the runs with any new root (null or a cell) and any flag. -/
 def dictSetAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   let some root ← stackEntry? S 1 | throwError "check_framed: the stack"
-  let nullReplaceB := root.isConstOf ``Value.null && i matches .dictReplaceB _ _
-  unless nullReplaceB do
+  let empty ← if root.isConstOf ``Value.null then
+      if i matches .dictReplaceB _ _ then pure true else pure !(← mapsAsked (← getMainGoal))
+    else pure false
+  unless empty do
     unless root.isAppOfArity ``Value.cell 1 do throwError "check_framed: no cell"
     let rc := root.appArg!
     if Exec.isClosed rc then throwError "check_framed: a dictionary the run knows"
     if ← wfKnown rc then throwError "check_framed: a dictionary known well formed"
-  evalTactic (← `(tactic| vm_dict_set_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  framedAny S (← `(tactic| (vm_dict_set_any; · intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| try simp only [Framed.SetOk] at h))
   let rflI := mkIdent `rfl
@@ -368,7 +467,7 @@ def dictSetAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
     evalTactic (← `(tactic| rcases h with $rflI:ident | ⟨c, $rflI:ident⟩))
   else
     evalTactic (← `(tactic| rcases h with ⟨f, $rflI:ident⟩ | ⟨c, f, $rflI:ident⟩))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- `DICT{,I,U}GETOPTREF` from the state `S` on a dictionary the run does not know: by
 `vm_dict_getoptref_any`, the runs with a cell found (any) and with none. -/
@@ -376,14 +475,12 @@ def dictGetOptRefAny (S : Expr) : TacticM Unit := withMainContext do
   let some root ← stackEntry? S 1 | throwError "check_framed: the stack"
   unless root.isAppOfArity ``Value.cell 1 do throwError "check_framed: no cell"
   if Exec.isClosed root.appArg! then throwError "check_framed: a dictionary the run knows"
-  evalTactic (← `(tactic| vm_dict_getoptref_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  framedAny S (← `(tactic| (vm_dict_getoptref_any; · intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| try simp only [Framed.OptRefOk] at h))
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| rcases h with $rflI:ident | ⟨c, $rflI:ident⟩))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- `DICT{,I,U}SETGETOPTREF` from the state `S` on a dictionary the run does not know, or on the
 empty one (null; no specification has it): by `vm_dict_setgetoptref_any`, the runs with each new
@@ -393,14 +490,12 @@ def dictSetGetOptRefAny (S : Expr) : TacticM Unit := withMainContext do
   unless root.isConstOf ``Value.null do
     unless root.isAppOfArity ``Value.cell 1 do throwError "check_framed: no cell"
     if Exec.isClosed root.appArg! then throwError "check_framed: a dictionary the run knows"
-  evalTactic (← `(tactic| vm_dict_setgetoptref_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  framedAny S (← `(tactic| (vm_dict_setgetoptref_any; · intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| try simp only [Framed.SetGetOptRefOk] at h))
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| rcases h with $rflI:ident | ⟨c, $rflI:ident⟩ | ⟨r, $rflI:ident⟩ | ⟨r, c, $rflI:ident⟩))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- A framed step on a dictionary (at the stack's position 1) the run does not know, or on the empty
 one if `null` (`PFXDICT*`: their private, recursive walks do not compute on null either): the
@@ -412,8 +507,7 @@ def dictAny (S : Expr) (null : Bool) (tac : TSyntax `tactic) (ok : Name) : Tacti
     unless root.isAppOfArity ``Value.cell 1 do throwError "check_framed: no cell"
     if Exec.isClosed root.appArg! then throwError "check_framed: a dictionary the run knows"
   evalTactic tac
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   let okI := mkIdent ok
   evalTactic (← `(tactic| try simp only [$okI:ident] at h))
@@ -426,18 +520,17 @@ def dictAny (S : Expr) (null : Bool) (tac : TSyntax `tactic) (ok : Name) : Tacti
     evalTactic (← `(tactic| rcases h with $rflI:ident | ⟨c, $rflI:ident⟩))
   else
     evalTactic (← `(tactic| rcases h with ⟨f, $rflI:ident⟩ | ⟨c, f, $rflI:ident⟩))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- `GETEXTRABALANCE` on any balance: by `vm_extra_balance_any`, the runs with any integer pushed and any
 counters of the cheap calls. -/
 def extraBalanceAny : TacticM Unit := withMainContext do
   evalTactic (← `(tactic| vm_extra_balance_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll ec fg fuel hfuel h))
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| rcases h with ⟨x, $rflI:ident⟩))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.afterC]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.afterC]; vm_forget_unused)))
 
 /-- A BLS form with a count on the stack the run does not know (at the stack's position 0, 1 for
 `BLS_AGGREGATEVERIFY`, 2 for `BLS_FASTAGGREGATEVERIFY`): by `vm_bls_any`, the runs with some entries
@@ -451,13 +544,12 @@ def blsAny (i : Instr) (S : Expr) : TacticM Unit := withMainContext do
   let some cnt ← stackEntry? S depth | throwError "check_framed: the stack"
   if Exec.isClosed cnt then throwError "check_framed: a count the run knows"
   evalTactic (← `(tactic| vm_bls_any))
-  evalTactic (← `(tactic| (· intro r h; first
-    | exact keeps_of_not_committed r h | exact keepsActs_of_not_committed r h)))
+  evalTactic (← `(tactic| (· intro r h; check_not_committed r h)))
   evalTactic (← `(tactic| intro s' g lc ll fuel hfuel h))
   evalTactic (← `(tactic| simp only [Framed.BlsSliceOk, Framed.BlsIntOk] at h))
   let rflI := mkIdent `rfl
   evalTactic (← `(tactic| rcases h with ⟨s0, v, hb, $rflI:ident⟩))
-  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_clear_unused)))
+  evalTactic (← `(tactic| all_goals (simp only [Framed.after]; vm_forget_unused)))
 
 /-- The instruction the run in the main goal is about to run (`nextInstr?`), with the state. -/
 def mainNextInstr (what : String) : TacticM (MVarId × Instr × Expr) := withMainContext do
@@ -485,8 +577,12 @@ not know (`FramedStep.of?`). -/
 inductive FramedStep where
   /-- `CTOS` (`ctosAny`). -/
   | ctos
-  /-- `DICTIGET`/`DICTUGET` (`dictGetAny`). -/
+  /-- `DICTGET`/`DICTIGET`/`DICTUGET` (`dictGetAny`). -/
   | dictGet
+  /-- `DICTGETREF`/`DICTIGETREF`/`DICTUGETREF` (`dictGetRefAny`). -/
+  | dictGetRef
+  /-- `DICTDEL`/`DICTIDEL`/`DICTUDEL` (`dictDelAny`). -/
+  | dictDel
   /-- `CONFIGPARAM`/`CONFIGOPTPARAM` (`configParamAny`). -/
   | configParam
   /-- `REWRITEVARADDR{Q}` (`rewriteVarAddrAny`). -/
@@ -517,13 +613,17 @@ inductive FramedStep where
   | extraBalance
   /-- The BLS forms with a count on the stack (`blsAny`). -/
   | bls
+  /-- `GETSTORAGEFEE`, `GETGASFEE{,SIMPLE}`, `GETFORWARDFEE{,SIMPLE}`, `GETORIGINALFWDFEE` (`feeAny`). -/
+  | fee
   deriving Repr, BEq, Inhabited
 
 /-- The framed step `check_framed` takes for `i`, if any: the dispatch of `check_framed`, and the forms
 tools/spec-coverage counts as run by a framed step (its class `framed`). -/
 def FramedStep.of? : Instr → Option FramedStep
   | .ctos => some .ctos
-  | .dictGet true _ false => some .dictGet
+  | .dictGet _ _ false => some .dictGet
+  | .dictGet _ _ true => some .dictGetRef
+  | .dictExt (.del _ _) => some .dictDel
   | .tonEnvOp (.configParam _) => some .configParam
   | .tonEnvOp (.rewriteVarAddr _) => some .rewriteVarAddr
   | .tonEnvOp (.rewriteStdAddr _) => some .rewriteStdAddr
@@ -543,12 +643,16 @@ def FramedStep.of? : Instr → Option FramedStep
   | .cryptoOp (.ext .blsAggregate) | .cryptoOp (.ext .blsFastAggregateVerify)
   | .cryptoOp (.ext .blsAggregateVerify) | .cryptoOp (.ext .blsG1MultiExp)
   | .cryptoOp (.ext .blsG2MultiExp) | .cryptoOp (.ext .blsPairing) => some .bls
+  | .tonEnvOp .getStorageFee | .tonEnvOp .getGasFee | .tonEnvOp .getGasFeeSimple | .tonEnvOp .getForwardFee
+  | .tonEnvOp .getForwardFeeSimple | .tonEnvOp .getOriginalFwdFee => some .fee
   | _ => none
 
 /-- The name of a framed step (tools/spec-coverage prints it). -/
 def FramedStep.name : FramedStep → String
   | .ctos => "ctosAny"
   | .dictGet => "dictGetAny"
+  | .dictGetRef => "dictGetRefAny"
+  | .dictDel => "dictDelAny"
   | .configParam => "configParamAny"
   | .rewriteVarAddr => "rewriteVarAddrAny"
   | .rewriteStdAddr => "rewriteStdAddrAny"
@@ -564,13 +668,26 @@ def FramedStep.name : FramedStep → String
   | .subdictGet => "subdictGetAny"
   | .extraBalance => "extraBalanceAny"
   | .bls => "blsAny"
+  | .fee => "feeAny"
+
+/-- A fee computed from the prices of the configuration (TvmLean/Proofs/Exec/FramedFees.lean) from the state `S`: any
+integer. Its formula, and the forms of the prices it depends on, are no matter of an invariant, and its specification
+is a path for each. -/
+def feeAny (S : Expr) : TacticM Unit := withMainContext do
+  framedBy S
+  let rflI := mkIdent `rfl
+  evalTactic (← `(tactic| (intro s' g lc ll fuel hfuel h; obtain ⟨x, $rflI:ident⟩ := h)))
+  evalTactic (← `(tactic| (simp only [Framed.after]; vm_forget_unused)))
 
 /-- The framed step of `FramedStep.of? i` on the main goal (`check_framed`). -/
 def framedStep (i : Instr) (S : Expr) : TacticM Unit := do
   match FramedStep.of? i with
   | some .ctos => ctosAny i S
   | some .dictGet => dictGetAny i S
-  | some .configParam => configParamAny i
+  | some .dictGetRef => dictGetRefAny S
+  | some .dictDel => dictDelAny S
+  | some .configParam => configParamAny i S
+  | some .fee => feeAny S
   | some .rewriteVarAddr => rewriteVarAddrAny i S
   | some .rewriteStdAddr => rewriteStdAddrAny i S
   | some .dictMinMax => dictMinMaxAny i S
@@ -596,6 +713,10 @@ the global version split on first if the run does not know whether it reaches th
 (`Exec.versionLe?`). Fails for any other instruction. -/
 elab "check_framed" : tactic => do
   let (g, i, S) ← mainNextInstr "check_framed"
+  -- (the behaviour map keeps what came out of a dictionary: `foundStep`, a part of the fast step)
+  if (← instantiateMVars (← g.getType)).consumeMData.isAppOfArity ``MapsTo 3 then
+    if (← g.withContext do framedOf? i (← whnfR (← mkAppM ``VmState.stack #[S])) true).isSome then
+      throwError "check_framed: the map's own step"
   if i matches .xctos then
     knownSpecial g i S
     return
@@ -646,7 +767,8 @@ elab "check_dead" : tactic => withMainContext do
   let t ← instantiateMVars (← g.getType)
   let some (_, r) ← keepsParts? t | throwError "check_dead: not a run from an exception"
   unless isDeadRun r do throwError "check_dead: not a run from an exception"
-  let lem := mkIdent (if t.isAppOf ``KeepsActs then ``keepsActs_of_not_committed else ``keeps_of_not_committed)
+  let lem := mkIdent (if t.isAppOf ``KeepsActs then ``keepsActs_of_not_committed
+    else if t.isAppOf ``MapsTo then ``mapsTo_of_not_committed else ``keeps_of_not_committed)
   evalTactic (← `(tactic|
     exact $lem _ (Framed.dead_stepFinish_raiseDead _ _ _ rfl rfl (by decide) rfl rfl _)))
 

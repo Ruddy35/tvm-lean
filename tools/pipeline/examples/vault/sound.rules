@@ -1,0 +1,13 @@
+data
+  owner   : address fixed authority
+  counter : uint64
+end
+messages
+  increase = 0x00000001 { by : uint32 }
+  withdraw = 0x00000002 { amount : coins }
+
+rule only_owner_pays_out when sends then sender = owner
+  note "only the owner takes money out"
+rule to_owner_within then every sent ( out.to = owner and out.value <= withdraw.amount and not out.bounce ) and sends once
+rule counter_grows when message increase then new.counter = counter + increase.by
+rule only_increase_counts when new.counter != counter then message increase

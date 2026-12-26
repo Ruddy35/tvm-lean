@@ -372,6 +372,19 @@ theorem childRun_WF {exec : Instr → VM Unit} (hexec : ExecWF exec) {st : VmSta
   unfold childRun
   split <;> rename_i heq <;> rw [heq] at this <;> exact this
 
+theorem VmState.WF.loseLibraries {st : VmState} (h : st.WF) : st.loseLibraries.WF := by
+  refine ⟨h.stack, h.regs, h.cc, h.committedC4, h.committedC5, ?_⟩
+  simp only [VmState.loseLibraries]
+  split
+  · simp
+  · exact h.libraries
+
+/-- The free gas paid (`RUNVM` with isolated gas): out of gas, the state without its libraries. -/
+@[spec] theorem VM.payFreeGas_spec :
+    ⦃fun st => ⌜st.WF⌝⦄ VM.payFreeGas ⦃post⟨fun _ st => ⌜st.WF⌝, fun _ st => ⌜st.WF⌝⟩⦄ := by
+  mvcgen [VM.payFreeGas]
+  all_goals first | exact VmState.WF.loseLibraries (by wf_vc) | wf_vc
+
 /-- The child run of `RUNVM` keeps states well-formed (a definition, so that the closing tactics
 leave it alone). -/
 def ChildRunWF (exec : Instr → VM Unit) : Prop :=

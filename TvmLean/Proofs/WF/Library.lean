@@ -150,14 +150,77 @@ theorem lookupLibraryIn?_WF {hash : BitString} {coll root : Cell} (hc : coll.WF)
       · cases h; exact hval.ref! _
       · cases h
 
-/-- The second component of a fold stays a well-formed cell if every step keeps it one. -/
-theorem foldl_snd_WF {β : Type} {l : Array Cell} {init : β × Option Cell}
-    {step : β × Option Cell → Cell → β × Option Cell}
-    (hinit : ∀ r, init.2 = some r → r.WF)
-    (hstep : ∀ acc lib, lib ∈ l → (∀ r, acc.2 = some r → r.WF) → ∀ r, (step acc lib).2 = some r → r.WF) :
-    ∀ r, (l.foldl step init).2 = some r → r.WF :=
-  Array.foldl_induction (motive := fun _ acc => ∀ r, acc.2 = some r → r.WF) hinit
-    (fun _ b hb => hstep b _ (Array.getElem_mem _) hb)
+/-- A resolver that records loads and maps well-formed cells to well-formed cells. -/
+def LoadsWF (resolve : Cell → Array LibraryLoadStep → Array LibraryLoadStep × Except Excno Cell) : Prop :=
+  ∀ c ls r, c.WF → (resolve c ls).2 = .ok r → r.WF
+
+/-- A value found by a lookup that follows libraries is a well-formed slice. -/
+theorem libraryLookupLoads_WF {resolve : Cell → Array LibraryLoadStep → Array LibraryLoadStep × Except Excno Cell}
+    (hr : LoadsWF resolve) (key : BitString) :
+    ∀ (fuel : Nat) (cell : Cell) (pos remaining : Nat) (loads : Array LibraryLoadStep) (v : Slice), cell.WF →
+      (libraryLookupLoads resolve key fuel cell pos remaining loads).2 = .ok (some v) → v.WF := by
+  intro fuel
+  induction fuel with
+  | zero => intro cell pos remaining loads v _ h; simp [libraryLookupLoads] at h
+  | succ fuel ih =>
+    intro cell pos remaining loads v hc h
+    simp only [libraryLookupLoads] at h
+    split at h
+    · cases h
+    · cases h
+    · rename_i ls c' hres
+      have hc' : c'.WF := hr cell _ c' hc (by rw [hres])
+      split at h
+      · cases h
+      · rename_i lbl hl
+        obtain ⟨hlw, hlb⟩ := parseDictLabel_WF Cell.rejectSpecial_WF hc' hl
+        split at h
+        · cases h
+        · split at h
+          · cases h
+          · split at h
+            · cases h; exact Slice.advanceBits_WF hlw hlb
+            · split at h
+              · cases h
+              · exact ih _ _ _ _ v (hlw.ref! _) h
+
+theorem libraryRoot?_WF {hash : BitString} {val : Slice} {root : Cell} (hv : val.WF) (h : libraryRoot? hash val = some root) :
+    root.WF := by
+  unfold libraryRoot? at h
+  split at h
+  · cases h
+  · dsimp only at h
+    split at h
+    · cases h; exact hv.ref! _
+    · cases h
+
+/-- A library root the VM's collections have is well-formed, if they are. -/
+theorem libraryFindLoads_WF {resolve : Cell → Array LibraryLoadStep → Array LibraryLoadStep × Except Excno Cell}
+    (hr : LoadsWF resolve) (gv : Nat) (hash : BitString) :
+    ∀ (libs : List Cell) (loads : Array LibraryLoadStep) (root : Cell), (∀ c ∈ libs, c.WF) →
+      (libraryFindLoads resolve gv hash libs loads).2 = .ok (some root) → root.WF := by
+  intro libs
+  induction libs with
+  | nil => intro loads root _ h; cases h
+  | cons lib rest ih =>
+    intro loads root hl h
+    have hrest : ∀ c ∈ rest, c.WF := fun c hc => hl c (List.mem_cons_of_mem _ hc)
+    simp only [libraryFindLoads] at h
+    split at h
+    · split at h
+      · rename_i r hr'; cases h; exact lookupLibraryIn?_WF (hl lib List.mem_cons_self) hr'
+      · exact ih _ _ hrest h
+    · split at h
+      · cases h
+      · rename_i ls val? hlook
+        split at h
+        · rename_i r hb
+          cases h
+          cases val? with
+          | none => cases hb
+          | some v =>
+            exact libraryRoot?_WF (libraryLookupLoads_WF hr hash _ lib _ _ _ v (hl lib List.mem_cons_self) (by rw [hlook])) hb
+        · exact ih _ _ hrest h
 
 /-- A well-formed cell resolves to a well-formed cell, when the collections are well-formed. -/
 theorem libraryResolveLoadsAux_WF {libs : Array Cell} (hl : ∀ c ∈ libs, c.WF) (gv : Nat)
@@ -178,22 +241,31 @@ theorem libraryResolveLoadsAux_WF {libs : Array Cell} (hl : ∀ c ∈ libs, c.WF
         · cases h
         · split at h
           · cases h
-          · rename_i root hroot
-            have hrw : root.WF := by
-              refine foldl_snd_WF (by intro r hr; cases hr) ?_ root hroot
-              intro acc lib hlib hacc r hr
-              obtain ⟨ls, found⟩ := acc
-              cases found with
-              | some x => exact hacc r hr
-              | none => exact lookupLibraryIn?_WF (hl lib hlib) hr
+          · cases h
+          · rename_i ls root hfind
+            have hrw : root.WF :=
+              libraryFindLoads_WF (fun c ls r hc h => ih c ls r hc h) gv _ libs.toList _ root (fun c hc => hl c (Array.mem_toList_iff.mp hc))
+                (by rw [hfind])
             split at h
             · exact Cell.rejectSpecial_WF _ _ hrw h
             · exact ih _ _ r hrw h
 
 theorem libraryResolveLoads_WF {libs : Array Cell} (hl : ∀ c ∈ libs, c.WF) {gv : Nat} {c r : Cell}
     {refused : Array BitString} (hc : c.WF) (h : (libraryResolveLoads libs gv c refused).2 = .ok r) :
-    r.WF :=
-  libraryResolveLoadsAux_WF hl gv refused _ c #[] r hc h
+    r.WF := by
+  unfold libraryResolveLoads at h
+  split at h
+  · cases h
+  · cases h
+  · rename_i ls root hr
+    split at h
+    · split at h
+      · rename_i root' hr'
+        cases h
+        exact libraryResolveLoadsAux_WF hl gv _ _ c #[] r hc hr'
+      · cases h
+    · cases h
+      exact libraryResolveLoadsAux_WF hl gv refused _ c #[] r hc (by rw [hr])
 
 /-- The resolver of a VM whose collections are well-formed keeps cells well-formed. -/
 theorem libraryResolver_WF {libs : Array Cell} (hl : ∀ c ∈ libs, c.WF) (gv : Nat)

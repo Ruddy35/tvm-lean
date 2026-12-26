@@ -147,11 +147,15 @@ def Reader.storageInfo : Reader (StorageUsed × Option BitString × Nat × Nat) 
   return ({ cells, bits }, dictHash, lastPaid, due.getD 0)
 
 /-- `Account::unpack` of a `ShardAccount` for the account at `(wc, addr)`. The validation of the whole
-structure (`block::tlb::t_ShardAccount.validate_csr`, `block-parse.cpp`) is the exact read of each
-part with the amounts of `block::tlb` (no leading zero byte, positive extra currencies). -/
+structure (`block::tlb::t_ShardAccount.validate_csr`, transaction.cpp:474, `block-parse.cpp`) is the exact
+read of each part with the amounts of `block::tlb` (no leading zero byte, positive extra currencies).
+Its budget (`default_validate_max_cells`, 1024) pays for `^Account` (block-parse.h:580-582) and for the
+nodes of the extra currencies (block-parse.cpp:1044-1047), not for the code, the data and the library
+(`Maybe<RefAnything>`, 752-758): at most 512 extra currencies. -/
 def unpack (shardAccount : Cell) (wc : Int) (addr : BitString) (special : Bool) : Option Account := do
   let (acc, lastTransHash, lastTransLt) ← Reader.runExact (do
     return (← Reader.ref, ← Reader.bits 256, ← Reader.uint 64)) shardAccount
+  let ops ← validateCell acc validateMaxCells
   let base := { initNew wc addr with isSpecial := special, lastTransLt, lastTransHash }
   let s := Slice.ofCell acc
   if !s.haveBits 1 then none
@@ -166,7 +170,7 @@ def unpack (shardAccount : Cell) (wc : Int) (addr : BitString) (special : Bool) 
       return (pfx, awc, addrOrig, ← Reader.storageInfo)) s
   let a ← unpackAddress base pfx awc addrOrig
   let ((lastTransEnd, balance), state) ← (do return (← Reader.uint 64, ← Reader.currencies)) storage
-  if !balance.valid then none
+  if (balance.validate ops).isNone then none
   if !(Nat.max lastTransEnd 1 > lastTransLt) then none
   let a := { a with totalState := acc, origTotalState := acc, lastTransEndLt := lastTransEnd, lastPaid,
                     storageUsed := used, storageDictHash := dictHash, duePayment := due, balance,
@@ -191,6 +195,19 @@ def unpack (shardAccount : Cell) (wc : Int) (addr : BitString) (special : Bool) 
     return { a with status := .uninit, origStatus := .uninit, stateHash := a.addr, addrRewriteLengthSet := false,
                     addrRewriteLength := 0, addrOrig := a.addr, myAddr := a.myAddrExact,
                     addrRewrite := a.addr.extract 0 32 }
+
+/-- The account of an ordinary transaction as the transaction emulator reads it (`transaction_emulator_emulate_transaction`,
+emulator-extern.cpp:124-179): `Account::unpack` only if the account exists; for `account_none$0` a new account
+(`Account::init_new`) with the last transaction of the `ShardAccount`. The two records are read there by
+`tlb::unpack`, which allows data after the record: `account_none` is not the whole cell, nor the `ShardAccount`. The
+new account is not special (`Account::is_special` stays `false`), even if the configuration lists its address. -/
+def load (shardAccount : Cell) (wc : Int) (addr : BitString) (special : Bool) : Option Account := do
+  let (acc, lastTransHash, lastTransLt) ← Reader.run (do
+    return (← Reader.ref, ← Reader.bits 256, ← Reader.uint 64)) shardAccount
+  let s := Slice.ofCell acc
+  if s.haveBits 1 && !(s.readBits 1)[0]! then
+    return { initNew wc addr with lastTransLt, lastTransHash }
+  unpack shardAccount wc addr special
 
 end Account
 

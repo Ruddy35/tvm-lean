@@ -170,6 +170,11 @@ def Tx.vmStack (t : Tx) (bal : Nat) : Stack :=
   else
     computePhaseStack (Int.ofNat bal) (Int.ofNat t.msgBalanceRemaining) t.inMsg t.inMsgBody t.inMsgExtern
 
+/-- The library collections `Tx.runVm` gives the VM (`compute_vm_libraries`, transaction.cpp:1666): before
+version 15 that of the message's `StateInit` and the account's own, if any, and the masterchain's public ones. -/
+def Tx.vmLibs (t : Tx) : Array Cell :=
+  (if t.gv < 15 then #[t.inMsgLibrary, t.newLibrary].filterMap id else #[]) ++ t.globalLibs.toArray
+
 /-- The balance the compute phase of `u` ran the VM with: the balance after the phase and its gas
 fees. -/
 def Tx.vmBalance (u : Tx) : Nat := u.balance + u.computePhase.gasFees
@@ -197,7 +202,8 @@ def GasLims (gas : GasPrices) (buy : Nat → Nat) (u : Tx) (bal : Nat) : Prop :=
 
 /-- What the compute phase of `u` fixes of the state `st` it started the VM from (`Tx.runVm`): the
 stack of the message or of tick-tock for the balance of the phase, `c7` of `prepare_vm_c7` for that
-balance, the gas limits of `compute_gas_limits` as the VM's `long long`, the global version. -/
+balance, the gas limits of `compute_gas_limits` as the VM's `long long`, the global version, the library
+collections. -/
 structure VmStart.Facts (gas : GasPrices) (seed : BitString) (u : Tx) (st : VmState) : Prop where
   stack : st.stack = u.vmStack u.vmBalance
   c7 : st.regs.c7 = #[({ u with balance := u.vmBalance }).c7 seed]
@@ -205,6 +211,7 @@ structure VmStart.Facts (gas : GasPrices) (seed : BitString) (u : Tx) (st : VmSt
     (int64OfUInt64 (u.vmGas gas).2.2)
   limits : GasLims gas (u.gasBoughtFor gas) u u.vmBalance
   gv : st.globalVersion = u.gv
+  libs : st.libraries = u.vmLibs
 
 theorem int64OfUInt64_lt (n : Nat) : int64OfUInt64 n < 2 ^ 63 := by
   simp only [int64OfUInt64, Nat.reducePow, Int.reducePow, Int.ofNat_eq_coe]
@@ -320,17 +327,17 @@ theorem gas_of_lt (h : Facts gas seed u st) (hm : (u.vmGas gas).2.1 < 2 ^ 63) :
 end VmStart.Facts
 
 /-- The run of `Tx.runVm`: from a state of `VmStart` with the stack of `Tx.vmStack`, `c7` of `Tx.c7`,
-the gas limits as `long long` and the global version of `t`. -/
+the gas limits as `long long`, the global version and the libraries of `t`. -/
 theorem runVm_facts (t : Tx) (code : Cell) (gl gm gc : Nat) (seed : BitString) (sl : SizeLimits) :
     OKp (fun r : VmState × Int => ∃ st, VmStart code (t.newData.getD Cell.empty) st ∧ r.1 = vmFinal st ∧
       st.stack = t.vmStack t.balance ∧ st.regs.c7 = #[t.c7 seed] ∧
       st.gas = GasLimits.ofLimits (int64OfUInt64 gl) (int64OfUInt64 gm) (int64OfUInt64 gc) ∧
-      st.globalVersion = t.gv)
+      st.globalVersion = t.gv ∧ st.libraries = t.vmLibs)
       (t.runVm code gl gm gc seed sl) := by
   unfold OKp Tx.runVm
   extract_lets stack libs st0 st fuel
   refine ⟨st, ⟨t.gv, libs, stack, t.c7 seed, _, _, _, sl.maxVmDataDepth, sl.maxTransactionLibraryLoads, ?_, rfl⟩,
-    ?_, rfl, rfl, rfl, rfl⟩
+    ?_, rfl, rfl, rfl, rfl, rfl⟩
   · simp only [stack]
     split
     · exact Or.inr ⟨_, _, _, rfl⟩
@@ -378,7 +385,8 @@ theorem payGas_pays (t : Tx) (gas : GasPrices) (cp : ComputePhase) :
     u.inMsgExtern = t.inMsgExtern ∧ u.inMsgState = t.inMsgState ∧
     u.computePhase.gasMax = t.computePhase.gasMax ∧ u.computePhase.gasLimit = t.computePhase.gasLimit ∧
     u.computePhase.gasCredit = t.computePhase.gasCredit ∧
-    u.computePhase.precompiledGasUsage = t.computePhase.precompiledGasUsage
+    u.computePhase.precompiledGasUsage = t.computePhase.precompiledGasUsage ∧
+    u.inMsgLibrary = t.inMsgLibrary ∧ u.newLibrary = t.newLibrary ∧ u.globalLibs = t.globalLibs
 
 theorem Tx.gasBoughtFor_congr {t u : Tx} (ha : u.account = t.account) (hv : u.gv = t.gv) (hn : u.now = t.now) :
     u.gasBoughtFor = t.gasBoughtFor := by
@@ -391,14 +399,14 @@ what the VM reads (`Tx.SameVm`) and ran with the balance of `t`, the gas limits 
 theorem VmStart.Facts.intro {gas : GasPrices} {seed : BitString} (t₀ : Tx) {t u : Tx} {st : VmState}
     {gl gm gc : Nat} (hst : st.stack = t.vmStack t.balance) (hc7 : st.regs.c7 = #[t.c7 seed])
     (hgas : st.gas = GasLimits.ofLimits (int64OfUInt64 gl) (int64OfUInt64 gm) (int64OfUInt64 gc))
-    (hvg : t.vmGas gas = (gl, gm, gc)) (hgv : st.globalVersion = t.gv)
+    (hvg : t.vmGas gas = (gl, gm, gc)) (hgv : st.globalVersion = t.gv) (hlibs : st.libraries = t.vmLibs)
     (hlim : GasLims gas (t₀.gasBoughtFor gas) t t.balance) (ha0 : t.account = t₀.account) (hv0 : t.gv = t₀.gv)
     (hn0 : t.now = t₀.now) (hbal : u.vmBalance = t.balance) (hs : t.SameVm u) : VmStart.Facts gas seed u st := by
-  obtain ⟨hk, ha, hv, hn, hsl, hcf, hbe, hma, hnc, hmb, hme, hsp, hdp, him, hii, hib, hie, hims, hgm, hgl, hgc, hpg⟩ := hs
+  obtain ⟨hk, ha, hv, hn, hsl, hcf, hbe, hma, hnc, hmb, hme, hsp, hdp, him, hii, hib, hie, hims, hgm, hgl, hgc, hpg, hml, hnl, hgl'⟩ := hs
   have hb : u.gasBoughtFor = t₀.gasBoughtFor :=
     Tx.gasBoughtFor_congr (ha.trans ha0) (hv.trans hv0) (hn.trans hn0)
   obtain ⟨hl1, hl2, hl3⟩ := hlim
-  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [hst, hbal]
     simp only [Tx.vmStack, hk, ha, hmb, him, hib, hie]
   · rw [hc7]
@@ -411,6 +419,8 @@ theorem VmStart.Facts.intro {gas : GasPrices} {seed : BitString} (t₀ : Tx) {t 
     · rw [hgl, hl2, hk, ha, hv, hb, hmb, hgm]
     · rw [hgc, hl3, hie, hgm]
   · rw [hgv, hv]
+  · rw [hlibs]
+    simp only [Tx.vmLibs, hv, hml, hnl, hgl']
 
 /-- Invariant of the compute phase before it sets the gas limits (`computePhaseRun_facts`). -/
 @[reducible] def CpInvF0 (t₀ u : Tx) : Prop :=
@@ -465,7 +475,8 @@ theorem computePhaseRun_facts (t₀ : Tx) (gas : GasPrices) (sl : SizeLimits) (s
     all_goals
       subst_vars
       refine ⟨_, _, ?_, (by assumption), ?_, ?_, ?_, ?_, VmStart.Facts.intro t₀ (by assumption) (by assumption)
-        (by assumption) (by rfl) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) ?_
+        (by assumption) (by rfl) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
+        (by assumption) ?_
         (by repeat' constructor)⟩
   all_goals try assumption
   all_goals (try simp (config := { zetaDelta := true }) only [] at *)

@@ -593,6 +593,17 @@ theorem stdAddressOf_size {addrBits : BitString} {wc : Int} {addr : BitString}
     omega
 
 set_option maxHeartbeats 2000000 in
+/-- The account `Account.load` reads at a 256-bit address has the shape of `Account.Shape`. -/
+theorem load_shape (sa : Cell) (wc : Int) (addr : BitString) (sp : Bool) (haddr : addr.size = 256) :
+    OKo Account.Shape (Account.load sa wc addr sp) := by
+  have hb := initNew_shape wc addr haddr
+  unfold Account.load
+  tx_vcg
+  all_goals first
+    | exact hb
+    | exact unpack_shape _ _ _ _ haddr
+    | exact OKo_of (unpack_shape _ _ _ _ haddr) ‹_›
+
 /-- The state a transaction starts from has `Tx.Shape`. -/
 theorem newTx_shape (cfg : Config) (sa inMsg : Cell) (kind : TxKind) (wc : Int) (addr addrBits : BitString)
     (lt now : Nat) (libs : Option Cell) (haddr : addr.size = 256) :
@@ -601,7 +612,7 @@ theorem newTx_shape (cfg : Config) (sa inMsg : Cell) (kind : TxKind) (wc : Int) 
   unfold newTx
   tx_vcg
   all_goals
-    obtain ⟨m1, m2, m3, m4, m5, m6⟩ := OKo_of (unpack_shape _ _ _ _ haddr) ‹_›
+    obtain ⟨m1, m2, m3, m4, m5, m6⟩ := OKo_of (load_shape _ _ _ _ haddr) ‹_›
     exact ⟨m1, m2, m5, m1, m2, m3, m4, m5, m6⟩
 
 /-- The state an ordinary transaction ends in has `Tx.Shape`. -/

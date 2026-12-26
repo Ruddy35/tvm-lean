@@ -23,7 +23,7 @@ def execInstrArithXor (i : Instr) (next : VM Unit) : VM Unit := do
             | .error e => throw e
           let bc := bitsXor ba bb
           let c := bitsToIntSignedTwos bc
-          VM.pushIntQuiet (.num c) false
+          VM.pushIntQuiet (IntVal.logOpCpp a b c) false
   | _ => next
 
 end TvmLean

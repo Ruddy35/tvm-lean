@@ -80,4 +80,28 @@ result -1, any other gives NaN. -/
 def IntVal.nanOrCpp (x y : IntVal) : IntVal :=
   if x = .num (-1) ∨ y = .num (-1) then .num (-1) else .nan
 
+/-- Whether `n` is written in at most `k` digits of C++ `BigInt256`: base 2^52, each digit in
+[-2^51, 2^51) (`BigIntInfo`, bigint.hpp:44-52; `normalize`, 706-734). -/
+def bigIntFitsWords (n : Int) (k : Nat) : Bool :=
+  let half : Int := 2 ^ 51 * ((2 ^ (52 * k) - 1) / (2 ^ 52 - 1))
+  decide (-half ≤ n ∧ n + half < 2 ^ (52 * k))
+
+/-- The digits of `n` in C++ `BigInt256` (`size()` of a normalized number), at most 5 for a 257-bit
+integer. -/
+def bigIntWords (n : Int) : Nat :=
+  if bigIntFitsWords n 1 then 1 else if bigIntFitsWords n 2 then 2
+  else if bigIntFitsWords n 3 then 3 else if bigIntFitsWords n 4 then 4 else 5
+
+/-- Whether C++ loses the result `r` of `x & y`, `x | y` or `x ^ y` (`log_op_any`, bigint.hpp:845-946).
+The result is built in `x`; if `x` has fewer digits than `y`, a result that needs more digits than `y`
+is lost (`if (cz) return invalidate_bool()`, 938-941), e.g. that of `-2 ^ -(2^103 + 1)`. With at least as
+many digits in `x` the digit is added (892-898). -/
+def logOpLost (x y r : Int) : Bool :=
+  decide (bigIntWords x < bigIntWords y ∧ bigIntWords y < bigIntWords r)
+
+/-- C++ `x & y`, `x | y`, `x ^ y` of numbers `x` and `y`, `r` the exact result: NaN if C++ loses it, in
+every version. -/
+def IntVal.logOpCpp (x y r : Int) : IntVal :=
+  if logOpLost x y r then .nan else .num r
+
 end TvmLean

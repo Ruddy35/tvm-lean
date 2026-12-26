@@ -1,0 +1,8 @@
+import TvmLean.Proofs.Fast.Decode.Byte
+
+/-! The decoder by the first byte (`TvmLean/Proofs/Fast/Decode/Byte.lean`): the bytes 0x40-0x4F. -/
+
+set_option maxHeartbeats 0
+set_option maxRecDepth 100000
+
+decode_bytes 64 80

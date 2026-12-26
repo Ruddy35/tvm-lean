@@ -227,7 +227,7 @@ def setGetOptRef (intKey unsigned : Bool) : VM Unit := do
       | .ok (oldVal?, newRoot?, created, loaded) =>
           let loaded := extLoadedWithoutRoot dictCell? loaded
           extRegisterLoaded loaded
-          extConsumeCreatedGas created
+          VM.chargeDictDeleteCreates newRoot? created (dictKeyPath · keyBits)
           extPushDictRoot newRoot?
           match oldVal? with
           | none => VM.push .null

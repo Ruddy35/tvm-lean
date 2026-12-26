@@ -282,7 +282,8 @@ theorem run_tailProg (p cf : VmState) (wd ra rg : Bool) (st : VmState) :
   else if (popped st s n.toNat).gas.remaining < 0 then (.error .outOfGas, popped st s n.toNat)
   else if isolate = true ∧
       ((popped st s n.toNat).consumeGas (popped st s n.toNat).freeGasConsumed).gasExhaustedNow = true then
-    (.error .outOfGas, (popped st s n.toNat).consumeGas (popped st s n.toNat).freeGasConsumed)
+    (.error .outOfGas,
+      ((popped st s n.toNat).consumeGas (popped st s n.toNat).freeGasConsumed).loseLibraries)
   else
     let gl0 : Int := a.gasLimit.getD GasLimits.infty
     let gm1 : Int := if a.gasMax.isSome = true then max (a.gasMax.getD GasLimits.infty) gl0 else gl0
@@ -545,7 +546,7 @@ theorem runChildVm_args (exec : Instr → VM Unit) (st : VmState) (s : Stack) (n
   all_goals simp only [Bool.false_eq_true, false_and, true_and, if_false, if_true]
   · rw [VM.run_bind (pure PUnit.unit), VM.run_pure, VM.bindRes_ok]
     runvm_args_tail
-  · rw [VM.run_bind, VM.run_get, VM.bindRes_ok, VM.run_bind, VM.run_consumeGas, VM.bindRes_ite]
+  · rw [VM.run_bind, Runvm.run_payFreeGas, VM.bindRes_ite]
     split
     · rename_i hL
       rw [VM.bindRes_error]

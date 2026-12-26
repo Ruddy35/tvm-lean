@@ -128,11 +128,13 @@ registers are restored when it is entered). -/
   vm_simp [hs]
 
 /-- `IFELSE` (C++ `exec_if_else`) on the stack `s f k₁ k₀`: `k₁` is called if the flag is true,
-else `k₀` (`VmState.callTo`). -/
+else `k₀` (`VM.call`, which the lemmas of `vm_run` on calls take on: a continuation without closure
+data keeps the stack, one with closure data takes its arguments, the rest saved for the return). -/
 @[vm_spec] theorem ifelse (st : VmState) (s : Stack) (n : Int) (k1 k0 : Continuation)
     (hs : st.stack = ((s.push (.int (.num n))).push (.cont k1)).push (.cont k0)) :
     ExceptT.run (execInstr .ifelse) st =
-      if n ≠ 0 then (.ok (), { st with stack := s }.callTo k1) else (.ok (), { st with stack := s }.callTo k0) := by
+      if n ≠ 0 then ExceptT.run (VM.call k1) { st with stack := s }
+      else ExceptT.run (VM.call k0) { st with stack := s } := by
   by_cases h : n = 0 <;> vm_simp [hs, h]
 
 /-- `THROWANY` (C++ `exec_throw_any`, `F2F0`: no parameter, unconditional; the decoder gives

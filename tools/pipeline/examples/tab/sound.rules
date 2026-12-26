@@ -1,0 +1,17 @@
+data
+  client  : address fixed authority
+  worker  : address fixed authority
+  credit  : coins
+  charged : coins
+end
+messages
+  top_up = 0x101 { query : uint64 }
+  charge = 0x102 { query : uint64  amount : coins }
+  close  = 0x103 { query : uint64 }
+
+rule only_the_two when sends then sender = client or sender = worker
+rule to_who_asks then every sent ( out.to = sender )
+rule paid_from_credit then every sent ( out.value + new.credit <= credit ) and sends once
+rule worker_says_so when new.charged != charged then message charge and new.charged = charged + charge.amount and new.credit + charge.amount = credit
+rule credit_is_paid_for then new.credit <= credit + msg.value
+rule credit_falls_by_the_two when new.credit < credit then sender = client or sender = worker

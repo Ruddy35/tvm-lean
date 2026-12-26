@@ -9,8 +9,7 @@ def execTupleOpQtlen (op : TupleInstr) (next : VM Unit) : VM Unit := do
       let v ← VM.pop
       match v with
       | .tuple items =>
-          if items.size > 255 then
-            throw .typeChk
+          -- C++ `pop_chk().as_tuple()`: a tuple of any length (tupleops.cpp:273-279)
           VM.pushSmallInt (Int.ofNat items.size)
       | _ =>
           VM.pushSmallInt (-1)

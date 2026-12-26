@@ -489,7 +489,7 @@ theorem execInstrDictDictGetMinMax_WF : FamilyWF execInstrDictDictGetMinMax := b
       intro ⟨hval, hout⟩
       unfold jp
       refine VM.Keeps.bind (DictWF.registerLoads _) fun _ _ => ?_
-      dict_jp
+      refine VM.Keeps.bind (VM.Keeps.ofWF (VM.chargeDictSetCreates_spec _ _ _)) fun _ _ => ?_
       dict_jp
       dict_jp
       dict_jp
