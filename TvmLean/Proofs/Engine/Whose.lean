@@ -1,4 +1,5 @@
 import TvmLean.Proofs.Engine.RulesMsg
+import TvmLean.Proofs.Engine.Facts
 import TvmLean.Proofs.Engine.Contexts
 import TvmLean.Proofs.Engine.Search
 import TvmLean.Proofs.Check.Standard
@@ -230,6 +231,13 @@ theorem isSigner {p q : Nat} {sig : SigPlace} {h : Nat} {b : BitString} (hk : e.
     rfl
   rw [this]; exact hs
 
+theorem signedHash {sig : SigPlace} {h key : Nat} {b : BitString} (hh : cellHash (sig.cell e.body) = h) (hb : sig.bits e.body = b)
+    (hs : chkSignU e.gv h key b = true) : (Signed.hash sig).By e key := by subst hh hb; exact hs
+
+theorem signedOf {q key : Nat} {d b : BitString}
+    (hd : (e.body.advanceBits (q + 512)).readBits ((e.body.advanceBits (q + 512)).bitsRemaining / 8 * 8) = d) (hb : (e.body.advanceBits q).readBits 512 = b)
+    (hs : chkSignS e.gv d key b = true) : (Signed.bits q).By e key := by subst hd hb; exact hs
+
 /-- Bits cut out of a cell as a slice of their own, then read whole. -/
 theorem read_cut (c : Cell) (p q q' n : Nat) : Slice.readBits ⟨c, p, q⟩ n = Slice.readBits ⟨Slice.prefixCell ⟨c, p, q⟩ ⟨c, p + n, q'⟩, 0, 0⟩ n := by
   simp only [Slice.readBits, Slice.prefixCell, Cell.mkOrdinary, Array.extract_extract, Nat.add_zero, Nat.zero_add]
@@ -266,6 +274,13 @@ structure Reached where
   pf : Expr
 
 def Reached.list (f : Reached) : Expr := toExpr f.parts.toList
+
+/-- The number a closed term of `Nat` is. -/
+def natOf? (e : Expr) : MetaM (Option Nat) := do
+  if let some n := e.nat? then return some n
+  if e.hasFVar || e.hasMVar || heavy e then return none
+  let .lit (.natVal n) ← kwhnf e | return none
+  return some n
 
 /-- A hypothesis of this type. -/
 def hyp? (ty : Expr) : MetaM (Option Expr) := do
@@ -316,7 +331,7 @@ def atPos (c p : Expr) : (fuel : Nat) → MetaM (Option Reached)
     | (``Slice.bitPos, #[s]) => return (← atSlice c s fuel).map fun f => { f with pf := mkProj ``And 1 f.pf }
     | (``HAdd.hAdd, #[_, _, _, _, a, b]) =>
       let some f ← atPos c a fuel | return none
-      if let some k := b.nat? then return some (more f a k)
+      if let some k ← natOf? b then return some (more f a k)
       let (``HMul.hMul, #[_, _, _, _, g, _]) := b.getAppFnArgs | return none
       let (``gramsLen, #[d, q, r]) := g.getAppFnArgs | return none
       let some hd ← cellIs c d fuel | return none
@@ -353,6 +368,15 @@ def atSlice (c s : Expr) : (fuel : Nat) → MetaM (Option Reached)
 
 end
 
+/-- Of a signature checked, what is the message's: `sg` what is signed (`Tx.Signed`, written out), `hk` that the message is an external or an internal one,
+`good key h` the proof of `sg.By e key`, `h : chkSign.. = true` of the run, `key` its key. Of a hash also its place, the proofs that it is that of the cell
+signed and that the bits are the signature (`isSigner`). -/
+structure SignedPart where
+  sg : Expr
+  hk : Expr
+  good : (key h : Expr) → Expr
+  hash? : Option (Expr × Expr × Expr) := none
+
 /-- The environment and the data a condition is about, and the hypothesis on the header of the message. -/
 structure About where
   e : Expr
@@ -361,6 +385,13 @@ structure About where
   header? : Option (Expr × Expr × Expr)
   /-- Who the message is of if the sender's address `x` (`x = info.src`) is `y`, an address that was computed: `siblingOf` (Siblings.lean). -/
   sibling : (x y hx h : Expr) → MetaM (Option (Expr × Expr)) := fun _ _ _ _ => return none
+  /-- Who the message is of by an equality `h : ty` of integers: an account named by its number (`accountBy`, Named.lean). -/
+  account : (h ty : Expr) → MetaM (Array (Expr × Expr)) := fun _ _ => return #[]
+  /-- Who the message is of by a value the run found in a dictionary (`IsValueOf`, `IsRefOf`: `h ty`): one of a list (`listedBy`, Named.lean). -/
+  listed : (h ty : Expr) → MetaM (Array (Expr × Expr)) := fun _ _ => return #[]
+  /-- Who the message is of if it is signed with the key `key`, the 256 bits of the slice `ks` (`h`: the signature is good; the rest: `SignedPart`):
+  `keyBy` (Named.lean). -/
+  keyed : (ks key h : Expr) → SignedPart → MetaM (Array (Expr × Expr)) := fun _ _ _ _ => return #[]
 
 /-- An address cut out of a slice: the slice, and the version. -/
 def cut? (x : Expr) : Option (Expr × Expr) := do
@@ -474,104 +505,147 @@ def opBitsBy (A : About) (h ty : Expr) : MetaM (Option (Nat × Expr)) := do
 
 deriving instance ToExpr for SigPlace
 
-/-- Of a signature checked: the key's place in the data, the places of the signature and of what is signed in the body. -/
-def signerBy (A : About) (hash key sig h : Expr) : MetaM (Array (Expr × Expr)) := do
-  let nat (e : Expr) : Expr := match e.getAppFnArgs with
-    | (``Int.toNat, #[i]) => match i.getAppFnArgs with | (``Int.ofNat, #[n]) => n | (``Nat.cast, #[_, _, n]) => n | _ => e
-    | _ => e
-  let key := nat key
-  let hash := nat hash
-  let (``bitsToNat, #[kb]) := key.getAppFnArgs | return #[]
-  let (``Slice.readBits, #[ks, kn]) := kb.getAppFnArgs | return #[]
-  let (``Slice.mk, #[d, p, q]) := ks.getAppFnArgs | return #[]
-  unless kn.nat? == some 256 && d == A.old do return #[]
-  let some f ← atPos A.old p 1000 | return #[]
-  let body ← whnfR (A.e.getArg! 4)
-  -- the signature: `k` bits into the body
-  let (``Slice.readBits, #[s, n512]) := sig.getAppFnArgs | return #[]
-  let some (sig₀, hcut?) ← (do
-    let (``Slice.mk, #[c, _, _]) := s.getAppFnArgs | return none
-    if let (``Cell.mkOrdinary, #[x, rs]) := c.getAppFnArgs then
-      if let (``Slice.readBits, #[t, n]) := x.getAppFnArgs then
-        if n == n512 then
-          let ty ← mkEq x sig
-          let pf := mkAppN (mkConst ``read_own) #[t, n, rs]
-          let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) (← inferType pf) ty | return none
-          return some (x, some (mkExpectedPropHint pf ty))
-    let (``Slice.prefixCell, #[t, r]) := c.getAppFnArgs | return some (sig, none)
-    let (``Slice.mk, #[c, p, q]) := t.getAppFnArgs | return none
-    let (``Slice.mk, #[_, _, q']) := r.getAppFnArgs | return none
-    let whole := mkApp2 (mkConst ``Slice.readBits) t n512
-    let pf := mkAppN (mkConst ``read_cut) #[c, p, q, q', n512]
-    let ty ← mkEq whole sig
-    let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) (← inferType pf) ty | return none
-    return some (whole, some (mkExpectedPropHint pf ty)) : MetaM (Option (Expr × Option Expr))) | return #[]
-  let (``Slice.readBits, #[s, _]) := sig₀.getAppFnArgs | return #[]
-  let (``Slice.mk, #[c, sp, _]) := s.getAppFnArgs | return #[]
-  unless c == mkApp (mkConst ``Slice.cell) body do return #[]
-  -- (`none`: the last bits, after so many as are left but 512)
-  let at? := bitsIn sp body
-  let kinds := #[``MsgKind.external, ``MsgKind.internal]
+/-- The natural number an argument that is an integer is made of. -/
+def natArg (e : Expr) : Expr := match e.getAppFnArgs with
+  | (``Int.toNat, #[i]) => match i.getAppFnArgs with | (``Int.ofNat, #[n]) => n | (``Nat.cast, #[_, _, n]) => n | _ => e
+  | _ => e
+
+/-- How many bits into the slice `body` the position `p` is. -/
+def bitsIn (p body : Expr) : (fuel : Nat := 100) → MetaM (Option Nat)
+  | 0 => return none
+  | fuel + 1 => do
+    if p == mkApp (mkConst ``Slice.bitPos) body then return some 0
+    let (``HAdd.hAdd, #[_, _, _, _, a, b]) := p.getAppFnArgs | return none
+    let some x ← bitsIn a body fuel | return none
+    return (← natOf? b).map (x + ·)
+
+/-- The bits of a signature as those of the body: `sig₀`, read of it, and the proof of `sig₀ = sig` if the run cut them out before. -/
+def sigCut (sig : Expr) : MetaM (Option (Expr × Option Expr)) := do
+  let (``Slice.readBits, #[s, n512]) := sig.getAppFnArgs | return none
+  let (``Slice.mk, #[c, _, _]) := s.getAppFnArgs | return none
+  if let (``Cell.mkOrdinary, #[x, rs]) := c.getAppFnArgs then
+    if let (``Slice.readBits, #[t, n]) := x.getAppFnArgs then
+      if n == n512 then
+        let ty ← mkEq x sig
+        let pf := mkAppN (mkConst ``read_own) #[t, n, rs]
+        let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) (← inferType pf) ty | return none
+        return some (x, some (mkExpectedPropHint pf ty))
+  let (``Slice.prefixCell, #[t, r]) := c.getAppFnArgs | return some (sig, none)
+  let (``Slice.mk, #[c, p, q]) := t.getAppFnArgs | return none
+  let (``Slice.mk, #[_, _, q']) := r.getAppFnArgs | return none
+  let whole := mkApp2 (mkConst ``Slice.readBits) t n512
+  let pf := mkAppN (mkConst ``read_cut) #[c, p, q, q', n512]
+  let ty ← mkEq whole sig
+  let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) (← inferType pf) ty | return none
+  return some (whole, some (mkExpectedPropHint pf ty))
+
+/-- `x = y` by the kernel's look at both. -/
+def sameBits (x y : Expr) : MetaM (Option Expr) := do
+  let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) x y | return none
+  return some (mkExpectedPropHint (← mkEqRefl y) (← mkEq x y))
+
+/-- That the message is an external or an internal one. -/
+def isMessage (A : About) : MetaM (Option Expr) := do
   let kind := A.e.getArg! 0
-  unless kinds.any kind.isConstOf do return #[]
   let is (n : Name) : MetaM Expr := mkEq (mkApp (mkConst ``Env.kind) A.e) (mkConst n)
-  let hk ← if kind.isConstOf ``MsgKind.external then
-      pure (mkApp3 (mkConst ``Or.inl) (← is ``MsgKind.external) (← is ``MsgKind.internal) (← mkEqRefl kind))
-    else pure (mkApp3 (mkConst ``Or.inr) (← is ``MsgKind.external) (← is ``MsgKind.internal) (← mkEqRefl kind))
-  let same (x y : Expr) : MetaM (Option Expr) := do
-    let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) x y | return none
-    return some (mkExpectedPropHint (← mkEqRefl y) (← mkEq x y))
+  if kind.isConstOf ``MsgKind.external then return some (mkApp3 (mkConst ``Or.inl) (← is ``MsgKind.external) (← is ``MsgKind.internal) (← mkEqRefl kind))
+  if kind.isConstOf ``MsgKind.internal then return some (mkApp3 (mkConst ``Or.inr) (← is ``MsgKind.external) (← is ``MsgKind.internal) (← mkEqRefl kind))
+  return none
+
+/-- Of a signature of the hash `hash`: its place in the body and that of the cell that is signed. -/
+def signedPart (A : About) (hash sig : Expr) : MetaM (Option SignedPart) := do
+  let body ← whnfR (A.e.getArg! 4)
+  let some (sig₀, hcut?) ← sigCut sig | return none
+  let (``Slice.readBits, #[s, _]) := sig₀.getAppFnArgs | return none
+  let (``Slice.mk, #[c, sp, _]) := s.getAppFnArgs | return none
+  let bodyCell := mkApp (mkConst ``Slice.cell) body
+  unless c == bodyCell do return none
+  -- (`none`: the last bits, after so many as are left but 512)
+  let at? ← bitsIn sp body
+  let some hk ← isMessage A | return none
   let body' := mkApp (mkConst ``Env.body) A.e
   -- what is signed, by its form: a comparison of other cells would evaluate their hashes
-  let (``cellHash, #[C]) := hash.getAppFnArgs | return #[]
+  let (``cellHash, #[C]) := hash.getAppFnArgs | return none
   let (C, stored?) ← (do
     if let (``Builder.finalize, #[b]) := C.getAppFnArgs then if let (``storeSlice, #[b, t]) := b.getAppFnArgs then
       if b.isConstOf ``Builder.empty then return (mkApp (mkConst ``Slice.toCellRemaining) t, some (mkApp (mkConst ``stored_all) t))
     if let (``Slice.toCellRemaining, #[t]) := C.getAppFnArgs then if let (``Slice.mk, #[c, p, q]) := t.getAppFnArgs then
       if let (``Cell.mkOrdinary, #[b, rs]) := c.getAppFnArgs then if p.nat? == some 0 && q.nat? == some 0 then return (c, some (mkApp2 (mkConst ``whole_ordinary) b rs))
     return (C, none) : MetaM (Expr × Option Expr))
-  let place? : Option SigPlace := match C.getAppFnArgs with
-    | (``Slice.toCellRemaining, #[t]) => do
-      let (``Slice.mk, #[c, p, _]) := t.getAppFnArgs | none
-      let at' ← at?
-      guard (c == mkApp (mkConst ``Slice.cell) body && bitsIn p body == some (at' + 512))
-      return .after at'
-    | (``getElem!, a) => do
-      let xs ← a[6]?
-      guard (xs == mkApp (mkConst ``Cell.refs) (mkApp (mkConst ``Slice.cell) body))
-      let i ← a[7]?
+  let place? : Option SigPlace ← (do match C.getAppFnArgs with
+    | (``Slice.toCellRemaining, #[t]) =>
+      let (``Slice.mk, #[c, p, _]) := t.getAppFnArgs | return none
+      let some at' := at? | return none
+      unless c == bodyCell && (← bitsIn p body) == some (at' + 512) do return none
+      return some (.after at')
+    | (``getElem!, a) =>
+      let some i := a[7]? | return none
+      let some at' := at? | return none
+      unless a[6]? == some (mkApp (mkConst ``Cell.refs) bodyCell) do return none
       let r := mkApp (mkConst ``Slice.refPos) body
-      let at' ← at?
-      if i == r then return .ref at' 0
-      let (``HAdd.hAdd, #[_, _, _, _, b, k]) := i.getAppFnArgs | none
-      guard (b == r)
-      return .ref at' (← k.nat?)
-    | (``Cell.mkOrdinary, #[b, _]) => do
-      let (``Slice.readBits, #[t, _]) := b.getAppFnArgs | none
-      let (``Slice.mk, #[c, _, _]) := t.getAppFnArgs | none
-      guard (c == mkApp (mkConst ``Slice.cell) body)
-      return .last
-    | _ => none
-  let some place := place? | return #[]
-  do
-    let sp := toExpr place
-    let some hb ← same (mkApp2 (mkConst ``SigPlace.bits) body' sp) sig₀ | return #[]
-    let hb ← match hcut? with | some h => mkEqTrans hb h | none => pure hb
-    let some hc ← same (mkApp2 (mkConst ``SigPlace.cell) body' sp) C | return #[]
-    let hc ← match stored? with | some e => mkEqTrans hc (← mkEqSymm e) | none => pure hc
-    let hh ← mkCongrArg (mkConst ``cellHash) hc
-    let w := mkApp2 (mkConst ``Who.signer) (toExpr (Place.mk f.parts.toList (.bits 256))) sp
-    let gv ← whnfR (A.e.getArg! (A.e.getAppNumArgs - 1))
-    let ty ← mkEq (mkApp4 (mkConst ``chkSignU) gv hash key sig) (mkConst ``Bool.true)
-    let pf := mkAppN (mkConst ``isSigner) #[A.old, f.list, A.e, p, q, sp, hash, sig, hk, f.pf, mkExpectedPropHint h ty, hh, hb]
-    return #[(w, pf)]
-where
-  bitsIn (p body : Expr) : (fuel : Nat := 100) → Option Nat
-    | 0 => none
-    | fuel + 1 => do
-      if p == mkApp (mkConst ``Slice.bitPos) body then return 0
-      let (``HAdd.hAdd, #[_, _, _, _, a, b]) := p.getAppFnArgs | none
-      return (← bitsIn a body fuel) + (← b.nat?)
+      if i == r then return some (.ref at' 0)
+      let (``HAdd.hAdd, #[_, _, _, _, b, k]) := i.getAppFnArgs | return none
+      return if b == r then k.nat?.map (.ref at' ·) else none
+    | (``Cell.mkOrdinary, #[b, _]) =>
+      let (``Slice.readBits, #[t, _]) := b.getAppFnArgs | return none
+      let (``Slice.mk, #[c, _, _]) := t.getAppFnArgs | return none
+      return if c == bodyCell then some .last else none
+    | _ => return none : MetaM (Option SigPlace))
+  let some place := place? | return none
+  let sp := toExpr place
+  let some hb ← sameBits (mkApp2 (mkConst ``SigPlace.bits) body' sp) sig₀ | return none
+  let hb ← match hcut? with | some h => mkEqTrans hb h | none => pure hb
+  let some hc ← sameBits (mkApp2 (mkConst ``SigPlace.cell) body' sp) C | return none
+  let hc ← match stored? with | some e => mkEqTrans hc (← mkEqSymm e) | none => pure hc
+  let hh ← mkCongrArg (mkConst ``cellHash) hc
+  return some { sg := mkApp (mkConst ``Signed.hash) sp, hk, hash? := some (sp, hh, hb),
+                good := fun key h => mkAppN (mkConst ``signedHash) #[A.e, sp, hash, key, sig, hh, hb, h] }
+
+/-- Of a signature of the bits `bits`: those of the body after the signature. -/
+def signedBits (A : About) (bits sig : Expr) : MetaM (Option SignedPart) := do
+  let body ← whnfR (A.e.getArg! 4)
+  let some (sig₀, hcut?) ← sigCut sig | return none
+  let (``Slice.readBits, #[s, _]) := sig₀.getAppFnArgs | return none
+  let (``Slice.mk, #[c, sp, _]) := s.getAppFnArgs | return none
+  let (``Slice.readBits, #[t, _]) := bits.getAppFnArgs | return none
+  let (``Slice.mk, #[c', p, _]) := t.getAppFnArgs | return none
+  let bodyCell := mkApp (mkConst ``Slice.cell) body
+  unless c == bodyCell && c' == bodyCell do return none
+  let some q ← bitsIn sp body | return none
+  unless (← bitsIn p body) == some (q + 512) do return none
+  let some hk ← isMessage A | return none
+  let sg := mkApp (mkConst ``Signed.bits) (toExpr q)
+  let rest := mkApp2 (mkConst ``Slice.advanceBits) (mkApp (mkConst ``Env.body) A.e) (toExpr (q + 512))
+  let some hd ← sameBits (mkApp2 (mkConst ``Slice.readBits) rest (← mkAppM ``HMul.hMul #[← mkAppM ``HDiv.hDiv #[mkApp (mkConst ``Slice.bitsRemaining) rest, toExpr 8], toExpr 8]))
+    bits | return none
+  let some hb ← sameBits (mkApp2 (mkConst ``Slice.readBits) (mkApp2 (mkConst ``Slice.advanceBits) (mkApp (mkConst ``Env.body) A.e) (toExpr q)) (toExpr 512)) sig₀ | return none
+  let hb ← match hcut? with | some h => mkEqTrans hb h | none => pure hb
+  return some { sg, hk, good := fun key h => mkAppN (mkConst ``signedOf) #[A.e, toExpr q, key, bits, sig, hd, hb, h] }
+
+/-- Of a signature checked (`s`), whose key it is, by its place: in the data, or `About.keyed`. `h ty`: that it is good. -/
+def signerBy (A : About) (s : SignedPart) (key h : Expr) (ty : Expr → Expr) : MetaM (Array (Expr × Expr)) := do
+  let key := natArg key
+  let (``bitsToNat, #[kb]) := key.getAppFnArgs | return #[]
+  let (``Slice.readBits, #[ks, kn]) := kb.getAppFnArgs | return #[]
+  let (``Slice.mk, #[d, p, q]) := ks.getAppFnArgs | return #[]
+  unless kn.nat? == some 256 do return #[]
+  let h := mkExpectedPropHint h (← mkEq (ty key) (mkConst ``Bool.true))
+  let some (sp, hh, hb) := (if d == A.old then s.hash? else none) | return ← A.keyed ks key h s
+  let some f ← atPos A.old p 1000 | return #[]
+  return #[(mkApp2 (mkConst ``Who.signer) (toExpr (Place.mk f.parts.toList (.bits 256))) sp,
+    mkAppN (mkConst ``isSigner) #[A.old, f.list, A.e, p, q, sp, (ty key).getArg! 1, (ty key).getArg! 3, s.hk, f.pf, h, hh, hb])]
+
+/-- Whose the signature `x = true` (`h`) is. -/
+def signedBy (A : About) (x h : Expr) : MetaM (Array (Expr × Expr)) := do
+  let gv ← whnfR (A.e.getArg! (A.e.getAppNumArgs - 1))
+  let (key, sig) := (x.getArg! 2, x.getArg! 3)
+  if x.isAppOf ``chkSignU then
+    let hash := natArg (x.getArg! 1)
+    let some s ← signedPart A hash sig | return #[]
+    signerBy A s key h fun key => mkApp4 (mkConst ``chkSignU) gv hash key sig
+  else
+    let some s ← signedBits A (x.getArg! 1) sig | return #[]
+    signerBy A s key h fun key => mkApp4 (mkConst ``chkSignS) gv (x.getArg! 1) key sig
 
 /-- Whether `x ≤ y` says that the slice `body` has no bits left. -/
 def emptyBody? (body x y : Expr) : Bool :=
@@ -590,22 +664,113 @@ def pushNot? (ty : Expr) : Option (Expr × (Expr → Expr)) :=
     | (``Not, #[q]) => some (q, mkApp2 (mkConst ``not_not_of) q)
     | (``And, #[p, q]) => some (mkOr (mkNot p) (mkNot q), mkApp3 (mkConst ``not_and_of) p q)
     | (``Or, #[p, q]) => some (mkAnd (mkNot p) (mkNot q), mkApp3 (mkConst ``not_or_of) p q)
+    | (``Ne, #[ty, a, b]) =>
+      let eq := mkApp3 (mkConst ``Eq p.getAppFn.constLevels!) ty a b
+      some (eq, mkApp2 (mkConst ``not_not_of) eq)
     | _ => none
   | _ => none
+
+theorem fits_bits (b : BitVec 257) : Fits b.toInt := by
+  have h1 := b.toInt_lt; have h2 := b.le_toInt
+  unfold Fits; simp only [Nat.add_one_sub_one] at h1 h2; omega
+
+theorem fits_flag {p : Prop} [Decidable p] : Fits (if p then (-1 : Int) else 0) := by unfold Fits; split <;> omega
+
+theorem ofInt_zero {x : Int} (hx : Fits x) (h : BitVec.ofInt 257 x = 0) : x = 0 := by
+  have h := congrArg BitVec.toInt h
+  rw [BitVec.toInt_ofInt, Int.bmod_eq_of_le (by unfold Fits at hx; omega) (by unfold Fits at hx; omega)] at h
+  exact h
+
+/-- Neither of two numbers whose bits together are none is another than 0 (`(wc + 1) | (account != named)`). -/
+theorem or_zero {x y : Int} (h : (BitVec.ofInt 257 x ||| BitVec.ofInt 257 y).toInt = 0) (hx : Fits x) (hy : Fits y) : x = 0 ∧ y = 0 := by
+  have h : (BitVec.ofInt 257 x ||| BitVec.ofInt 257 y) = 0 := BitVec.eq_of_toInt_eq (by rw [h]; rfl)
+  obtain ⟨h1, h2⟩ := BitVec.or_eq_zero_iff.mp h
+  exact ⟨ofInt_zero hx h1, ofInt_zero hy h2⟩
+
+theorem and_ne {x y : Int} (h : (BitVec.ofInt 257 x &&& BitVec.ofInt 257 y).toInt ≠ 0) : x ≠ 0 ∧ y ≠ 0 := by
+  constructor <;> (rintro rfl; exact h (by simp))
+
+theorem flag_zero {p : Prop} [Decidable p] (h : (if p then (-1 : Int) else 0) = 0) : ¬p := by
+  intro hp; rw [if_pos hp] at h; cases h
+
+theorem flag_ne {p : Prop} [Decidable p] (h : (if p then (-1 : Int) else 0) ≠ 0) : p := by
+  by_cases hp : p
+  · exact hp
+  · exact absurd (if_neg hp) h
+
+/-- The parts of a condition on bits: `x ||| y = 0`, `x &&& y ≠ 0` of two numbers, of a truth value that it is one: what follows, and the theorem. -/
+def bitsForm? (ty : Expr) : Option (Expr × Name × Array Expr) := do
+  let (eq, a, b) ← match ty.getAppFnArgs with
+    | (``Eq, #[_, a, b]) => some (true, a, b)
+    | (``Ne, #[_, a, b]) => some (false, a, b)
+    | _ => none
+  guard (b.int? == some 0)
+  let is0 (x : Expr) : Expr := mkApp3 (mkConst (if eq then ``Eq else ``Ne) [1]) (mkConst ``Int) x b
+  match a.getAppFnArgs with
+  | (``ite, #[_, p, i, m, z]) =>
+    guard (m.int? == some (-1) && z.int? == some 0)
+    return if eq then (mkNot p, ``flag_zero, #[p, i]) else (p, ``flag_ne, #[p, i])
+  | (``BitVec.toInt, #[_, c]) =>
+    let (f, l, r) ← match c.getAppFnArgs with
+      | (``HOr.hOr, #[_, _, _, _, l, r]) => some (true, l, r)
+      | (``HAnd.hAnd, #[_, _, _, _, l, r]) => some (false, l, r)
+      | _ => none
+    guard (f == eq && l.isAppOfArity ``BitVec.ofInt 2 && r.isAppOfArity ``BitVec.ofInt 2)
+    let (x, y) := (l.appArg!, r.appArg!)
+    return (mkAnd (is0 x) (is0 y), if eq then ``or_zero else ``and_ne, #[x, y])
+  | _ => none
+
+/-- A proof of `Fits x`: a hypothesis, or by the form of `x`. -/
+def fits? (x : Expr) : MetaM (Option Expr) := do
+  if let some h ← hyp? (mkApp (mkConst ``Fits) x) then return some h
+  match x.getAppFnArgs with
+  | (``ite, #[_, p, i, _, _]) => return some (mkExpectedPropHint (mkApp2 (mkConst ``fits_flag) p i) (mkApp (mkConst ``Fits) x))
+  | (``BitVec.toInt, #[_, b]) => return some (mkApp (mkConst ``fits_bits) b)
+  | _ => return none
+
+/-- What follows from the condition `h : ty` by its form alone, one step, with the proof: a negation inside, a condition on bits taken apart. -/
+def push? (h ty : Expr) : MetaM (Option (Expr × Expr)) := do
+  if let some (ty', f) := pushNot? ty then return some (ty', f h)
+  let some (ty', lem, args) := bitsForm? ty | return none
+  let pf := mkAppN (mkConst lem) args
+  let h := mkExpectedPropHint h ty
+  if lem != ``or_zero then return some (ty', mkApp pf h)
+  let some f ← fits? args[0]! | return none
+  let some g ← fits? args[1]! | return none
+  return some (ty', mkApp3 pf h f g)
+
+/-- The flag of a message that came back: by `h : ty`, `ty` says that something is not 0. -/
+def bouncedBy (A : About) (h ty : Expr) : MetaM (Array (Expr × Expr)) := do
+    let (``Ne, #[_, x, _]) := ty.getAppFnArgs | return #[]
+    unless (A.e.getArg! 0).isConstOf ``MsgKind.internal do return #[]
+    let some (msg, _, hhdr) := A.header? | return #[]
+    let some v := x.find? fun e => e.isAppOfArity ``bitsToNat 1 | return #[]
+    let (``Slice.readBits, #[s, _]) := v.appArg!.getAppFnArgs | return #[]
+    let (``Slice.mk, #[_, _, k]) := s.getAppFnArgs | return #[]
+    let pf := mkAppN (mkConst ``isBounced) #[msg, A.old, A.e, k, ← isInternal A.e, hhdr]
+    let .forallE _ d _ _ ← whnfR (← inferType pf) | return #[]
+    let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) d ty | return #[]
+    return #[(mkConst ``Who.bounced, mkApp pf h)]
 
 /-- Who the message is of by the condition `h : ty`: each with the proof of `Who.Is`. -/
 def whoseBy (A : About) (h ty : Expr) : (fuel : Nat := 20) → MetaM (Array (Expr × Expr))
   | 0 => return #[]
   | fuel + 1 => do
   let is (w pf : Expr) : Array (Expr × Expr) := #[(w, pf)]
-  if let some (ty', f) := pushNot? ty then return ← whoseBy A (f h) ty' fuel
+  if ty.isAppOfArity ``Who.Is 3 then return if ty.getArg! 0 == A.e && ty.getArg! 1 == A.old then is ty.appArg! h else #[]
+  if ty.isAppOf ``IsValueOf || ty.isAppOf ``IsRefOf then return ← A.listed h ty
+  let back ← bouncedBy A h ty
+  unless back.isEmpty do return back
+  if let some (ty', h') ← push? h ty then return ← whoseBy A h' ty' fuel
   if (A.e.getArg! 0).isConstOf ``MsgKind.internal then if let some (n, pf) ← opBitsBy A h ty then
     return is (mkApp (mkConst ``Who.op) (toExpr n)) pf
   match ty.getAppFnArgs with
   | (``Eq, #[_, x, y]) =>
-    if y.isConstOf ``Bool.true && x.isAppOfArity ``chkSignU 4 then return ← signerBy A (x.getArg! 1) (x.getArg! 2) (x.getArg! 3) h
+    if y.isConstOf ``Bool.true && (x.isAppOfArity ``chkSignU 4 || x.isAppOfArity ``chkSignS 4) then return ← signedBy A x h
     if y.isConstOf ``Bool.true && x.isAppOfArity ``BEq.beq 4 then return ← senderBy A (x.getArg! 2) (x.getArg! 3) h
     unless (A.e.getArg! 0).isConstOf ``MsgKind.internal do return #[]
+    let named ← A.account h ty
+    unless named.isEmpty do return named
     let (``Int.ofNat, #[v]) := x.getAppFnArgs | return #[]
     let some n := y.int? | return #[]
     unless v.isAppOfArity ``bitsToNat 1 && n ≥ 0 do return #[]
@@ -626,23 +791,21 @@ def whoseBy (A : About) (h ty : Expr) : (fuel : Nat := 20) → MetaM (Array (Exp
     let body ← whnfR (A.e.getArg! 4)
     let h := mkExpectedPropHint h (← mkLe x (mkApp (mkConst ``Slice.bitPos) body))
     return is (mkApp (mkConst ``Who.op) (toExpr 0)) (mkAppN (mkConst ``isEmpty) #[A.old, A.e, body, ← isInternal A.e, ← mkEqRefl body, h])
-  | (``Ne, #[_, x, _]) =>
-    let some (msg, _, hhdr) := A.header? | return #[]
-    let some v := x.find? fun e => e.isAppOfArity ``bitsToNat 1 | return #[]
-    let (``Slice.readBits, #[s, _]) := v.appArg!.getAppFnArgs | return #[]
-    let (``Slice.mk, #[_, _, k]) := s.getAppFnArgs | return #[]
-    let pf := mkAppN (mkConst ``isBounced) #[msg, A.old, A.e, k, ← isInternal A.e, hhdr]
-    let .forallE _ d _ _ ← whnfR (← inferType pf) | return #[]
-    let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) d ty | return #[]
-    return is (mkConst ``Who.bounced) (mkApp pf h)
   | _ => return #[]
+
+/-- The sides of a disjunction, if the condition `h : ty` is one by its form. -/
+def orOf? (h ty : Expr) : (fuel : Nat := 20) → MetaM (Option (Expr × Expr))
+  | 0 => return none
+  | fuel + 1 => do
+    if let (``Or, #[p, q]) := ty.getAppFnArgs then return some (p, q)
+    let some (ty', h') ← push? h ty | return none
+    orOf? h' ty' fuel
 
 /-- Who the message is of by a condition `p ∨ q ∨ ..`: for each side those it may be of, if every side says one. -/
 def eitherOf (A : About) (ty : Expr) : (fuel : Nat := 20) → MetaM (Option (Array (Array Expr)))
   | 0 => return none
   | fuel + 1 => do
-    if let some (ty', _) := pushNot? ty then return ← eitherOf A ty' fuel
-    if let (``Or, #[p, q]) := ty.getAppFnArgs then
+    if let some (p, q) ← withLocalDeclD `h ty fun h => orOf? h ty then
       let some a ← eitherOf A p fuel | return none
       let some b ← eitherOf A q fuel | return none
       return some (a ++ b)
@@ -661,7 +824,10 @@ def memberOf (w who : Expr) : (fuel : Nat := 1000) → Option Expr
 def authorisedBy (A : About) (who h ty : Expr) : (fuel : Nat := 20) → MetaM (Option Expr)
   | 0 => return none
   | fuel + 1 => do
-    if let some (ty', f) := pushNot? ty then return ← authorisedBy A who (f h) ty' fuel
+    if (pushNot? ty).isNone then
+      for (w, pf) in ← bouncedBy A h ty do
+        if let some m := memberOf w who then return some (mkAppN (mkConst ``authorised_of) #[A.old, A.e, who, w, m, pf])
+    if let some (ty', h') ← push? h ty then return ← authorisedBy A who h' ty' fuel
     match ty.getAppFnArgs with
     | (``Or, #[p, q]) =>
       let side (p : Expr) : MetaM (Option Expr) := withLocalDeclD `h p fun x => do (← authorisedBy A who x p fuel).mapM (mkLambdaFVars #[x] ·)
@@ -732,6 +898,25 @@ def initPartsJson (l : Expr) : (fuel : Nat := 200) → Option (List Json)
       return j :: (← initPartsJson l fuel)
     | _ => none
 
+/-- A cell for the log: the references that lead to it, the parameter of the configuration they start from. -/
+def whereJson (w : Expr) : Option (List (String × Json)) := do
+  match w.getAppFnArgs with
+  | (``Where.data, #[path]) => return [("path", toJson (← natsOf path))]
+  | (``Where.config, #[i, path]) => return [("param", toJson (← i.nat?)), ("path", toJson (← natsOf path))]
+  | _ => none
+
+def sigPlaceOf (s : Expr) : Option SigPlace := match s.getAppFnArgs with
+  | (``SigPlace.after, #[q]) => SigPlace.after <$> q.nat?
+  | (``SigPlace.ref, #[q, i]) => SigPlace.ref <$> q.nat? <*> i.nat?
+  | (``SigPlace.last, _) => some .last
+  | _ => none
+
+/-- What is signed, for the log: a place (`sigJson`), or the bits after so many. -/
+def signedJson (s : Expr) : Option Json := match s.getAppFnArgs with
+  | (``Signed.hash, #[p]) => sigJson <$> sigPlaceOf p
+  | (``Signed.bits, #[q]) => (q.nat?).map fun q => Json.mkObj [("bits", toJson q)]
+  | _ => none
+
 /-- The references of its data (`InitCells`): any (`null`), a reference of a cell of the data, a cell by what is in it; `free`: of the rest nothing is said. -/
 def initCellsJson (t : Expr) : (fuel : Nat := 100) → Option (List Json)
   | 0 => none
@@ -745,6 +930,13 @@ def initCellsJson (t : Expr) : (fuel : Nat := 100) → Option (List Json)
       return Json.mkObj [("parts", Json.arr (← initPartsJson parts).toArray), ("refs", Json.arr (← initCellsJson refs fuel).toArray)] :: (← initCellsJson t fuel)
     | _ => none
 
+/-- What is said of a workchain, for the log: nothing, its number, that of the contract. -/
+def chainJson (c : Expr) : Option Json := match c.getAppFnArgs with
+  | (``Chain.any, _) => some Json.null
+  | (``Chain.num, #[n]) => n.int?.map toJson
+  | (``Chain.mine, _) => some "mine"
+  | _ => none
+
 /-- `w` for the log. -/
 def whoJson (w : Expr) : Option Json := do
   match w.getAppFnArgs with
@@ -754,12 +946,21 @@ def whoJson (w : Expr) : Option Json := do
     return Json.mkObj [("path", toJson l), ("sender", placeJson (← placeOf p))]
   | (``Who.signer, #[p, s]) =>
     let after ← partsOf (p.getArg! 0)
-    let sig : SigPlace ← match s.getAppFnArgs with
-      | (``SigPlace.after, #[q]) => SigPlace.after <$> q.nat?
-      | (``SigPlace.ref, #[q, i]) => SigPlace.ref <$> q.nat? <*> i.nat?
-      | (``SigPlace.last, _) => some .last
+    return Json.mkObj [("key", placeJson ⟨after, .bits 256⟩), ("sig", sigJson (← sigPlaceOf s))]
+  | (``Who.account, #[w, p, wc]) =>
+    let wc ← chainJson wc
+    return Json.mkObj [("account", Json.mkObj ((← whereJson w) ++ [("place", placeJson (← placeOf p)), ("wc", wc)]))]
+  | (``Who.listedIn, #[w, p, r, k]) =>
+    let (k, wc) ← match k.getAppFnArgs with
+      | (``ListKey.address, _) => some ("address", Json.null)
+      | (``ListKey.both, _) => some ("both", Json.null)
+      | (``ListKey.account, #[c]) => (chainJson c).map ("account", ·)
       | _ => none
-    return Json.mkObj [("key", placeJson ⟨after, .bits 256⟩), ("sig", sigJson sig)]
+    return Json.mkObj [("list", Json.mkObj ((← whereJson w) ++ [("place", placeJson (← placeOf p)), ("ref", toJson (← r.nat?)), ("key", Json.str k), ("wc", wc)]))]
+  | (``Who.signerIn, #[w, p, r, n, k, s]) =>
+    return Json.mkObj [("keys", Json.mkObj ((← whereJson w) ++ [("place", placeJson (← placeOf p)), ("ref", toJson (← r.nat?)), ("n", toJson (← n.nat?)),
+      ("at", toJson (← k.nat?))])), ("sig", ← signedJson s)]
+  | (``Who.signerAt, #[w, p, s]) => return Json.mkObj [("keyAt", Json.mkObj ((← whereJson w) ++ [("place", placeJson (← placeOf p))])), ("sig", ← signedJson s)]
   | (``Who.op, #[n]) => return Json.mkObj [("op", toJson (← n.nat?))]
   | (``Who.siblingIn, #[path, i, parts, refs]) =>
     let refs ← initCellsJson refs

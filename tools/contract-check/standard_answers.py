@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 
+import standard_names
 import standard_orders as O
 from words import T
 
@@ -76,6 +77,8 @@ class Part:
     def rule_of(self, place) -> dict | None:
         """The rule that says who changes the field at the place."""
         i = self.places.index(norm(place)) if norm(place) in self.places else None
+        if i is not None and self.r["fields"][i]["kind"] in ("keys", "list"):
+            return self.rules.get("data")  # (of a dictionary the field is a bit: what is in it changes with the data)
         if self.fields.get(i, {}).get("status") == "shown":
             return self.fields[i]
         if self.shown("data"):
@@ -102,7 +105,12 @@ class Part:
                     out += self.unsafe(send["who"], tuple(x for x in seen if x != "self") + ("self",)) if seen else [
                         (k, x) for k, x in send["who"] if k in OPEN] + self.unsafe([w for w in send["who"] if w[0] != "self"], ("self",))
                 continue
-            if kind == "senderIn":
+            if standard_names.any_chain((kind, x)):
+                # (the same number in another workchain is another contract)
+                out.append(("twin", None))
+            if standard_names.configured((kind, x)):
+                continue  # (who changes the configuration is said beside the answer: `standard_names.assumed`)
+            if kind == "senderIn" or kind in standard_names.IN_CELL and standard_names.own_place((kind, x)) is None:
                 rest = self.rules["data"] if self.shown("data") else self.rules.get("rest")
                 if not rest or rest["status"] != "shown" or any(k in OPEN for k, _ in rest["who"]):
                     out.append((None, rest))
@@ -126,8 +134,8 @@ class Part:
                 elif "sibling" not in seen:
                     out += self.unsafe(rest["who"], (*seen, "sibling"))
                 continue
-            place = norm(x[0] if kind in ("signer", "listed") else x)
-            if kind == "listed":
+            place = norm(standard_names.own_place((kind, x)))
+            if standard_names.in_dictionary((kind, x)):
                 # the list itself is a reference of the data
                 rest = self.rules["data"] if self.shown("data") else self.rules.get("rest")
                 if not rest or rest["status"] != "shown":
@@ -167,8 +175,32 @@ class Answers:
             verdict, text, paths, names = self.halved(topic)
         else:
             verdict, text, paths, names = getattr(self, topic)(self.full)
-        return {"topic": topic, "verdict": verdict, "text": text, "paths": paths, "rules": names, "remark": self.remark(topic, verdict, paths),
+        # a name the configuration of the network says stands for whoever controls it, too
+        who = self.who_in(names)
+        text = [*text, *self.lists(who), *standard_names.assumed(who)]
+        remark = self.remark(topic, verdict, paths)
+        if verdict == "proved" and any(standard_names.configured(x) for x in who):
+            remark = T("by whom the network's configuration names, so also by whoever controls it", "тот, кого называет конфигурация сети, а значит и тот, кто ею управляет") + (
+                "; " + remark if remark else "")
+        return {"topic": topic, "verdict": verdict, "text": text, "paths": paths, "rules": names, "remark": remark,
                 "look": (self.hint or self.reason() or self.look(topic)) if verdict == "open" else "", "answers": self.answered if topic == "orders" and verdict == "open" else []}
+
+    def who_in(self, names: list[str]) -> list:
+        """Those the rules an answer rests on name, and the rules those rest on: who may change a field says who may stand in it."""
+        known = [x for p in self.r["parts"] for x in p["rules"]] + self.r.get("gas", [])
+        out = [tuple(y) for x in known if x["name"] in names for y in x["who"]]
+        if self.full and any(k not in OPEN and k != "clock" for k, _ in out):
+            out += [tuple(y) for x in self.full.part["rules"] if x["status"] == "shown" and x["topic"] in ("field", "data") for y in x["who"]
+                    if x["topic"] == "field" and any(standard_names.own_place(z) is not None and norm(standard_names.own_place(z)) == self.full.places[x["field"]] for z in out)]
+        return out
+
+    def lists(self, who: list) -> list[str]:
+        """Who may change the lists of the data among `who`, if that is proved (if not, `weak` says it)."""
+        mine = [w for w in who if standard_names.in_dictionary(w) and not standard_names.configured(w)]
+        if not mine or not self.full or not self.full.shown("data") or any(k in OPEN for k, _ in self.full.rules["data"]["who"]):
+            return []
+        by = self.who_words(self.r, self.full.rules["data"]["who"], True)
+        return [T(f"Who may add to the list, or take from it: only {by}. That is proved.", f"Кто может добавить в список или убрать из него: только {by}. Это доказано.")]
 
     def reason(self) -> str:
         """What to read by hand if all that is left open is the will of one who is checked."""
@@ -229,7 +261,7 @@ class Answers:
                 if p.shown(t):
                     names.append(p.rules[t]["name"])
                     # (an external message is of none but a signer; the clock sends none)
-                    who = [w for w in p.rules[t]["who"] if (w[0] in ("signer", "anyExternal", "anybody") if half["scope"] == "ext" else w[0] not in ("anyExternal", "clock"))]
+                    who = [w for w in p.rules[t]["who"] if (w[0] in (*standard_names.SIGNERS, "anyExternal", "anybody") if half["scope"] == "ext" else w[0] not in ("anyExternal", "clock"))]
                     text.append(what + T(" it is proved: ", " доказано: ") + {
                         "send": T("the contract sends only when told by ", "контракт отправляет что-либо, только если это ") + self.who_words(self.r, who, True)
                         if who else T("the contract sends nothing", "контракт ничего не отправляет"),
@@ -252,7 +284,7 @@ class Answers:
     def passed_on(self, who: list, what: tuple, place=None) -> list[str]:
         """The paths on which one of `who` that the data name by an address does it at the word of others: a token wallet that tells of tokens that came.
         `place`: the field of the data asked about."""
-        named = [norm(x) for x in who if x[0] in ("sender", "senderIn")]
+        named = [norm(x) for x in who if x[0] in ("sender", "senderIn", "account")]
         does = lambda q: {"send": not q["quiet"], "data": not self.keeps(q, place), "code": not q.get("codeKept", True),
                           "more": not q["quiet"] and not (q.get("within") and q.get("once"))}
         return [q["id"] for q in self.r["paths"] if (
@@ -262,6 +294,11 @@ class Answers:
     @staticmethod
     def place(x):
         return [x["after"], x["part"]] if isinstance(x, dict) else x
+
+    TWIN = ("It looks at the number of that account, not at its workchain. Anybody can deploy the same contract (its first code and data) in another workchain, where it has the same number. "
+            "What that one can be made to ask for was not checked.",
+            "Он смотрит на номер этого аккаунта, но не на воркчейн. Развернуть такой же контракт (с теми же начальными кодом и данными) в другом воркчейне может кто угодно, и номер у него "
+            "будет тот же. Чего можно заставить требовать его, не проверено.")
 
     def weak(self, part: Part, who: list, what: tuple = ("data", "send", "code", "more"), place=None) -> tuple[list[str], list[str]]:
         """Why the authority `who` is not enough: the sentences and the paths."""
@@ -279,6 +316,10 @@ class Answers:
                               "Для операций ниже инструмент не увидел проверки, что пишет кто-то из названных в данных. Пока их никто не прочитал, считайте их открытыми для всех.") if place != "bounced" else
                             T("A message of its own that came back does it too. What is in one was not checked.",
                               "Это же делает и вернувшееся сообщение самого контракта. Что в нём, не проверено."))
+                continue
+            if place == "twin":
+                text.append(T(*self.TWIN))
+                paths += [q["id"] for q in self.r["paths"] if q["id"] == "twin" and set(q.get("what", [])) & set(what)]
                 continue
             if place == "sibling":
                 text.append(T("It also obeys another contract, by the code that one has (one it knows from its data, or its own). Anyone can deploy one, and choose its data where they are free. What that one then asks for is up to its code, "
@@ -458,7 +499,7 @@ class Answers:
         """What of the data a stranger can change as far as the tool sees, but for the owner and the keys: the fields in words, and the paths."""
         data = p.rules.get("data")
         if p.shown("data"):
-            bad = [(k, x) for k, x in p.unsafe(data["who"]) if k in OPEN or k == "sibling"]
+            bad = [(k, x) for k, x in p.unsafe(data["who"]) if k in OPEN or k in ("sibling", "twin")]
             if not bad and not self.passed_on(data["who"], ("data",)):
                 return [], []
             _, paths = self.weak(p, data["who"], ("data",))
@@ -491,8 +532,8 @@ class Answers:
         asked = [self.place(x) for x in asked]
         for x in p.part["rules"]:
             for kind, y in x["who"]:
-                if kind in ("signer", "listed", "sender"):
-                    asked.append(norm(y[0] if kind in ("signer", "listed") else y))
+                if kind in ("signer", "listed", "sender", *standard_names.IN_CELL) and (place := standard_names.own_place((kind, y))) is not None:
+                    asked.append(norm(place))
         asked = [x for i, x in enumerate(asked) if x in p.places and x not in asked[:i]]
         named = [f for f in p.places if f in asked]
         others = [norm(f["place"]) for f in self.r["fields"] if f["kind"] == "addr" and norm(f["place"]) not in asked]
@@ -509,16 +550,24 @@ class Answers:
             rest = [T("**Who can change the other data, the tool could not confirm**: ", "**Кто может менять остальные данные, инструмент не подтвердил**: ") + ", ".join(moved) + ".",
                     T("If a balance, a reserve or a price is kept there, it is worth money too. Whether the contract changes it rightly was not checked.",
                       "Если там лежат баланс, резерв или цена, это тоже деньги. Верно ли контракт их меняет, не проверено.")]
+            if p.shown("data") and ("twin", None) in p.unsafe(p.rules["data"]["who"]):
+                rest.append(T(*self.TWIN))
         elif p.shown("data"):
-            rest = [T("The other data change only by those the data name, too.", "Остальные данные тоже меняют только те, кто назван в данных.")]
+            rest = [T("The other data change only by those the data name, too.", "Остальные данные тоже меняют только те, кто назван в данных.")
+                    if not any(standard_names.configured(x) for x in p.rules["data"]["who"]) else
+                    T("The other data change only by those the data or the network's configuration name.", "Остальные данные меняют только те, кого называют данные или конфигурация сети.")]
         else:
             rest = []
         # the addresses in the references of the data: as good as the references
-        inside = [w for x in p.part["rules"] for w in x["who"] if w[0] == "senderIn"]
+        inside = [w for x in p.part["rules"] for w in x["who"] if w[0] == "senderIn" or w[0] in standard_names.IN_CELL and w[1][0][0] == "data" and w[1][0][1]]
         if inside and not named and not others:
             t, q = self.weak(p, inside[:1], ("data",))
             text = T("The addresses the contract asks for are in the references of its data.", "Адреса, о которых контракт спрашивает, лежат в ссылках его данных.")
             return ("open" if t else "proved"), [text, *t, *rest], list(dict.fromkeys([*q, *how])), [p.rules["data"]["name"]] if "data" in p.rules else []
+        if not named and not others and not moved and p.shown("data") and any(standard_names.configured(x) for x in p.rules["data"]["who"]):
+            m = self.who_words(self.r, p.rules["data"]["who"], True)
+            return self.who_only(p, p.rules["data"]["who"], T(f"It asks for no key and no address of its data. The data change only by {m}.",
+                                                              f"О ключах и адресах из своих данных он не спрашивает. Данные меняет только {m}."), [p.rules["data"]["name"]], ("data",))
         if not named and not others:
             return ("open" if moved else "unseen", [T("The tool found no key and no address in the data that the contract asks for.",
                                  "Инструмент не нашёл в данных ни ключа, ни адреса, о которых контракт спрашивает."), *rest], how, [])

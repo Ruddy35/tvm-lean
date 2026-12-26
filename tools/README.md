@@ -314,6 +314,16 @@ theorem: that no instruction but `ACCEPT` and `SETGASLIMIT` makes the account pa
 `GasLimits.changeLimit` has no other caller), and with which exit codes a run may fail after it has paid (a list of what the probe met:
 nothing is saved then, the counter neither, and the signed message can be sent again).
 
+Besides an address or a key that lies in the data as it is, the way for large codes names (`Tx.Who`; tools/contract-check/standard_names.py has the words):
+an account by its number, in its workchain or in any (`account`), one of a list the data keeps, as the extensions and plugins of wallets (`listedIn`), who signs
+with a key of a cell or of a dictionary (`signerAt`, `signerIn`; `CHKSIGNU` or `CHKSIGNS`, whose signature covers no references). The cell is one the data
+leads to, or a parameter of the network's configuration (`Where.config`): the elector (1), the config contract (0), the validators of the current set (34).
+**Of such a name the page says, beside every answer that rests on it, that whoever controls the configuration can name another, and what is assumed**: the
+configuration of the transaction is a dictionary of ordinary cells (`Dict.WF` in the statement itself; the network refuses another, `valid_config_data` in
+block.cpp); the same of a list in the data. An account in any workchain is `not proved`: its twin in another can be deployed by anybody. Who may add to a list
+is asked of the data as a whole, not of the bit the list is behind. Not named yet: a list behind another optional reference, whose number is no constant.
+Contracts: `configured.tolk`, `numbers.tolk`, `listed.tolk`, and `configured-faulty.tolk`, `listed-faulty.tolk` with each check broken.
+
 Each rule is broken by a contract of `tools/contract-check/examples/standard`: `guarded.tolk` has them all, `faulty.tolk` is the
 same without the checks, `wallet3-noseqno.fif` is wallet v3 without the comparison of the seqno (only the replay is not shown),
 `wallet3-accept-first.fif` with `ACCEPT` before the checks (only who pays is not shown); `orders.tolk` moves its tokens at anybody's word, `orders-owner.tolk` asks for

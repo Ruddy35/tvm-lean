@@ -119,6 +119,20 @@ def SigPlace.cell (body : Slice) : SigPlace → Cell
   | .last => Cell.mkOrdinary (body.readBits (body.bitsRemaining - 512))
       (body.cell.refs.extract body.refPos body.cell.refs.size)
 
+/-- What of a message is signed, as the TVM checks it: a hash (`CHKSIGNU`), or the bits themselves (`CHKSIGNS`). -/
+inductive Signed where
+  /-- the hash of a cell of the body, or of its bits and references -/
+  | hash (sig : SigPlace)
+  /-- the signature is at the bit `q` of the body, the bits after it are signed, as whole bytes: **not the references of the body** -/
+  | bits (q : Nat)
+  deriving DecidableEq, Repr
+
+/-- The signature in the message of `e` is good for the public key `key`. -/
+def Signed.By (e : Env) (key : Nat) : Signed → Prop
+  | .hash sig => chkSignU e.gv (cellHash (sig.cell e.body)) key (sig.bits e.body) = true
+  | .bits q => chkSignS e.gv ((e.body.advanceBits (q + 512)).readBits ((e.body.advanceBits (q + 512)).bitsRemaining / 8 * 8)) key
+      ((e.body.advanceBits q).readBits 512) = true
+
 /-! ## Who -/
 
 /-- A part of the data of a contract deployed with a code the data holds, as the contract that asks for it puts it together. -/
@@ -154,7 +168,41 @@ inductive InitCells where
   | cell (parts : List InitPart) (refs : InitCells) (rest : InitCells)
   deriving DecidableEq, Repr
 
-/-- Someone the data names. -/
+/-- A cell a name is read in. -/
+inductive Where where
+  /-- the cell the references `path` lead to, one after another, from the data (nothing is said if a library cell stands in the way, `reached`) -/
+  | data (path : List Nat)
+  /-- the cell the references `path` lead to from the cell of the parameter `i` of the network's configuration, the one the transaction runs with -/
+  | config (i : Nat) (path : List Nat)
+  deriving DecidableEq, Repr
+
+/-- What is said of the workchain of an account known by its number. -/
+inductive Chain where
+  /-- nothing: **the account with this number in any workchain** -/
+  | any
+  | num (wc : Int)
+  /-- that of the contract itself (`my_address`) -/
+  | mine
+  deriving DecidableEq, Repr
+
+/-- How a dictionary of addresses is asked for the sender's: the key. -/
+inductive ListKey where
+  /-- the address as it stands in the message (a standard one: 267 bits) -/
+  | address
+  /-- the account (256 bits), and what the contract asks of the workchain -/
+  | account (c : Chain)
+  /-- the workchain in 8 bits, then the account -/
+  | both
+  deriving DecidableEq, Repr
+
+/-- The bits of a key. -/
+def ListKey.size : ListKey → Nat
+  | .address => 267
+  | .account _ => 256
+  | .both => 264
+
+/-- Someone the data names, or the configuration of the network. **Who controls the configuration (the validators, by their votes) says who the names in it
+are**: a list with such a name says that they, too, may have done what it is a list for. -/
 inductive Who where
   /-- who signs messages with the key at the place `key`: the message has such a signature at `sig` -/
   | signer (key : Place) (sig : SigPlace)
@@ -179,6 +227,18 @@ inductive Who where
   `i`-th reference of the data is a dictionary, and the sender's address as the TVM reads it (`REWRITESTDADDR`) is a key of it:
   the account (`n = 256`), with the workchain before it (`n = 264`) -/
   | listed (s : Place) (i n : Nat)
+  /-- the account whose 256 bits are at the place `s` of the cell `w` (of the parameter 0 of the configuration: the config contract, of the parameter 1:
+  the elector), in the workchain `wc` (`any`: **in any**): an internal message from it, its address as the TVM reads it (`REWRITESTDADDR`) -/
+  | account (w : Where) (s : Place) (wc : Chain)
+  /-- an address of a list (the extensions or plugins of a wallet): the bit at the place `s` of the cell `w` says that its `r`-th reference is a dictionary, and
+  the sender's address is a key of it, as `k` says -/
+  | listedIn (w : Where) (s : Place) (r : Nat) (k : ListKey)
+  /-- who signs messages with the key in the 256 bits at the place `key` of the cell `w` -/
+  | signerAt (w : Where) (key : Place) (sig : Signed)
+  /-- who signs messages with a key of a dictionary (a validator of the current set, whose keys the parameter 34 of the configuration has): the bit at the place
+  `s` of the cell `w` says that its `r`-th reference is a dictionary with keys of `n` bits, a value of it has the public key in the 256 bits from its bit
+  `k`, and the message has such a signature at `sig` -/
+  | signerIn (w : Where) (s : Place) (r n k : Nat) (sig : Signed)
   /-- **anybody**, with the operation `n`: an internal message whose body starts with the number `n` in 32 bits (of a shorter body: the number
   its bits are, so that an empty one has the operation 0). In a list of those who may do something it says that everybody may, by this
   operation -/
@@ -241,6 +301,27 @@ def InitCells.Are (e : Env) (old : Cell) : InitCells → List Cell → Prop
   | .me t, l => ∃ r, l = e.myAddr.refs.toList ++ r ∧ t.Are e old r
   | .cell parts refs t, l => ∃ c r, l = c :: r ∧ InitBits e old parts c.bits ∧ refs.Are e old c.refs.toList ∧ t.Are e old r
 
+/-- The cell of the parameter `i` of the configuration `root`, a dictionary with keys of 32 bits, if there is one. -/
+def configParam (root : Cell) (i : Nat) : Option Cell := (Dict.get (some root) (natToBits i 32)).map fun v => v.cell.refs[v.refPos]!
+
+/-- The cell `w` satisfies `P`. **Of a cell of the configuration it is said if that is a dictionary of ordinary cells** (`Dict.WF`: as every one the network
+takes is) and no library cell stands in the way; that there is the parameter is part of it. -/
+def Where.Has (e : Env) (old : Cell) (P : Cell → Prop) : Where → Prop
+  | .data path => ∀ c, reached old path = some c → P c
+  | .config i path => Dict.WF (some e.configRoot) 32 → ∃ c, configParam e.configRoot i = some c ∧ (c.special = false → ∀ d, reached c path = some d → P d)
+
+/-- The workchain of an address, as the TVM reads it, is this one. -/
+def Chain.Is (e : Env) (wc : Int) : Chain → Prop
+  | .any => True
+  | .num n => wc = n
+  | .mine => ∃ a, (Slice.ofCell e.myAddr).stdAddr e.gv = some (wc, a)
+
+/-- The key for the sender's address. -/
+def ListKey.Is (e : Env) (key : BitString) : ListKey → Prop
+  | .address => key = e.sender.extract 0 267
+  | .account c => ∃ wc a, (Slice.ofCell (Cell.mkOrdinary e.sender #[])).stdAddr e.gv = some (wc, a) ∧ c.Is e wc ∧ key = natToBits a 256
+  | .both => ∃ wc a, (Slice.ofCell (Cell.mkOrdinary e.sender #[])).stdAddr e.gv = some (wc, a) ∧ key = twosBits wc 8 ++ natToBits a 256
+
 /-- The message of `e` comes from this one, by the data `old`. -/
 def Who.Is (e : Env) (old : Cell) : Who → Prop
   | .signer key sig => (e.kind = .external ∨ e.kind = .internal) ∧
@@ -256,7 +337,13 @@ def Who.Is (e : Env) (old : Cell) : Who → Prop
   | .listed s i n => e.kind = .internal ∧ s.get old = #[true] ∧ ∃ wc account,
       (Slice.ofCell (Cell.mkOrdinary e.sender #[])).stdAddr e.gv = some (wc, account) ∧
         Dict.value (some old.refs[i]!) (if n = 264 then twosBits wc 8 ++ natToBits account 256 else natToBits account 256) ≠ none
-
+  | .account w s wc => e.kind = .internal ∧ ∃ wc' a, (Slice.ofCell (Cell.mkOrdinary e.sender #[])).stdAddr e.gv = some (wc', a) ∧
+      wc.Is e wc' ∧ w.Has e old fun c => a = s.num c
+  | .listedIn w s r k => e.kind = .internal ∧ w.Has e old fun c => s.get c = #[true] ∧
+      (Dict.WF (some c.refs[r]!) k.size → ∃ key, k.Is e key ∧ Dict.get (some c.refs[r]!) key ≠ none)
+  | .signerAt w key sig => (e.kind = .external ∨ e.kind = .internal) ∧ w.Has e old fun c => sig.By e (key.num c)
+  | .signerIn w s r n k sig => (e.kind = .external ∨ e.kind = .internal) ∧ w.Has e old fun c => s.get c = #[true] ∧
+      (Dict.WF (some c.refs[r]!) n → ∃ key v, key.size = n ∧ Dict.get (some c.refs[r]!) key = some v ∧ sig.By e (bitsToNat ((v.advanceBits k).readBits 256)))
   | .op n => e.kind = .internal ∧ bitsToNat (e.body.readBits 32) = n
   | .self => e.kind = .internal ∧ e.sender = e.myAddr.bits
   | .bounced => e.kind = .internal ∧ e.info.bounced = true

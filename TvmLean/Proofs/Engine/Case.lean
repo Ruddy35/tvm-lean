@@ -646,8 +646,8 @@ reports of what is left. `fallback`: a state without a rule goes on by `check_pa
 left. `all`: the ends take all the conditions of the path, not only those that share a variable with them. -/
 def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Parser.Tactic.simpErase, `Lean.Parser.Tactic.simpLemma] ",")
     (loops : Array (TSyntax `TvmLean.Check.checkLoopInv)) (fallback : Bool) (all : Bool := false)
-    (prover : Check.StepSimp → Std.HashSet FVarId → Expr → MetaM ((Expr → MetaM (Option Expr)) × MetaM (Array Expr)) :=
-      fun _ _ _ => return (fun _ => return none, return #[])) :
+    (prover : Check.StepSimp → Std.HashSet FVarId → Expr → MetaM ((Expr → MetaM (Option Expr)) × MetaM (Array Expr) × ((FVarId → Bool) → MetaM (Array (Expr × Expr)))) :=
+      fun _ _ _ => return (fun _ => return none, return #[], fun _ => return #[])) :
     TacticM (Array MessageData) := do
   let hgv := mkIdent `hgv
   evalTactic (← `(tactic| all_goals check_init [$args,*]))
@@ -660,7 +660,7 @@ def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
     if fallback && !(← reports.get).isEmpty then break
     setGoals [g₁]
     let old := (← g₁.withContext getLCtx).getFVarIds.foldl (·.insert ·) ({} : Std.HashSet FVarId)
-    let (prove, facts) ← g₁.withContext do prover SH old (← instantiateMVars (← g₁.getType))
+    let (prove, facts, named) ← g₁.withContext do prover SH old (← instantiateMVars (← g₁.getType))
     -- the rule for large codes, whose runs may be let go of
     let guarded? := (← instantiateMVars (← g₁.getType)).find? (·.isAppOfArity ``Tx.Guarded 11)
     -- a run told by one who may do anything need not be followed
@@ -677,6 +677,7 @@ def engineGoals (args : Syntax.TSepArray [`Lean.Parser.Tactic.simpStar, `Lean.Pa
     discard <| engineCore {
       prove
       facts
+      named
       eager := (← IO.getEnv "ENGINE_MASTERS").isSome
       told := ← IO.mkRef {}
       free := guarded?.isSome

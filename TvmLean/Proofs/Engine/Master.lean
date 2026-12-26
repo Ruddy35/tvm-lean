@@ -3,6 +3,7 @@ import TvmLean.Proofs.Engine.Whose
 import TvmLean.Proofs.Engine.Money
 import TvmLean.Proofs.Engine.Words
 import TvmLean.Proofs.Engine.Siblings
+import TvmLean.Proofs.Engine.Named
 import TvmLean.Proofs.Engine.Answers
 import TvmLean.Proofs.Check.Rules
 import TvmLean.Proofs.Check.Standard
@@ -61,6 +62,8 @@ structure Named where
   src : Expr
   /-- The slice of the body. -/
   body : Expr
+  /-- The accounts `REWRITESTDADDR` read of the sender's address. -/
+  accounts : Array Expr := #[]
 
 mutual
 
@@ -131,14 +134,20 @@ def masterFact? (N : Named) (ty : Expr) : (fuel : Nat := 100) → Option String
   | 0 => none
   | fuel + 1 => do
     let sender := "addr msg[bits 4]"
-    let says (e : Expr) : Bool := (e.find? fun x => x.isAppOf ``chkSignU || x.isAppOf ``chkSignS || (x.isAppOfArity ``BEq.beq 4 &&
+    let says (e : Expr) : Bool := (e.find? fun x => N.accounts.contains x || x.isAppOf ``chkSignU || x.isAppOf ``chkSignS || (x.isAppOfArity ``BEq.beq 4 &&
       (bitsAt N (x.getArg! 2) == some sender || bitsAt N (x.getArg! 3) == some sender))).isSome
+    if says ty then if let some (ty', _) := bitsForm? ty then return ← masterFact? N ty' fuel
     match ty.getAppFnArgs with
     | (``Not, #[p]) =>
       let plain (s : String) : Bool := !s.startsWith "not (" && s != "a condition on the sender or a signature, not read"
       let inner : Option String := do
         match p.getAppFnArgs with
         | (``Not, #[q]) => masterFact? N q fuel
+        | (``Ne, #[ty, x, y]) =>
+          let bits (q : Expr) : Option String := do masterFact? N (← bitsForm? q).1 fuel
+          let eq := mkApp3 (mkConst ``Eq p.getAppFn.constLevels!) ty x y
+          bits eq <|> masterFact? N eq fuel
+        | (``Eq, #[ty, x, y]) => do masterFact? N (← bitsForm? (mkApp3 (mkConst ``Ne p.getAppFn.constLevels!) ty x y)).1 fuel
         | (``And, #[p, q]) =>
           let a ← masterFact? N (mkNot p) fuel
           let b ← masterFact? N (mkNot q) fuel
@@ -178,6 +187,10 @@ def masterFact? (N : Named) (ty : Expr) : (fuel : Nat := 100) → Option String
           let r := bitsAt N (x.getArg! 3)
           guard (l == some sender || r == some sender)
           return s!"sender = {(if l == some sender then r else l).getD "an address not of the data"}"
+      -- the account of the sender, a number
+      if let some other := (if N.accounts.contains x then some y else if N.accounts.contains y then some x else none) then
+        let place := (other.find? (·.isAppOfArity ``Slice.readBits 2)).bind (bitsAt N ·)
+        return s!"the sender's account = {place.getD "a number not of the data"}"
       if let (``Int.ofNat, #[v]) := x.getAppFnArgs then if let some n := y.int? then
         if v.isAppOfArity ``bitsToNat 1 && bitsAt N v.appArg! == some "body[] 32" then return s!"operation {n}"
       if says ty then return "a condition on the sender or a signature, not read" else none
@@ -191,19 +204,35 @@ def masterFacts (cache : IO.Ref (Std.HashMap Expr (Option String))) (old : Std.H
     (e src body : Expr) : MetaM (Array (Expr × String)) := do
   let mut out := #[]
   let mut loaded := #[]
+  let mut cells := cells
+  let mut accounts := #[]
   for d in ← getLCtx do
     if d.isImplementationDetail || old.contains d.fvarId then continue
     let ty := d.type
+    match ty.getAppFnArgs with
+    -- (whether the address is the sender's is seen where it is asked whose the message is)
+    | (``IsStd, #[_, _, _, a]) => accounts := accounts.push a; continue
+    -- (a value found in a dictionary: at a key made of the sender's address?)
+    | (``IsValueOf, #[_, _, n, _, k, _]) | (``IsRefOf, #[_, _, n, _, k, _]) =>
+      if (k.find? fun x => accounts.contains x || x.isAppOf ``inMsgValue || some x == (cells.find? (·.2 == "msg")).map (·.1) || x == src).isSome then
+        let bits := if n.isAppOfArity ``SVal.int 1 then (n.appArg!.int?.map toString).getD "?" else "?"
+        out := out.push (d.toExpr, s!"sender looked up in a dictionary with keys of {bits} bits")
+      continue
+    | (``IsParamOf, #[_, i, o]) => if let (``SVal.int, #[i]) := i.getAppFnArgs then cells := cells.push (o, s!"parameter {(i.int?.map toString).getD "?"}")
+                                   continue
+    | (``Eq, #[_, o, r]) => if let (``Option.some, #[_, c]) := r.getAppFnArgs then if let some (_, n) := cells.find? (·.1 == o) then cells := cells.push (c, n)
+    | _ => pure ()
     if let (``Loaded, #[c, c']) := ty.getAppFnArgs then loaded := loaded.push (c', c)
     let r ← match (← cache.get)[ty]? with
       | some r => pure r
       | none => do
         -- (most conditions speak of neither the message nor a signature)
         let msg? := (cells.find? (·.2 == "msg")).map (·.1)
-        let r ← if (ty.find? fun x => x == body || x == src || some x == msg? || x.isAppOf ``chkSignU || x.isAppOf ``chkSignS).isNone then pure none else
+        let r ← if ty.isAppOfArity ``Tx.Who.Is 3 then pure ((whoJson ty.appArg!).map fun j => s!"named {j.compress}") else
+          if (ty.find? fun x => x == body || x == src || some x == msg? || accounts.contains x || x.isAppOf ``chkSignU || x.isAppOf ``chkSignS).isNone then pure none else
          match ← opBitsBy { e, old := src, header? := none } d.toExpr ty with
           | some (n, _) => pure (some s!"operation {n}")
-          | none => pure (masterFact? { cells, loaded, src, body } ty)
+          | none => pure (masterFact? { cells, loaded, src, body, accounts } ty)
         cache.modify (·.insert ty r)
         pure r
     if let some r := r then unless out.any (·.2 == r) do out := out.push (d.toExpr, r)
@@ -243,11 +272,11 @@ def reserved? (p : Expr) (next : Expr → MetaM (Option Expr)) : MetaM (Option E
   return h.map (mkExpectedPropHint · p)
 
 /-- See the module docstring: the prover, and the conditions that tell two states apart when the masters are looked for. `args`: the hints. -/
-def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarId) (goal : Expr) : MetaM ((Expr → MetaM (Option Expr)) × MetaM (Array Expr)) := do
+def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarId) (goal : Expr) : MetaM ((Expr → MetaM (Option Expr)) × MetaM (Array Expr) × ((FVarId → Bool) → MetaM (Array (Expr × Expr)))) := do
   let cache ← IO.mkRef {}
   let said ← IO.mkRef (∅ : Std.HashSet String)
   -- the sender of the environment of the run
-  let some e := goal.find? (·.isAppOfArity ``Tx.Env.mk 20) | return (fun _ => return none, return #[])
+  let some e := goal.find? (·.isAppOfArity ``Tx.Env.mk 20) | return (fun _ => return none, return #[], fun _ => return #[])
   let msg := e.getArg! 1
   let src ← envReduce (mkApp (mkConst ``Tx.Env.sender) e)
   let body ← whnfR (e.getArg! 4)
@@ -262,11 +291,15 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
     let header? := (← getLCtx).findDecl? fun d =>
       if !d.isImplementationDetail && d.type.isAppOfArity ``IntHeader 2 then some (d.type.getArg! 0, d.type.getArg! 1, d.toExpr) else none
     let A : About := { e, old := old'.getD (mkConst ``Cell.empty), header? }
-    return { A with sibling := fun x y hx h => do
-      try siblingOf A x y hx h
-      catch e =>
-        if (← IO.getEnv "ENGINE_MASTERS") == some "2" then logLine s!"[sibling] {((← e.toMessageData.toString).take 1500)}"
-        return none }
+    let tried {α : Type} (what : String) (no : α) (x : MetaM α) : MetaM α := do
+      try x catch e =>
+        if (← IO.getEnv "ENGINE_MASTERS") == some "2" then logLine s!"[{what}] {((← e.toMessageData.toString).take 1500)}"
+        return no
+    return { A with
+      sibling := fun x y hx h => tried "sibling" none (siblingOf A x y hx h)
+      account := fun h ty => tried "account" #[] (accountBy A h ty)
+      listed := fun h ty => tried "list" #[] (listedBy A h ty)
+      keyed := fun ks key h s => tried "key" #[] (keyBy A ks key h s) }
   let carried ← IO.mkRef false
   let answered ← IO.mkRef false
   -- the message sent that is asked of, in words
@@ -296,6 +329,26 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
     let l := if l.size < 2 then #[] else l
     whos.modify (·.insert ty (w, l, n, tries + 1))
     return (w, l)
+  -- the names that rest on what the run has read
+  let names ← IO.mkRef ({} : Std.HashMap Expr (Array (Expr × Expr)))
+  let named (roots : FVarId → Bool) : MetaM (Array (Expr × Expr)) := do
+    let mut out := #[]
+    let lctx ← getLCtx
+    for (h, s) in ← masterFacts cache old cells e src body do
+      unless positive s do continue
+      let ty ← inferType h
+      unless anyFVar ty (!roots ·) do continue
+      let l ← match (← names.get)[ty]? with
+        | some l => pure l
+        | none => do
+          let A ← about
+          let l := (← whoseBy A h ty).map fun (w, pf) => (mkApp3 (mkConst ``Tx.Who.Is) A.e A.old w, pf)
+          names.modify (·.insert ty l)
+          pure l
+      for (p, pf) in l do
+        if anyFVar p (!roots ·) || anyFVar pf (!lctx.contains ·) || out.any (·.1 == p) then continue
+        if (← hyp? p).isNone then out := out.push (p, pf)
+    return out
   let told (p : Expr) : MetaM (Option Expr) := do
     let p ← instantiateMVars p
     if let some h ← plainly? p then return some h
@@ -345,8 +398,9 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
       if (← IO.getEnv "ENGINE_MASTERS") == some "2" then
         for (h, f) in facts do
           if positive f && ((f.splitOn "not of the data").length > 1 || f.startsWith "signed" && (← whoseBy A h (← inferType h)).isEmpty) then logLine s!"    [address] {((← ppExpr (← inferType h)).pretty 1000000).take 6000}"
-      -- `ENGINE_MASTERS=2`: with the other hypotheses of a path of which nothing is known
-      if (← IO.getEnv "ENGINE_MASTERS") == some "2" && who.isEmpty then
+      -- `ENGINE_MASTERS=2`: with the other hypotheses of a path of which nothing is known, `ENGINE_MASTERS=3`: of every path
+      let level ← IO.getEnv "ENGINE_MASTERS"
+      if level == some "2" && who.isEmpty || level == some "3" then
         for d in ← getLCtx do
           if d.isImplementationDetail || old.contains d.fvarId || !(← isProp d.type) || d.type.sizeWithoutSharing > 400 then continue
           logLine s!"    [hyp] {((← ppExpr d.type).pretty 1000000).take 600}"
@@ -398,6 +452,6 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
     let some hr := hr? | return none
     let some ha ← told a | return none
     return some (mkApp4 (mkConst ``And.intro) a ab ha (mkApp4 (mkConst ``And.intro) r b hr hb))
-  return (prove, facts)
+  return (prove, facts, named)
 
 end TvmLean.Engine

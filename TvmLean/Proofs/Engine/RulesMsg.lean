@@ -52,16 +52,6 @@ theorem ldMsgAddr_rule : Rule (.tonEnvOp (.ldMsgAddr false)) wLdMsgAddr := by
     refine Out.bind (Out.push hh (.slice rest.cell rest.bitPos 0 rest.refPos) fun hh => ?_)
     exact Out.pure (Here.next hh (hK _ (by last)))
 
-/-- `REWRITESTDADDR`: a workchain and an address. -/
-def wRewriteStd : Wp := fun _ K _ s => popK s.stack fun _ l => ∀ wc a : Int, K (s.setStack (.int a :: .int wc :: l))
-theorem rewriteStdAddr_rule : Rule (.tonEnvOp (.rewriteStdAddr false)) wRewriteStd := by
-  refine steps_rule (rewriteStdAddr_eq false) (Steps.rewriteStdAddr false) ?_
-  rintro Γ K K' s hw s' ⟨s0, v, h, wc, a, rfl⟩
-  obtain ⟨v1, l, e, rfl, _⟩ := denStack_push h
-  unfold wRewriteStd at hw
-  rw [e] at hw
-  exact ⟨.int a :: .int wc :: l, rfl, Or.inl (hw wc a)⟩
-
 /-! ## Amounts -/
 
 /-- The length in bytes of an amount at the start of a slice. -/
