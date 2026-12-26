@@ -348,12 +348,42 @@ theorem Out.loadAny (h : Here Γ x₀ R s x) (c : Cell) {Q : Slice → VmState �
       obtain ⟨c', rfl, hc'⟩ := loadCellSlice_ofCell hr
       exact k c' y ⟨fun h => absurd h hc, by rw [hc', h.den.libs, h.den.gv]⟩ hh
 
+/-- The first `n` values; stuck if there are fewer (then the jump raises an exception). -/
+def firstK (n : Nat) (l : List SVal) (f : List SVal → Prop) : Prop :=
+  match n with
+  | 0 => f []
+  | n + 1 => match l with
+    | [] => False
+    | v :: l => firstK n l fun a => f (v :: a)
+
+theorem firstK_spec {n : Nat} {l : List SVal} {f : List SVal → Prop} (h : firstK n l f) : n ≤ l.length ∧ f (l.take n) := by
+  induction n generalizing l f with
+  | zero => exact ⟨Nat.zero_le _, h⟩
+  | succ n ih => cases l with
+    | nil => exact h.elim
+    | cons v l => obtain ⟨h, h'⟩ := ih h; exact ⟨Nat.succ_le_succ h, h'⟩
+
+/-- The values of the stack that stay when a continuation is entered that takes `na` of them. -/
+def keepK (na : Option Nat) (l : List SVal) (f : List SVal → Prop) : Prop :=
+  match na with
+  | none => f l
+  | some n => firstK n l f
+
+/-- The top `n` values, taken from the bottom of the rest. -/
+theorem denStack_first {l : List SVal} {n : Nat} (h : n ≤ l.length) :
+    (denStack l).extract ((denStack l).size - n) (denStack l).size = denStack (l.take n) := by
+  have e : denStack l = denStack (l.drop n) ++ denStack (l.take n) := by rw [← denStack_append, List.take_append_drop]
+  have h1 : (denStack (l.take n)).size = n := by rw [denStack_size, List.length_take]; omega
+  have h2 : (denStack l).size - n = (denStack (l.drop n)).size := by rw [denStack_size, denStack_size, List.length_drop]
+  rw [h2, e, Array.extract_append]
+  simp
+
 /-- A jump (`VM.jump`). -/
 def jumpK (k : SCont) (K : SState → Prop) (s : SState) : Prop :=
   match k with
   | .any _ => False
-  | .clo t c r l => match s with
-    | ⟨l', c0, c1, c2, c3, c4, c5, c7, _, ch⟩ => K ⟨l' ++ l, c0, c1, c2, c3, c4, c5, c7, .code t c r, ch⟩
+  | .clo t c r l na => match s with
+    | ⟨l', c0, c1, c2, c3, c4, c5, c7, _, ch⟩ => keepK na l' fun l' => K ⟨l' ++ l, c0, c1, c2, c3, c4, c5, c7, .code t c r, ch⟩
   | k => K (s.setCc k)
 
 theorem Out.jump {n : Nat} {K : SState → Prop} (hK : ∀ s, K s → Later Γ n s) (h : Here Γ x₀ R s x) {k : SCont}
@@ -364,21 +394,51 @@ theorem Out.jump {n : Nat} {K : SState → Prop} (hK : ∀ s, K s → Later Γ n
   | code r c ρ => rw [SCont.den, VM.run_jump_ordinary]; exact hh.next (hK _ hw)
   | quit n => rw [SCont.den, VM.run_jump_quit]; exact hh.next (hK _ hw)
   | excQuit => rw [SCont.den, VM.run_jump_excQuit]; exact hh.next (hK _ hw)
-  | clo t c ρ l =>
+  | clo t c ρ l na =>
     obtain ⟨l', c0, c1, c2, c3, c4, c5, c7, cc, ch⟩ := s
-    have hs : denStack l ++ x.stack = denStack (l' ++ l) := by rw [denStack_append, h.den.stack]
-    have key : ∀ g, Next Γ x₀ R n { x with stack := denStack l ++ x.stack, gas := g, cc := (SCont.code t c ρ).den } := by
-      intro g
-      rw [hs]
-      exact (((h.setStack (l' ++ l)).setCc (.code t c ρ)).gas g).next (hK _ hw)
-    rw [SCont.den, VM.run_jump_ordinary_cdata, if_neg (by simp), ← denStack_toArray, VmState.closureStack_mk]
-    simp only [show ¬ (0 : Int) ≤ -1 by decide, false_and, if_false]
-    split
-    · rename_i he
-      have := key x.gas
-      rw [show denStack l = #[] by simpa using he] at this
-      simpa using this
-    · exact key _
+    have hx : x.stack = denStack l' := h.den.stack
+    have key : ∀ (l1 : List SVal) (g : GasLimits), K ⟨l1 ++ l, c0, c1, c2, c3, c4, c5, c7, .code t c ρ, ch⟩ →
+        Next Γ x₀ R n { x with stack := denStack l ++ denStack l1, gas := g, cc := (SCont.code t c ρ).den } := by
+      intro l1 g hw
+      rw [← denStack_append]
+      exact (((h.setStack (l1 ++ l)).setCc (.code t c ρ)).gas g).next (hK _ hw)
+    have key0 : ∀ (l1 : List SVal) (g : GasLimits), denStack l = #[] → K ⟨l1 ++ l, c0, c1, c2, c3, c4, c5, c7, .code t c ρ, ch⟩ →
+        Next Γ x₀ R n { x with stack := denStack l1, gas := g, cc := (SCont.code t c ρ).den } := by
+      intro l1 g he hw
+      have := key l1 g hw
+      rwa [he, Array.empty_append] at this
+    cases na with
+    | none =>
+      rw [SCont.den, VM.run_jump_ordinary_cdata, if_neg (by simp), ← denStack_toArray, VmState.closureStack_mk]
+      simp only [show ¬ (0 : Int) ≤ -1 by decide, false_and, if_false]
+      split
+      · rename_i he
+        have := key0 l' x.gas (by simpa using he) hw
+        rw [← hx] at this
+        exact this
+      · rw [hx]; exact key l' _ hw
+    | some k =>
+      obtain ⟨hk, hw⟩ := firstK_spec hw
+      have h1 : (if 0 ≤ Int.ofNat k ∧ (Int.ofNat k).toNat < x.stack.size then x.stack.extract (x.stack.size - (Int.ofNat k).toNat) x.stack.size
+          else x.stack) = denStack (l'.take k) := by
+        rw [hx, show (Int.ofNat k).toNat = k from rfl]
+        split
+        · exact denStack_first hk
+        · rename_i hc
+          have : ¬k < l'.length := fun h => hc ⟨Int.natCast_nonneg _, by rw [denStack_size]; exact h⟩
+          rw [List.take_of_length_le (by omega)]
+      rw [SCont.den, VM.run_jump_ordinary_cdata, if_neg (by rw [hx, denStack_size]; simp; omega), ← denStack_toArray, VmState.closureStack_mk]
+      simp only [h1]
+      split
+      · rename_i he
+        have he : denStack l = #[] := by simpa using he
+        split
+        · exact key0 _ _ he hw
+        · rename_i hc
+          have := key0 (l'.take k) x.gas he hw
+          rw [← h1, if_neg hc] at this
+          exact this
+      · exact key _ _ hw
   | _ =>
     simp only [SCont.den, VM.run_jump_whileCond, VM.run_jump_whileBody, VM.run_jump_untilBody, VM.run_jump_repeatBody,
       VM.run_jump_againBody, VM.run_jump_envelope]
@@ -386,7 +446,7 @@ theorem Out.jump {n : Nat} {K : SState → Prop} (hK : ∀ s, K s → Later Γ n
 
 /-- A jump to a continuation written out raises no exception: what it leads to does not look at what it started from. -/
 theorem Out.jump_ok {n : Nat} {K : SState → Prop} {k : SCont} {s' : SState} {y x₁ : VmState} (hw : jumpK k K s')
-    (h : Out x₁ R (ExceptT.run (VM.jump k.den) y) (fun _ y => Next Γ x₁ R n y)) (hc : x₁.cstate = x₀.cstate := by rfl)
+    (hst : y.stack = denStack s'.stack) (h : Out x₁ R (ExceptT.run (VM.jump k.den) y) (fun _ y => Next Γ x₁ R n y)) (hc : x₁.cstate = x₀.cstate := by rfl)
     (hm : x₁.maxLibraryLoads = x₀.maxLibraryLoads := by rfl) :
     Out x₀ R (ExceptT.run (VM.jump k.den) y) (fun _ y => Next Γ x₀ R n y) := by
   have ok : ∃ z, ExceptT.run (VM.jump k.den) y = (.ok (), z) := by
@@ -395,9 +455,15 @@ theorem Out.jump_ok {n : Nat} {K : SState → Prop} {k : SCont} {s' : SState} {y
     | code r c ρ => rw [SCont.den, VM.run_jump_ordinary]; exact ⟨_, rfl⟩
     | quit n => rw [SCont.den, VM.run_jump_quit]; exact ⟨_, rfl⟩
     | excQuit => rw [SCont.den, VM.run_jump_excQuit]; exact ⟨_, rfl⟩
-    | clo t c ρ l =>
-      rw [SCont.den, VM.run_jump_ordinary_cdata, if_neg (by simp)]
-      exact ⟨_, rfl⟩
+    | clo t c ρ l na => cases na with
+      | none =>
+        rw [SCont.den, VM.run_jump_ordinary_cdata, if_neg (by simp)]
+        exact ⟨_, rfl⟩
+      | some k =>
+        obtain ⟨l', c0, c1, c2, c3, c4, c5, c7, cc, ch⟩ := s'
+        obtain ⟨hk, -⟩ := firstK_spec hw
+        rw [SCont.den, VM.run_jump_ordinary_cdata, if_neg (by rw [hst, denStack_size]; simp; omega)]
+        exact ⟨_, rfl⟩
     | _ =>
       simp only [SCont.den, VM.run_jump_whileCond, VM.run_jump_whileBody, VM.run_jump_untilBody, VM.run_jump_repeatBody,
         VM.run_jump_againBody, VM.run_jump_envelope]
@@ -517,8 +583,10 @@ theorem later_raised {n : Nat} (hH : s.Handled Γ n) {e : Int} {v : SVal} (he : 
     · exact later_excArg ⟨he, hv⟩ rfl rfl (show 0 < freeNestedContJump by decide)
   · rename_i t c r
     exact code t c r [] _ rfl hH
-  · rename_i t c r l
-    exact later_clo (code t c r l _ rfl hH)
+  · rename_i t c r l na
+    cases na with
+    | none => exact later_clo (code t c r l _ rfl hH)
+    | some => exact hH.elim
   · exact hH.elim
 
 theorem Here.raised (h : Here Γ x₀ R s x) (e : Int) (v : SVal) :

@@ -354,17 +354,29 @@ theorem throwArgIfNot_rule (e : Int) : Rule (.throwArgIfNot e) (wThrowArgIf true
 
 /-! ## Global variables -/
 
+/-- The entry `k` of the list, null behind its end. -/
+def globK (k : Nat) (l : List SVal) (f : SVal → Prop) : Prop := match l with
+  | [] => f .null
+  | v :: l => match k with
+    | 0 => f v
+    | k + 1 => globK k l f
+
+theorem globK_eq {k : Nat} {l : List SVal} {f : SVal → Prop} (h : globK k l f) : f (l[k]?.getD .null) := by
+  induction l generalizing k with
+  | nil => unfold globK at h; exact h
+  | cons v l ih => cases k with
+    | zero => unfold globK at h; exact h
+    | succ k => unfold globK at h; exact ih h
+
 /-- `GETGLOB k`: null for one never set. -/
-def wGetGlob (k : Nat) : Wp := fun _ K _ s => match s.c7[k]? with
-  | some v => K (s.setStack (v :: s.stack))
-  | none => K (s.setStack (.null :: s.stack))
+def wGetGlob (k : Nat) : Wp := fun _ K _ s => globK k s.c7 fun v => K (s.setStack (v :: s.stack))
 
 theorem getGlob_rule (k : Nat) : Rule (.tonEnvOp (.getGlob k)) (wGetGlob k) := by
   intro Γ n K K' hΓ hK hK' s x₀ R x h hc hH hw
   have hr : x.regs.c7 = (denList s.c7).toArray := by rw [h.den.regs]; rfl
   rw [Spec.getGlob, hr]
   have hsz : (denList s.c7).toArray.size = s.c7.length := by rw [denList_eq]; simp
-  unfold wGetGlob at hw
+  have hw := globK_eq hw
   split
   · rename_i hk
     rw [hsz] at hk

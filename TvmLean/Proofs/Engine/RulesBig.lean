@@ -223,7 +223,7 @@ theorem saveAll_defineC1 {k k' c1 : SCont} (h : k.saveAll (·.withC1 c1) = some 
   | any => cases h
   | code t c r => cases h; simp only [SCont.den, Continuation.defineC1, Continuation.forceCdata, withC1_den]; generalize r.den = q; rcases q with ⟨_, _ | _⟩ <;> rfl
   | env k r => cases h; simp only [SCont.den, Continuation.defineC1, Continuation.forceCdata, withC1_den]; generalize r.den = q; rcases q with ⟨_, _ | _⟩ <;> rfl
-  | clo t c r l => cases h; simp only [SCont.den, Continuation.defineC1, Continuation.forceCdata, withC1_den]; generalize r.den = q; rcases q with ⟨_, _ | _⟩ <;> rfl
+  | clo t c r l na => cases h; simp only [SCont.den, Continuation.defineC1, Continuation.forceCdata, withC1_den]; generalize r.den = q; rcases q with ⟨_, _ | _⟩ <;> rfl
   | _ => cases h; simp only [SCont.den, Continuation.defineC1, Continuation.forceCdata, withC1_den]; rfl
 
 /-! ## `TRY` -/
@@ -234,7 +234,7 @@ theorem saveAll_defineC2 {k k' c2 : SCont} (h : k.saveAll (·.withC2 c2) = some 
   | any => cases h
   | code t c r => cases h; simp only [SCont.den, Continuation.defineC2, Continuation.forceCdata, withC2_den]; generalize r.den = q; rcases q with ⟨_, _, _ | _⟩ <;> rfl
   | env k r => cases h; simp only [SCont.den, Continuation.defineC2, Continuation.forceCdata, withC2_den]; generalize r.den = q; rcases q with ⟨_, _, _ | _⟩ <;> rfl
-  | clo t c r l => cases h; simp only [SCont.den, Continuation.defineC2, Continuation.forceCdata, withC2_den]; generalize r.den = q; rcases q with ⟨_, _, _ | _⟩ <;> rfl
+  | clo t c r l na => cases h; simp only [SCont.den, Continuation.defineC2, Continuation.forceCdata, withC2_den]; generalize r.den = q; rcases q with ⟨_, _, _ | _⟩ <;> rfl
   | _ => cases h; simp only [SCont.den, Continuation.defineC2, Continuation.forceCdata, withC2_den]; rfl
 
 theorem saveAll_defineC0 {k k' c0 : SCont} (h : k.saveAll (·.withC0 c0) = some k') : k.den.defineC0 c0.den = k'.den := by
@@ -243,7 +243,7 @@ theorem saveAll_defineC0 {k k' c0 : SCont} (h : k.saveAll (·.withC0 c0) = some 
   | any => cases h
   | code t c r => cases h; simp only [SCont.den, Continuation.defineC0, Continuation.forceCdata, withC0_den]; generalize r.den = q; rcases q with ⟨_ | _⟩ <;> rfl
   | env k r => cases h; simp only [SCont.den, Continuation.defineC0, Continuation.forceCdata, withC0_den]; generalize r.den = q; rcases q with ⟨_ | _⟩ <;> rfl
-  | clo t c r l => cases h; simp only [SCont.den, Continuation.defineC0, Continuation.forceCdata, withC0_den]; generalize r.den = q; rcases q with ⟨_ | _⟩ <;> rfl
+  | clo t c r l na => cases h; simp only [SCont.den, Continuation.defineC0, Continuation.forceCdata, withC0_den]; generalize r.den = q; rcases q with ⟨_ | _⟩ <;> rfl
   | _ => cases h; simp only [SCont.den, Continuation.defineC0, Continuation.forceCdata, withC0_den]; rfl
 
 /-- What a `TRY` saves: the code after it with `c0`, `c1`, `c2`. -/

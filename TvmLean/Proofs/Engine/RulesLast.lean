@@ -93,7 +93,7 @@ theorem save_define {k k' : SCont} {f : SRegs → Option SRegs} {i : Nat} {v : V
       have h2 := hf _ _ hr
       simp only [SCont.den, Continuation.defineCtr, Continuation.forceCdata, h2]; rfl
     · cases h
-  | clo t c r l =>
+  | clo t c r l na =>
     simp only [SCont.save] at h
     split at h
     · rename_i r' hr; cases h

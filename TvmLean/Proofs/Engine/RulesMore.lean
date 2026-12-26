@@ -172,7 +172,7 @@ theorem ifnot_rule : Rule .ifnot (wIf true) := by
 def enterAsIsK (k : SCont) (K : SState → Prop) (s : SState) : Prop :=
   match k with
   | .any _ => False
-  | .clo _ _ _ _ => False
+  | .clo _ _ _ _ _ => False
   | k => K (s.setCc k)
 
 def wIfJmp (neg : Bool) : Wp := fun _ _ K' s => popContK s.stack fun k l => popBoolK l fun p _ l => match neg with
