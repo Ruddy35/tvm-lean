@@ -254,10 +254,24 @@ said of the contract as a whole, but the rules of the other kind are proved of e
 
 The result, in `DIR`: `Vault.lean` (`VaultExt.lean`, `VaultInt.lean`: of one kind), the module with the theorems;
 `Vault.standard.html` (English and Russian; `Vault.standard.md`, `Vault.standard.ru.md`: the same text), a page for people;
-`Vault.standard.json`. The page begins with five questions, each answered `proved`, `not proved: here is the path` or `not looked
-at` (standard_answers.py): can a stranger take the money, change the owner or the key, replace the code, use a signed message twice,
-burn the money on fees; and with what the answers do not cover. An answer that rests on an owner or a key is `proved` only if who can
-change that one is proved too.
+`Vault.standard.json` (`answers`: the verdicts by their topics, `questions`: with their words). The page begins with six questions, each answered
+`proved`, `not proved: here is the path` or `not looked at` (standard_answers.py), and with what the answers do not cover. An answer that rests on an
+owner or a key is `proved` only if who can change that one is proved too. A question asks what the theorem behind its `proved` says, no more:
+
+| topic | the question: can a stranger | `proved` rests on | said beside it, not proved |
+|---|---|---|---|
+| `ton` | take its TON | `SendsBy`, or `SendsTo`, or `SendsWithin` + `SendsOnce` (+ `SendsBack`): the TON of its messages | tokens; the fees of what it sends |
+| `orders` | make it order other contracts about: move its tokens, mint, pay out | `SendsBy` of those the data name; or `SendsBack`, if no answer the tool saw is an order by a standard | what a stranger can make it send, message by message |
+| `owner` | change the owner or the key | `FieldKept` of the addresses and keys the contract asks for | which other fields a stranger can change: balances, reserves, prices |
+| `code` | replace the code | `CodeBy`, or a code that never changes | what a new code does |
+| `replay` | have a signed message work twice | `CounterGuard` (`no_replay`), or external messages that do nothing | internal messages, which can be repeated |
+| `gas` | burn its TON on the fees of external messages | `RunsPay` | what it pays beyond an internal message's own TON |
+
+**The tokens of an exchange, a vault, a lending contract move by its messages** to its token wallets and other contracts, which carry hardly any TON: that a stranger
+cannot take its TON says nothing of them. So `orders` names every message a stranger can make it send (standard_orders.py): to whom, with which operation, what that
+does by TEP-74 or TEP-62 (`transfer`: **this moves tokens**), whether the amount and the new owner come out of the message, and whether the tool saw a condition on who wrote.
+`SendsBack` alone is no `proved`: a stranger can write by way of the contract's own token wallet (`transfer_notification`), and that one gets the answer
+(`examples/standard/orders-back.tolk`). What the messages say is read off the code, not proved; so is which fields change.
 `shown`: the kernel checked it, on the three standard axioms, and the statement is read back from the compiled module.
 `NOT shown`: with the paths that do it unauthorised as far as the tool sees; no proof of a fault. What the messages do, path by
 path, is in the words of `tools/contract-map` and is no part of the proof. A line `rules standard` in an `Inv.lean` does the same
@@ -288,7 +302,8 @@ nothing is saved then, the counter neither, and the signed message can be sent a
 
 Each rule is broken by a contract of `tools/contract-check/examples/standard`: `guarded.tolk` has them all, `faulty.tolk` is the
 same without the checks, `wallet3-noseqno.fif` is wallet v3 without the comparison of the seqno (only the replay is not shown),
-`wallet3-accept-first.fif` with `ACCEPT` before the checks (only who pays is not shown).
+`wallet3-accept-first.fif` with `ACCEPT` before the checks (only who pays is not shown); `orders.tolk` moves its tokens at anybody's word, `orders-owner.tolk` asks for
+its owner first, `orders-back.tolk` sends the tokens on that anybody says have come.
 
 `--precheck` prints, before a proof, which instructions and control-flow patterns of the code
 symbolic execution does not cover (`tools/spec-coverage`, below).

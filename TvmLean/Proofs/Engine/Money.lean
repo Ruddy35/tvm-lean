@@ -58,16 +58,16 @@ theorem amount_of {v : Nat} (h : Rem msg l (natToBits (bytesLen v) 4 ++ (natToBi
   simp only [h2, e1, bitsToNat_natToBits (bytesLen v) 4, Nat.mod_eq_of_lt (show bytesLen v < 2 ^ 4 by simpa using hn)]
   rw [e2, bitsToNat_natToBits, Nat.mod_eq_of_lt (lt_bytes v)]
 
-/-- No amount: a length of zero in the first of `k` zeros. -/
-theorem amount_zero {k : Nat} (h : Rem msg l (natToBits 0 k ++ T)) (hk : 4 ≤ k) : (Place.mk l .coins).amount msg = 0 := by
+/-- No amount: a length of zero in the first four bits of a number that has `k` (what comes after it in the message, in one). -/
+theorem amount_zero {a k : Nat} (h : Rem msg l (natToBits a k ++ T)) (hk : 4 ≤ k) (ha : a < 2 ^ (k - 4)) : (Place.mk l .coins).amount msg = 0 := by
   obtain ⟨A, h1, h2⟩ := h
   unfold AtBit at h2
-  have e : natToBits 0 k = natToBits 0 4 ++ natToBits 0 (k - 4) := by
-    have := natToBits_append 0 0 4 (k - 4) (Nat.two_pow_pos _)
+  have e : natToBits a k = natToBits 0 4 ++ natToBits a (k - 4) := by
+    have := natToBits_append 0 a 4 (k - 4) ha
     rw [show 4 + (k - 4) = k by omega] at this
     simpa using this
   have e1 : bitsToNat (msg.bits.extract A.size (A.size + 4)) = 0 := by
-    have := extract_mid A (natToBits 0 4) (natToBits 0 (k - 4) ++ T)
+    have := extract_mid A (natToBits 0 4) (natToBits a (k - 4) ++ T)
     rw [natToBits_size, ← Array.append_assoc (xs := natToBits 0 4), ← e, ← h1] at this
     rw [this]; decide
   unfold Place.amount
@@ -171,12 +171,13 @@ def carriesBy (header? : Option (Expr × Expr × Expr)) (e value mode msg : Expr
       let some hn ← shortLength? a | return none
       return some (v, mkAppN (mkConst ``amount_of) #[msg, l₂, T₄, v, r₂, hn])
     -- zeros, the first four of them the length
-    let some hz ← same a (toExpr 0) | return none
+    if a.hasFVar then return none
+    let .lit (.natVal i) ← kwhnf a | return none
     let some n := k.nat? | return none
-    unless 4 ≤ n do return none
-    let r₂ := mkExpectedPropHint r₂ (mkApp3 (mkConst ``Rem) msg l₂ (← mkAppM ``HAppend.hAppend #[mkApp2 (mkConst ``natToBits) (toExpr 0) k, T₃]))
-    discard <| pure hz
-    return some (toExpr 0, mkAppN (mkConst ``amount_zero) #[msg, l₂, T₃, k, r₂, ← mkDecideProof (← mkLe (toExpr 4) k)]) : MetaM (Option (Expr × Expr))) | return none
+    unless 4 ≤ n && i < 2 ^ (n - 4) do return none
+    let r₂ := mkExpectedPropHint r₂ (mkApp3 (mkConst ``Rem) msg l₂ (← mkAppM ``HAppend.hAppend #[mkApp2 (mkConst ``natToBits) (toExpr i) k, T₃]))
+    let hi ← mkDecideProof (← mkLt (toExpr i) (← mkAppM ``HPow.hPow #[toExpr 2, ← mkAppM ``HSub.hSub #[k, toExpr 4]]))
+    return some (toExpr 0, mkAppN (mkConst ``amount_zero) #[msg, l₂, T₃, toExpr i, k, r₂, ← mkDecideProof (← mkLe (toExpr 4) k), hi]) : MetaM (Option (Expr × Expr))) | return none
   -- `amount = 0`, or `amount ≤ value`
   let amount0 ← mkEq amount (toExpr 0)
   let and' (x : Nat) : MetaM Expr := do mkEq (← mkAppM ``HAnd.hAnd #[mode, toExpr x]) (toExpr 0)

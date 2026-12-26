@@ -1,5 +1,5 @@
 """The page of `contract-check --standard` (standard_page.py) as one HTML file that needs nothing else, in English and in
-Russian: the four answers first, the details folded under them."""
+Russian: the answers first, the details folded under them."""
 
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ def page(r: dict) -> str:
     mains = []
     for lang, more, other in (("en", "The details: every statement with its rule", "Русский"), ("ru", "Подробности: каждое утверждение с его правилом", "English")):
         md = standard_page.page(r, lang)
-        labels = {standard_answers.label(v): v for v in ("proved", "open", "unseen")}  # (in the language `page` has just set)
+        labels = {standard_answers.label(v, t): v for v in ("proved", "open", "unseen") for t in ("", *standard_answers.TOPICS)}  # (in the language `page` has just set)
         to = "ru" if lang == "en" else "en"
         mains.append(f'<main lang="{lang}">\n<nav><a href="#" data-l="{to}">{other}</a></nav>\n' + body(md, labels).replace("@@MORE@@", more) + "\n</main>")
     return (f'<!DOCTYPE html>\n<html lang="en">\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n'

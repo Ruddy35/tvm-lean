@@ -300,12 +300,13 @@ def proveMaster (_args : Array Syntax) (_SH : StepSimp) (old : Std.HashSet FVarI
     let stays ← staysNow.get
     let carries ← carried.get
     let words ← sent.get
+    let new ← if what == "data" then dataJson A body (← newDataNow.get) else pure Json.null
     let free ← freeNow.get
     let j := Json.mkObj [("what", what),
       ("kind", if (e.getArg! 0).isConstOf ``MsgKind.internal then "int" else if (e.getArg! 0).isConstOf ``MsgKind.external then "ext" else "tt"),
       ("who", Json.arr (who.filterMap whoJson)), ("either", Json.arr (either.map fun l => Json.arr (l.filterMap whoJson))), ("facts", toJson (facts.map (·.2))), ("place", ← place.get)] |>.mergeObj <|
       Json.mkObj (match free with | some why => [("free", Json.str why)] | none => []) |>.mergeObj <|
-      Json.mkObj (if what == "data" then [("stays", if free.isSome then Json.null else stays)] else if what == "send" then [("carries", toJson carries), ("sent", words)] else [])
+      Json.mkObj (if what == "data" then [("stays", if free.isSome then Json.null else stays), ("new", if free.isSome then Json.null else new)] else if what == "send" then [("carries", toJson carries), ("sent", words)] else [])
     let line := s!"[masters] {j.compress}"
     unless (← said.get).contains line do
       said.modify (·.insert line)
