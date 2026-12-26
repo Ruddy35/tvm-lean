@@ -414,6 +414,51 @@ else a closer may not match the goal with the hypothesis). Its two runs of inter
 messages take nearly all the time; `--split` checks the six runs at once, in processes of their own
 (in one module Lean checks them one after another).
 
+### The books of a contract: whose money the numbers are
+
+Who may do what is seen in the bytecode; which number of the data is whose money is not. A file says it, a person's or an agent's, and the kernel proves that the
+numbers add up (TvmLean/Proofs/Books/Spec.lean):
+
+```lean
+-- contract-check: rule Books.Kept token0
+-- contract-check: rule Books.Owed shares
+-- contract-check: rule Books.Share [[reserve0], [reserve1]] [supply] []
+-- contract-check: rule Books.Fair 0x20000002 [([reserve0], token0.comes), ([reserve1], token1.comes)] [supply] shares.goes
+import TvmLean.Proofs.Books.Close
+```
+
+An `Account` is where in the data an asset (or a debt) is counted, whose word it is that so much of it came and in which messages, and which messages of the contract
+order it to be paid. The four statements are about one transaction, whatever the data (an ordinary cell) and the message:
+
+| statement | it says | it lets through |
+|---|---|---|
+| `Kept` | what is counted after, with all that the messages sent order to pay, is no more than what was counted before with what came | debts that are forgotten |
+| `Owed` | what is owed before, with all that is promised, is no more than what is owed after with what was given back | assets counted twice |
+| `Share` | the product of the reserves over the supply (to the same power) does not fall | anything once the supply is zero; harm to who pays in |
+| `Fair` | who pays in gets one share at least, and no less than the exact number less one | |
+
+`Kept`, `Owed` and `Share` belong together: each alone lets a mistake through. That something put in and taken out at once gives no more than was put in follows from them
+(`Books.same_supply`, `Books.share_trans`). What came counts only from those named: without a check of the sender `Kept` fails. **A message of an operation the
+description does not name fails the statement**, it does not count as nothing. A tolerance there is none.
+
+What they do not say: that a message can be sent at all; that whoever is believed tells the truth (the statements about a pool are not about the contract that keeps its tokens);
+that a price or its decimals are right. A wrong description is not proved, or is beside the point: read which fields it names.
+
+Run with `--engine`. At the end of a path the numbers written are followed to the reads they come from, a rounded division is an integer known by its product with the divisor,
+and the inequality left is refuted by a certificate, a sum of products of the path's conditions (`books_arith`, TvmLean/Proofs/Books/Arith.lean): found by a linear
+program, checked by the kernel. Bodies in a reference or in the message; not known: a message with a `StateInit`, sums over dictionaries, amounts in a cell the data refer to.
+`BOOKS_LOG=FILE` writes what was tried.
+
+```sh
+python3 tools/contract-check/books.py CODE.boc BOOKS.lean --runs 3000
+```
+
+looks for a concrete run of the model that breaks a statement, among data and messages of small numbers, and shows the smallest: "not proved" says nothing of the contract, such a run does
+(`TvmLean/Proofs/Books/Decide.lean`: it is proved that the program says no only where the statement is false). None found proves nothing.
+
+`tools/contract-check/examples/books`: `pool.tolk`, a product pool, `PROVED` in four minutes (439 bytes), and eight twins with one mistake each (a rounding, an update left out, a missing check
+of the sender, a unit mixed up), each refused by the statement it breaks and broken by a run.
+
 ## The behaviour map of a contract from its bytecode
 
 ```sh

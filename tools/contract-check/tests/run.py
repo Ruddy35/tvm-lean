@@ -1240,6 +1240,43 @@ def standard_wallet3_without_seqno():
     assert s["answers"] == {**ALL_PROVED, "replay": "open", "gas": "open"} and s["gas"] == ["shown"], s
 
 
+BOOKS = EXAMPLES / "books"
+# pool.tolk with one mistake each, and the statement of the books it breaks
+POOL_TWINS = {
+    "pool-swapceil": r"Share", "pool-burnceil": r"Share", "pool-burnforgot": r"Share", "pool-mixed": r"Share", "pool-mintforgot": r"Owed", "pool-nothing": r"Fair",
+    "pool-anybody": r"Kept", "pool-unbooked": r"Kept"}
+
+
+@test(full=True)
+def books_of_a_pool():
+    check(str(BOOKS / "pool.boc"), str(BOOKS / "pool-books.lean"), "--engine", "--engine-only", code=0, want=("PROVED", "axioms: propext"), never=("NOT PROVED",))
+
+
+def books_twin(name: str, statement: str):
+    def run():
+        # each end names the statement that is not shown there: this one, and no other but where one follows from another's failure
+        never = tuple(rf"{s} is not shown" for s in ("Kept", "Owed", "Share", "Fair") if s != statement and name != "pool-anybody")
+        check(str(BOOKS / f"{name}.boc"), str(BOOKS / "pool-books.lean"), "--engine", "--engine-only", code=1,
+              want=("NOT PROVED", rf"{statement} is not shown"), never=("path: stopped", *never))
+    run.__name__ = f"books_refused_{name.replace('-', '_')}"
+    return run
+
+
+for _name, _statement in POOL_TWINS.items():
+    test(full=True)(books_twin(_name, _statement))
+
+
+@test(full=True)
+def books_broken_by_a_run():
+    # what is not proved of the twins is false of them: a run of the model breaks the very statement; of the sound pool none does
+    for name, statement in {"pool": None, **POOL_TWINS}.items():
+        out = subprocess.run([sys.executable, str(TOOL.parent / "books.py"), str(BOOKS / f"{name}.boc"), str(BOOKS / "pool-books.lean"), "--runs", "3000"],
+                             cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        broken = set(re.findall(r"^BROKEN (\w+)", out.stdout, re.M))
+        want = {"Kept", "Owed"} if name == "pool-anybody" else {statement} - {None}
+        assert out.returncode == (1 if statement else 0) and broken == want, f"{name}: broken {broken}, not {want}\n{out.stdout[-2500:]}"
+
+
 def main() -> None:
     full = "--full" in sys.argv
     names = [a for a in sys.argv[1:] if not a.startswith("--")]
