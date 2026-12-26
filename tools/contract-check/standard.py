@@ -469,16 +469,25 @@ def run(code: str, inv_text: str | None, work: Path, name: str, extra: list[str]
         proved = any(p["proved"] for p in parts)
         # who pays for the gas: of the runs that fail too, so apart (and whether or not every path that commits was followed)
         gas = [Rule("PaysOnlySigned", "pays", f"Tx.Authorised {lean_list(result['payers'], lean_who)}", result["payers"], none=not result["payers"])
-               ] if "payers" in result else pay_rules(paths, ok) if given is None and (ok or any(p.kind == "external" for p in paths)) else []
+               ] + ([Rule("PaysOnlyCounted", "payscounted", result["counted"]["lean"], **{k: result["counted"][k] for k in ("place", "width", "body")})] if "counted" in result else []) if "payers" in result else pay_rules(paths, ok) if given is None and (ok or any(p.kind == "external" for p in paths)) else []
+        def paid(rs: list, module: str) -> list[str] | None:
+            """The run of these rules together: none if it proved them, else what it said."""
+            t1 = time.time()
+            both = rs[0].lean if len(rs) == 1 else "fun e old => " + " ∧ ".join(f"{r.lean} e old" for r in rs)
+            good, printed, _ = ask(code, ANY_INV + any_code + f"-- contract-check: payer {both}\n", work, module, ["--only", "pays_ext", *extra, "--timeout", str(left())])
+            why = sorted(set(re.findall(r"the gas: (.+)", printed)))[:4] or [printed[-600:]]
+            for r in rs if good or len(rs) == 1 else []:
+                r.status = "shown" if good else "NOT shown"
+                r.info |= {"seconds": round(time.time() - t1), "module": str(work / f"{module}.lean")} | ({} if good else {"why": why})
+            say(f"{' and '.join(r.name for r in rs)}: {'shown' if good else 'NOT shown'}, {time.time() - t1:.0f} s")
+            return None if good else why
+        # (of the same runs: in one, and if that does not show them one by one)
+        chosen = [r for r in gas if r.status == "chosen"]
+        if len(chosen) > 1 and time.time() - t0 < budget:
+            paid(chosen, name + "Pays")
         for r in gas:
             if r.status == "chosen" and time.time() - t0 < budget:
-                t1 = time.time()
-                good, printed, _ = ask(code, ANY_INV + any_code + f"-- contract-check: payer {r.lean}\n", work, name + r.name,
-                                             ["--only", "pays_ext", *extra, "--timeout", str(left())])
-                r.status = "shown" if good else "NOT shown"
-                r.info |= {"seconds": round(time.time() - t1), "module": str(work / f"{name}{r.name}.lean")} | (
-                    {} if good else {"why": sorted(set(re.findall(r"the gas: (.+)", printed)))[:4] or [printed[-600:]]})
-                say(f"{r.name}: {r.status}, {r.info['seconds']} s")
+                paid([r], name + r.name)
         if faults and all(faults):
             raise ToolFailed(faults[0][:2000])
         result["gas"] = [r.json() for r in gas]

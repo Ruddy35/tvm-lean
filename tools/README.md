@@ -304,8 +304,13 @@ What such a contract asks for is up to its code, which is not looked at. A contr
 
 **Harmless answers**: an operation of everybody that is in the list `S` and in none of `D`, `K`, `T`, `B` changes nothing, and sends one message at most, back to whoever wrote, with no more than came. If the tool saw what
 the answers are, and none moves something by a standard, such operations are listed apart (`answers` in the JSON); if they are all TON, notices and the like by a standard, `orders` is `proved`.
-The rule speaks of data that are an ordinary cell. What this way does not look
-at: the counter of external messages, the form of the data; an address in a cell the data refer to is named as the one there, said if the
+**The counter of what is signed** is a second rule of the same search, `Tx.CounterBy s w q w' q' who` (TvmLean/Proofs/Tx/Counter.lean, tools/contract-check/standard_counter.py):
+`CounterGuard` and `InsideGuard` in one, of data that are an ordinary cell, with the counter in the `w` bits at the bit `q` of the body of an external message, in the `w'` at `q'` of an
+internal one; the module has `no_replay` and `no_replay_inside` of it. The first run writes at every end which numbers of the data the message carried and whether they grew; if one is
+carried by all, the second states the rule beside `Tx.Guarded`, and is repeated without it if it is this one that is not shown. Not stated if a run was let go of (whoever may do anything
+may do anything with the counter), and no other guard is known: of a set of the messages seen with a time limit (highload wallets) the page says `not proved`.
+The rules speak of data that are an ordinary cell. What this way does not look
+at: the form of the data; an address in a cell the data refer to is named as the one there, said if the
 references to it are ordinary cells, no libraries. Times (one core, 3 to 10 GB): 459 instructions 3 min
 in all, 3619 instructions (a router of a DEX) 6 min for each of the two runs.
 
@@ -322,7 +327,7 @@ leads to, or a parameter of the network's configuration (`Where.config`): the el
 configuration of the transaction is a dictionary of ordinary cells (`Dict.WF` in the statement itself; the network refuses another, `valid_config_data` in
 block.cpp); the same of a list in the data. An account in any workchain is `not proved`: its twin in another can be deployed by anybody. Who may add to a list
 is asked of the data as a whole, not of the bit the list is behind. Not named yet: a list behind another optional reference, whose number is no constant.
-Contracts: `configured.tolk`, `numbers.tolk`, `listed.tolk`, and `configured-faulty.tolk`, `listed-faulty.tolk` with each check broken.
+Contracts: `counter.tolk` (a signed order from outside and inside a message), `counter-inside.tolk`, `counter-reset.tolk` with this guard broken; `configured.tolk`, `numbers.tolk`, `listed.tolk`, and `configured-faulty.tolk`, `listed-faulty.tolk` with each check broken.
 
 Each rule is broken by a contract of `tools/contract-check/examples/standard`: `guarded.tolk` has them all, `faulty.tolk` is the
 same without the checks, `wallet3-noseqno.fif` is wallet v3 without the comparison of the seqno (only the replay is not shown),
@@ -628,6 +633,7 @@ tools/corpus/run.py tasks --tag base1 --tree '~/ws/wt/T' --timeout 600 > q.jsonl
 scripts/server/dispatch.py --servers servers.txt --tasks q.jsonl --out logs/base1
 tools/corpus/run.py report logs/base1 --md docs/audit/corpus.md
 tools/corpus/run.py tasks --tag base2 --after logs/base1 --only 'JMPX|time' > q2.jsonl    # again only what this cause stopped
+tools/corpus/run.py report --tool standard logs/std1      # of runs of `tasks --tool standard`: the six questions by the share of the runs, and what stops the most used codes
 ```
 
 ## Path-complete check of C++ handlers (KLEE)
