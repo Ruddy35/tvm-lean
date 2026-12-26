@@ -198,9 +198,8 @@ private def pfxSetGenAuxWithCells (root : Option Cell) (key : BitString) (n : Na
         let b0 ← withLoads #[cell] (storeVal b0)
         return (some b0.finalize, true, 1, #[cell])
 
-      -- Fork
-      if nRem = 0 then
-        throw (.dictErr, #[cell])
+      -- Fork. With no bits left after its label (`nRem = 0`) the key ends here too (`m ≤ n`): unchanged below, where
+      -- `lookup_prefix` throws (dict.cpp:868-879)
       if payload.bitsRemaining != 0 || payload.refsRemaining != 2 then
         throw (.dictErr, #[cell])
       if hm : mRem = 0 then

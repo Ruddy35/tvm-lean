@@ -11,7 +11,7 @@ only; it pushes the value found and `-1`, or `0`; it fails only with an exceptio
 more (range_chk for the key length, cell_und or dict_err of the lookup, out of gas of the loads).
 
 * `Framed.dictLookupWithCells_error`: the lookup of the model, with a resolver that fails only with
-  cell_und (the VM's: `libraryResolveLoadsAux_error`), fails only with cell_und or dict_err;
+  cell_und (the VM's: `libraryResolveLoads_error`), fails only with cell_und or dict_err;
 * `Framed.Steps`: a VM computation framed with a relation between the stacks before and after;
   closed under `bind` (`Steps.bind`), the loads (`Steps.registerCellLoad`, `Steps.registerCellLoadList`)
   and pushes;
@@ -59,13 +59,13 @@ theorem ErrDict.dite {α : Type} {c : Prop} [Decidable c] {x : c → Except Excn
   · exact hx _
   · exact hy _
 
-/-- A resolver that fails only with cell_und (the VM's: `libraryResolveLoadsAux_error`). -/
+/-- A resolver that fails only with cell_und (the VM's: `libraryResolveLoads_error`). -/
 def ResolverCellUnd (r : Cell → Except Excno Cell) : Prop := ∀ c, ErrDict (r c)
 
 theorem resolverCellUnd_library (libs : Array Cell) (gv : Nat) (refused : Array BitString) :
     ResolverCellUnd (fun c => (libraryResolveLoads libs gv c refused).2) := by
   intro c e h
-  exact Or.inl (libraryResolveLoadsAux_error libs gv refused _ c #[] e h)
+  exact Or.inl (libraryResolveLoads_error libs gv c refused e h)
 
 theorem parseDictLabel_err (cell : Cell) (maxLen : Nat) (r : Cell → Except Excno Cell) (hr : ResolverCellUnd r) :
     ErrDict (parseDictLabel cell maxLen r) := by

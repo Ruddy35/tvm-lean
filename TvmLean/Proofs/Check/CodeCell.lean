@@ -27,7 +27,7 @@ theorem RunsCode.start {Lib : LibCond} {L C : Cell} (h : RunsCode Lib L C) {gv :
     rw [if_pos hgv]
     split
     · rename_i c hc
-      exact Or.inl (libraryCell_resolves hC (fun l hm => hh l (hl.2 l hm)) hc)
+      exact Or.inl (libraryCell_resolves hC (fun l hm => hh l (hl.2 l hm)) (by omega) hc)
     · rename_i e he
       refine Or.inr fun data stack c7 gl gm gc mdd mll fuel => ?_
       refine Framed.runWith_implicitJmpRef_any (cs := CommittedState.empty) (c := libraryCell C)

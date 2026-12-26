@@ -30,7 +30,7 @@ change is known: the stack, the gas, the cells and libraries loaded, and the lib
   `Frame`, and `runWith_framed` is `runWith_framedC` with the counters kept (`CountersOk`).
 * `ctos_framed`, `runWith_ctos` and the tactic `vm_ctos_any`: `CTOS` of any cell (`VM.loadCellSlice`
   changes only what a load changes, `loadCellSlice_frame`, and fails only with out of gas or
-  cell_und, `libraryResolveLoadsAux_error`).
+  cell_und, `libraryResolveLoads_error`).
 * `VmState.raiseDead`, `VmState.instrEnd_error_dead`, `dead_stepFinish_raiseDead`: an exception of an
   instruction kept under a name `vm_run` does not unfold, for runs whose exceptions all end the run
   (`c2 = excQuit`): its expansion (the handler's state and gas checks, the step of `excQuit`) is
@@ -518,22 +518,87 @@ theorem LoadFrame.registerCellLoads (st : VmState) (l : List LibraryLoadStep) :
       refine ⟨h1.trans h2, fun hn => ?_⟩
       rw [h3 (by rw [h1.maxLibraryLoads]; exact hn), registerLibraryLoad_none st h hn]
 
-/-- Following a library cell fails only with cell_und. -/
-theorem libraryResolveLoadsAux_error (libs : Array Cell) (gv : Nat) (refused : Array BitString) :
-    ∀ (fuel : Nat) (c : Cell) (loads : Array LibraryLoadStep) (e : Excno),
-      (libraryResolveLoadsAux libs gv refused fuel c loads).2 = .error e → e = .cellUnd := by
+/-- A lookup that follows libraries fails only where it does not end. -/
+theorem libraryLookupLoads_error (resolve : Cell → Array LibraryLoadStep → Array LibraryLoadStep × Except Excno Cell)
+    (key : BitString) : ∀ (fuel : Nat) (cell : Cell) (pos remaining : Nat) (loads : Array LibraryLoadStep) (e : Excno),
+      (libraryLookupLoads resolve key fuel cell pos remaining loads).2 = .error e → e = .fatal := by
   intro fuel
   induction fuel with
-  | zero => intro c loads e h; simp only [libraryResolveLoadsAux, Except.error.injEq] at h; exact h.symm
+  | zero => intro cell pos remaining loads e h; cases h
   | succ f ih =>
-    intro c loads e h
-    simp only [libraryResolveLoadsAux] at h
+    intro cell pos remaining loads e h
+    simp only [libraryLookupLoads] at h
     repeat' (first
       | (simp only [Except.error.injEq] at h; exact h.symm)
       | (cases h; done)
-      | exact ih _ _ e h
-      | (unfold Cell.rejectSpecial at h)
+      | exact ih _ _ _ _ e h
       | split at h)
+
+theorem libraryFindLoads_error (resolve : Cell → Array LibraryLoadStep → Array LibraryLoadStep × Except Excno Cell) (gv : Nat)
+    (hash : BitString) : ∀ (libs : List Cell) (loads : Array LibraryLoadStep) (e : Excno),
+      (libraryFindLoads resolve gv hash libs loads).2 = .error e → e = .fatal := by
+  intro libs
+  induction libs with
+  | nil => intro loads e h; cases h
+  | cons lib rest ih =>
+    intro loads e h
+    simp only [libraryFindLoads] at h
+    split at h
+    · split at h
+      · cases h
+      · exact ih _ e h
+    · split at h
+      · rename_i ls e' hlook
+        cases h
+        exact libraryLookupLoads_error _ _ _ _ _ _ _ e (by rw [hlook])
+      · split at h
+        · cases h
+        · exact ih _ e h
+
+/-- Following a library cell fails only with cell_und, or does not end. -/
+theorem libraryResolveLoadsAux_error (libs : Array Cell) (gv : Nat) (refused : Array BitString) :
+    ∀ (fuel : Nat) (c : Cell) (loads : Array LibraryLoadStep) (e : Excno),
+      (libraryResolveLoadsAux libs gv refused fuel c loads).2 = .error e → e = .cellUnd ∨ e = .fatal := by
+  intro fuel
+  induction fuel with
+  | zero => intro c loads e h; cases h; exact Or.inr rfl
+  | succ f ih =>
+    intro c loads e h
+    simp only [libraryResolveLoadsAux] at h
+    split at h
+    · cases h
+    · split at h
+      · cases h; exact Or.inl rfl
+      · split at h
+        · cases h; exact Or.inl rfl
+        · split at h
+          · rename_i ls e' hfind
+            cases h
+            exact Or.inr (libraryFindLoads_error _ _ _ _ _ e (by rw [hfind]))
+          · cases h; exact Or.inl rfl
+          · split at h
+            · unfold Cell.rejectSpecial at h
+              split at h
+              · cases h; exact Or.inl rfl
+              · cases h
+            · exact ih _ _ e h
+
+/-- Following a library cell fails only with cell_und. -/
+theorem libraryResolveLoads_error (libs : Array Cell) (gv : Nat) (c : Cell) (refused : Array BitString) (e : Excno)
+    (h : (libraryResolveLoads libs gv c refused).2 = .error e) : e = .cellUnd := by
+  unfold libraryResolveLoads at h
+  split at h
+  · cases h; rfl
+  · rename_i ls e' hne hr
+    cases h
+    rcases libraryResolveLoadsAux_error _ _ _ _ _ _ e (by rw [hr]) with rfl | rfl
+    · rfl
+    · exact (hne rfl).elim
+  · split at h
+    · split at h
+      · cases h
+      · cases h; rfl
+    · cases h
 
 /-- **`VM.loadCellSlice`** (the load of `CTOS`, a library cell followed) changes only what a load
 changes (`LoadFrame`), fails only with out of gas or cell_und, and notes no refused library without
@@ -559,7 +624,7 @@ theorem loadCellSlice_frame (c : Cell) (st : VmState) :
       refine ⟨hF, fun e h => ?_, hN⟩
       simp only [VM.run_throw, Except.error.injEq] at h
       subst h
-      rw [libraryResolveLoadsAux_error _ _ _ _ _ _ _ he]
+      rw [libraryResolveLoads_error _ _ _ _ _ he]
       decide
 
 /-! ## `CTOS` of any cell -/

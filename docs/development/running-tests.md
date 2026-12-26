@@ -43,6 +43,7 @@ the requests of the differences, to run C++ on them again (`python3 tools/txorac
 ```sh
 TVMLEAN_GLOBAL_VERSION=16 lake exe tvm-lean-tests -- --splice 100000/1          # count/seed
 lake exe tvm-lean-tests -- --splice-tx 20000/1        # versions at random
+TVMLEAN_GLOBAL_VERSION=16 lake exe tvm-lean-tests -- --shape 1000/1    # every DICT* instruction, dictionaries built for another n
 lake exe tvm-lean-tx-test -- --wide 20000 --seed 1
 lake exe tvm-lean-tx-test -- --reversion 20000 --seed 1 --base fixtures/replay fixtures/replay/cases.jsonl
 lake exe tvm-lean-tx-test -- --mutate 20000 --seed 1 --versions 16

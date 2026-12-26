@@ -1,6 +1,7 @@
 import Tests.Harness.Registry
 import Tests.Harness.OracleHarness
 import Tests.Harness.FuzzHarness
+import Tests.Harness.Gen.DictShape
 
 /-!
 # Oracle cases put together from others
@@ -8,7 +9,7 @@ import Tests.Harness.FuzzHarness
 The cases of the suites run an instruction alone or a small program around it. `spliceCases` joins the code of one to four of
 them, drawn at random from all suites, into one program on their stacks together: every instruction then runs in the state the
 others left (registers, gas already spent, loaded cells, libraries, exceptions under a handler). The joined code is put as it
-is, or in `TRY`, `RUNVM`, a loop or a called reference; a few bits of the code are flipped, a few values of the stack moved,
+is, or in `TRY`, a loop or a called reference, and that in `RUNVM` with a random mode or in two of them; a few bits of the code are flipped, a few values of the stack moved,
 and the gas limit cut, in some of the cases. In half of the cases each piece gets a stack of its own: the code drops what the
 one before it left, pushes the values of its case and runs it under a handler, so that it does what its case is about in the
 state (registers, gas, loaded cells and libraries) all the others left. Model and C++ must agree on all of them.
@@ -80,6 +81,35 @@ def wrap (code : Cell) (k : Nat) : Cell :=
   | 4 => mk [.pushRefCont code, .contExt (.atexit), .pushInt (.num 1)]
   | _ => code
 
+/-- `code` in a child VM (`RUNVM`, from version 4) on the whole stack, with a random mode: the data, `c7`, the limits and the number
+of values returned are there as far as the mode asks for them. -/
+def inRunvm (code : Cell) (rng0 : StdGen) : Cell × StdGen := Id.run do
+  let mut rng := rng0
+  let (mode, r) := randNat rng 0 511
+  let (ret, r) := randNat r 0 5
+  let limit (rng : StdGen) : Nat × StdGen :=
+    let (k, r) := randNat rng 0 3
+    if k = 0 then randNat r 1 1500 else if k = 1 then randNat r 1500 20000 else (1000000, r)
+  let (gas, r) := limit r
+  let (gasMax, r) := limit r
+  let (x, r) := randBool r
+  rng := r
+  let int (n : Nat) : Instr := .pushInt (.num (Int.ofNat n))
+  let has (b : Nat) (i : Instr) : List Instr := if mode &&& b != 0 then [i] else []
+  let is := [Instr.depth, .pushRefSlice code] ++ has 256 (int ret) ++ has 4 (.pushCtr 4) ++ has 16 (.pushCtr 7) ++ has 8 (int gas) ++
+    has 64 (int gasMax) ++ (if x then [int mode, .contExt .runvmx] else [.contExt (.runvm mode)])
+  let (b, refs) := instrBits is
+  return (Cell.mkOrdinary b refs, rng)
+
+/-- `inRunvm` for three cases in ten, one of them a child of a child. -/
+def maybeInRunvm (code : Cell) (rng0 : StdGen) : Cell × String × StdGen :=
+  let (k, rng) := randNat rng0 0 9
+  if k > 2 then (code, "", rng) else
+    let (c, rng) := inRunvm code rng
+    if k > 0 then (c, "/runvm", rng) else
+      let (c, rng) := inRunvm c rng
+      (c, "/runvm2", rng)
+
 def flipBits (c : Cell) (n : Nat) (rng : StdGen) : Cell × StdGen := Id.run do
   let mut c := c
   let mut rng := rng
@@ -128,7 +158,8 @@ def splice (pool : Array (OracleCase × Cell)) (i : Nat) (rng0 : StdGen) : Optio
     if let some ps := separate own then
       codes := ps
       stack := #[]
-  let code := wrap (chainCode codes) w
+  let (code, child, r) := maybeInRunvm (wrap (chainCode codes) w) rng
+  rng := r
   -- a value moved, doubled or dropped
   let (s, r) := randNat rng 0 9
   rng := r
@@ -144,7 +175,7 @@ def splice (pool : Array (OracleCase × Cell)) (i : Nat) (rng0 : StdGen) : Optio
   rng := r
   if stack.size > 200 || libs.size > 8 || stack.any (fun v => match v with | .cont _ | .nullCell => true | _ => false) then
     return (none, rng)
-  return (some { name := s!"splice/{i}/{if sep then "own" else "one"}/w{w}/" ++ String.intercalate " + " names, instr := { name := "SPLICE" }, codeCell? := some code,
+  return (some { name := s!"splice/{i}/{if sep then "own" else "one"}/w{w}{child}/" ++ String.intercalate " + " names, instr := { name := "SPLICE" }, codeCell? := some code,
                  initStack := stack, initCregs := regs, initC7 := c7, initLibraries := libs,
                  gasLimits := { gasLimit := Int.ofNat lim, gasMax := Int.ofNat lim, gasCredit := 0 }, fuel }, rng)
 
@@ -160,14 +191,28 @@ def poolOf (cases : Array OracleCase) : Array (OracleCase × Cell) :=
     | some cc => some (c, cc)
     | none => match assembleCp0 c.program.toList with | .ok cc => some (c, cc) | .error _ => none
 
+/-- Runs the cases on the model and C++, prints those on which they differ; adds to the numbers of cases run, skipped, failed. -/
+def report (seed : Nat) (cs : Array OracleCase) (sum : Nat × Nat × Nat) : IO (Nat × Nat × Nat) := do
+  let mut (ran, skipped, bad) := sum
+  let rs ← runOracleCases cs
+  for (c, r) in cs.zip rs do
+    if r.ok then ran := ran + 1
+    else if r.comparison?.isNone then
+      skipped := skipped + 1
+      if skipped ≤ 5 then IO.println s!"[skipped] seed={seed} {c.name}: {(r.error?.getD "").take 160}"
+    else
+      ran := ran + 1
+      bad := bad + 1
+      IO.println s!"[FAIL] seed={seed} {c.instr.name}/{c.name}: {r.error?.getD ""}\n{describe c}"
+  (← IO.getStdout).flush
+  return (ran, skipped, bad)
+
 /-- `count` joined cases (seed `seed`) of the pool, in batches; prints those on which the model and C++ differ, and returns
 their number. -/
 def run (cases : Array OracleCase) (count seed : Nat) : IO Nat := do
   let pool := poolOf cases
   let batch := 2000
-  let mut bad := 0
-  let mut ran := 0
-  let mut skipped := 0
+  let mut sum := (0, 0, 0)
   for b in [0:(count + batch - 1) / batch] do
     let mut rng := mkStdGen (seed + b)
     let mut cs : Array OracleCase := #[]
@@ -175,18 +220,17 @@ def run (cases : Array OracleCase) (count seed : Nat) : IO Nat := do
       let (c?, r) := splice pool i rng
       rng := r
       if let some c := c? then cs := cs.push c
-    let rs ← runOracleCases cs
-    for (c, r) in cs.zip rs do
-      if r.ok then ran := ran + 1
-      else if r.comparison?.isNone then
-        skipped := skipped + 1
-        if skipped ≤ 5 then IO.println s!"[skipped] seed={seed + b} {c.name}: {(r.error?.getD "").take 160}"
-      else
-        ran := ran + 1
-        bad := bad + 1
-        IO.println s!"[FAIL] seed={seed + b} {c.name}: {r.error?.getD ""}\n{describe c}"
-    (← IO.getStdout).flush
-  IO.println s!"spliced: cases={ran} skipped={skipped} failures={bad}"
-  return bad
+    sum ← report (seed + b) cs sum
+  IO.println s!"spliced: cases={sum.1} skipped={sum.2.1} failures={sum.2.2}"
+  return sum.2.2
+
+/-- Every dictionary suite on `count` dictionaries read with a key length they were not built for (`Tests.Gen.DictShape`). -/
+def runShapes (suites : Array InstrSuite) (count seed : Nat) : IO Nat := do
+  let mut sum := (0, 0, 0)
+  for s in suites do
+    let cs := Tests.Gen.DictShape.casesOf s.id.name s.oracle count seed
+    if !cs.isEmpty then sum ← report seed cs sum
+  IO.println s!"spliced: shapes, cases={sum.1} skipped={sum.2.1} failures={sum.2.2}"
+  return sum.2.2
 
 end Tests.Splice

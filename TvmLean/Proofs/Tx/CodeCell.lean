@@ -1,4 +1,5 @@
 import TvmLean.Proofs.Tx.Shape
+import TvmLean.Proofs.Exec.LibraryFree
 
 /-!
 # A code kept in a library
@@ -24,33 +25,9 @@ whose code is kept in a library stores as its code. -/
 def libraryCell (C : Cell) : Cell :=
   { bits := natToBits 2 8 ++ bytesToBits C.hashBytes, refs := #[], special := true, levelMask := 0 }
 
-theorem found_mem {h : BitString} {gv : Nat} : ∀ (libs : List Cell) (ls : Array LibraryLoadStep) (o : Option Cell) (root : Cell),
-    (libs.foldl (fun (x : Array LibraryLoadStep × Option Cell) lib =>
-      match x with
-      | (ls, found) =>
-        match found with
-        | some _ => (ls, found)
-        | none => (if gv < 4 then ls ++ (dictLookupVisitedCells (some lib) h).map .cell else ls, lookupLibraryIn? h lib))
-      (ls, o)).2 = some root → o = some root ∨ ∃ lib ∈ libs, lookupLibraryIn? h lib = some root := by
-  intro libs
-  induction libs with
-  | nil => intro ls o root hr; exact Or.inl hr
-  | cons lib libs ih =>
-    intro ls o root hr
-    rw [List.foldl_cons] at hr
-    cases o with
-    | some x =>
-      rcases ih _ _ _ hr with h1 | ⟨l, hl, h1⟩
-      · exact Or.inl h1
-      · exact Or.inr ⟨l, List.mem_cons_of_mem _ hl, h1⟩
-    | none =>
-      rcases ih _ _ _ hr with h1 | ⟨l, hl, h1⟩
-      · exact Or.inr ⟨lib, List.mem_cons_self, h1⟩
-      · exact Or.inr ⟨l, List.mem_cons_of_mem _ hl, h1⟩
-
-/-- **What the library cell of `C` loads as** with collections of which `LibHolds` holds: `C`, or nothing. -/
+/-- **What the library cell of `C` loads as** from version 4 on, with collections of which `LibHolds` holds: `C`, or nothing. -/
 theorem libraryCell_resolves {C : Cell} (hC : C.special = false) {libs : Array Cell} (hl : ∀ l ∈ libs, LibHolds C l)
-    {gv : Nat} {R : Array BitString} {root : Cell}
+    {gv : Nat} (hv : 4 ≤ gv) {R : Array BitString} {root : Cell}
     (h : (libraryResolveLoads libs gv (libraryCell C) R).2 = .ok root) : root = C := by
   have hsize : (bytesToBits C.hashBytes).size = 256 := by
     rw [bytesToBits_size, Cell.hashBytes_size]
@@ -63,8 +40,7 @@ theorem libraryCell_resolves {C : Cell} (hC : C.special = false) {libs : Array C
   have h0 : ((libraryCell C).bits.extract 0 8) = natToBits 2 8 := by
     rw [hbits, Array.extract_append, h8, show (natToBits 2 8).extract 0 8 = natToBits 2 8 by decide,
       show (bytesToBits C.hashBytes).extract (0 - 8) (8 - 8) = #[] by simp, Array.append_empty]
-  unfold libraryResolveLoads at h
-  rw [show libraryChainBound = 1022 + 1 + 1 from rfl, libraryResolveLoadsAux] at h
+  rw [libraryResolveLoads_ok hv, show libraryChainBound = 1022 + 1 + 1 from rfl, libraryResolveLoadsAux] at h
   have hs : (libraryCell C).special = true := rfl
   have hc : ((libraryCell C).bits.size != 8 + 256 || bitsToNat ((libraryCell C).bits.extract 0 8) != 2) = false := by
     rw [h0, hbits, Array.size_append, h8, hsize]
@@ -73,32 +49,28 @@ theorem libraryCell_resolves {C : Cell} (hC : C.special = false) {libs : Array C
   simp only [Bool.not_true, Bool.false_eq_true, if_false, he] at h
   split at h
   · cases h
-  · rw [← Array.foldl_toList] at h
-    generalize hf : List.foldl _ _ _ = x at h
-    obtain ⟨ls, found⟩ := x
-    cases found with
-    | none => cases h
+  · rw [libraryFindLoads_free _ hv] at h
+    cases hf : libs.toList.findSome? (lookupLibraryIn? (bytesToBits C.hashBytes)) with
+    | none => rw [hf] at h; cases h
     | some r =>
-      have hmem := found_mem libs.toList _ none r (congrArg Prod.snd hf)
-      rcases hmem with hn | ⟨lib, hlib, hr⟩
-      · cases hn
-      · obtain rfl : r = C := hl lib (by simpa using hlib) r hr
-        dsimp only at h
-        split at h
-        · unfold Cell.rejectSpecial at h
-          rw [hC] at h
-          cases h
-          rfl
-        · rw [libraryResolveLoadsAux, hC] at h
-          cases h
-          rfl
+      obtain ⟨lib, hlib, hr⟩ := List.exists_of_findSome?_eq_some hf
+      obtain rfl : r = C := hl lib (by simpa using hlib) r hr
+      rw [hf] at h
+      dsimp only at h
+      split at h
+      · unfold Cell.rejectSpecial at h
+        rw [hC] at h
+        cases h
+        rfl
+      · rw [libraryResolveLoadsAux, hC] at h
+        cases h
+        rfl
 
 /-- Whatever libraries a step refuses (`max_library_loads`), from version 5 on a cell loads as it does when none is
 refused, or not at all. -/
 theorem resolves_of_refused {libs : Array Cell} {gv : Nat} (hv : 5 ≤ gv) {c root : Cell} {R : Array BitString}
     (h : (libraryResolveLoads libs gv c R).2 = .ok root) : (libraryResolveLoads libs gv c).2 = .ok root := by
-  unfold libraryResolveLoads at h ⊢
-  rw [show libraryChainBound = 1023 + 1 from rfl, libraryResolveLoadsAux] at h ⊢
+  rw [libraryResolveLoads_ok (by omega), show libraryChainBound = 1023 + 1 from rfl, libraryResolveLoadsAux] at h ⊢
   split
   · rename_i hs; rw [if_pos hs] at h; exact h
   · rename_i hs
@@ -111,12 +83,11 @@ theorem resolves_of_refused {libs : Array Cell} {gv : Nat} (hv : 5 ≤ gv) {c ro
       rw [if_neg (by simp)]
       split at h
       · cases h
-      · revert h
-        generalize Array.foldl _ _ _ = x
-        obtain ⟨ls, found⟩ := x
-        cases found with
+      · rw [libraryFindLoads_free _ (by omega)] at h ⊢
+        revert h
+        cases libs.toList.findSome? _ with
         | none => exact id
-        | some r => dsimp only; exact id
+        | some r => simp only; exact id
 
 /-- The code cell `L` of an account runs the ordinary code `C`, in transactions that satisfy `Lib`: it is `C`, or the
 library cell of `C` and `Lib` says what `keptInLibrary C` does. -/

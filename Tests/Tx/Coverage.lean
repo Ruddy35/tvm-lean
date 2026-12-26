@@ -277,6 +277,13 @@ def configCases (x : Ctx) : Array TxCase := Id.run do
   out := out.push (deploy "malformed" (withParam x.cfg 44 (((({} : W).uint 0 8).ref Cell.empty |>.bool true).uint 1800000000 32).cell))
   return out
 
+/-- The capabilities of parameter 8 are a `long long` (mc-config.h:595): negative from 2^63 on, there are none (`has_capabilities`,
+617), so `capBounceMsgBody` neither: a bounced message has no body. -/
+def capabilityCases (x : Ctx) : Array TxCase :=
+  (#[("negative", 2 ^ 63 + 46), ("none", 42), ("all", 2 ^ 63 - 1), ("minus1", 2 ^ 64 - 1)] : Array (String × Nat)).map fun (name, caps) =>
+    x.case s!"config/p8-capabilities/{name}" (active (asm [.tonEnvOp .accept, .throw 42]))
+      (intMsg 0 a1 100000000 true none (natToBits 0x1234 16)) (withVersion x.cfg x.v caps)
+
 /-- `prepare_storage_phase` (transaction.cpp:1057-1119): `last_paid` after `now` (the emulator fails); a
 special account (parameter 31: the configuration address) in debt beyond its balance keeps its due
 payment (1084); `compute_storage_fees` (791-809) with storage prices from after `now`, from after
@@ -1225,7 +1232,7 @@ def coverageCases (cfg0 : Cell) (versions : List Nat) : Array TxCase := Id.run d
     if [4, 5, 9, 16].contains v then out := out ++ Cov.gasOverrideCases x
     if [3, 4, 7, 9].contains v then out := out ++ Cov.tickTockCarryCases x
     if [4, 9, 13, 16].contains v then out := out ++ Cov.budgetCases x once
-    out := out ++ Cov.deployCases x ++ Cov.activeStateCases x ++ Cov.activeInitCases x ++ Cov.actionListCases x true ++ Cov.sendCases x true ++
+    out := out ++ Cov.capabilityCases x ++ Cov.deployCases x ++ Cov.activeStateCases x ++ Cov.activeInitCases x ++ Cov.actionListCases x true ++ Cov.sendCases x true ++
       Cov.accountCases x true ++ Cov.stateCases x ++ Cov.serializeCases x ++ Cov.gas64Cases x ++ Cov.tickTockAddrCases x ++
       Cov.setGasLimitCases x ++ Cov.gasWrapCases x ++ Cov.flatGasCases x ++ Cov.fwd64Cases x ++
       Cov.storage64Cases x ++ Cov.lt64Cases x ++ Cov.fine64Cases x

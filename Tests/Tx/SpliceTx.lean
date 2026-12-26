@@ -56,7 +56,9 @@ def program (pool : Array (OracleCase × Cell)) (rng0 : StdGen) : Cell × Option
     let (a, r) := randAction rng
     rng := r
     codes := codes ++ [asm a]
-  return (Splice.wrap (Splice.chainCode codes) w, libs, value, rng)
+  let (code, _, r) := Splice.maybeInRunvm (Splice.wrap (Splice.chainCode codes) w) rng
+  rng := r
+  return (code, libs, value, rng)
 
 /-- An amount: small, random, or at the edge of what the balance or the gas prices make of it. -/
 def amount (rng : StdGen) : Nat × StdGen :=
