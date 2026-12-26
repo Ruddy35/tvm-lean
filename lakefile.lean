@@ -68,6 +68,7 @@ lean_lib TvmLeanProofs where
     `TvmLean.Proofs.Engine.RulesMisc, `TvmLean.Proofs.Engine.RulesMore, `TvmLean.Proofs.Engine.RulesMsg,
     `TvmLean.Proofs.Engine.RulesRest, `TvmLean.Proofs.Engine.RulesStack, `TvmLean.Proofs.Engine.RulesStack2, `TvmLean.Proofs.Engine.RulesStd,
     `TvmLean.Proofs.Engine.RulesTuple, `TvmLean.Proofs.Engine.Run, `TvmLean.Proofs.Engine.Search,
+    `TvmLean.Proofs.Books.Close, `TvmLean.Proofs.Books.Runs,
     `TvmLean.Proofs.Engine.StepsDel, `TvmLean.Proofs.Engine.StepsGet, `TvmLean.Proofs.Engine.Sym,
     `TvmLean.Proofs.Engine.Table, `TvmLean.Proofs.Engine.Wp,
     `TvmLean.Proofs.Fast.Decode, `TvmLean.Proofs.Fast.Decode.Byte, `TvmLean.Proofs.Tx.Phases,
@@ -296,7 +297,7 @@ target checkNative pkg : Dynlib := do
   for root in #[`TvmLean.Proofs.Check.Rules, `TvmLean.Proofs.Check.FastStep, `TvmLean.Proofs.Check.DataHolds,
       `TvmLean.Proofs.Check.CodeBits, `TvmLean.Proofs.Check.DictVals, `TvmLean.Proofs.Check.SliceView, `TvmLean.Proofs.Check.TailView, `TvmLean.Proofs.Check.Flags,
       `TvmLean.Proofs.Check.AutoLoop, `TvmLean.Proofs.Check.InMsg, `TvmLean.Proofs.Check.StackNorm,
-      `TvmLean.Proofs.Check.Upgrade, `TvmLean.Proofs.Check.Sent, `TvmLean.Proofs.Engine.Case, `TvmLean.Proofs.Engine.Rule, `TvmLean.Proofs.Check.MapReport] do
+      `TvmLean.Proofs.Check.Upgrade, `TvmLean.Proofs.Check.Sent, `TvmLean.Proofs.Engine.Case, `TvmLean.Proofs.Engine.Rule, `TvmLean.Proofs.Check.MapReport, `TvmLean.Proofs.Books.Close] do
     let some mod ← findModule? root | error s!"checkNative: no module {root}"
     let .ok imports _ ← (← mod.transImports.fetch).wait | error s!"checkNative: the imports of {root}"
     for m in imports.push mod do

@@ -215,13 +215,22 @@ theorem body_moved {body body₀ : Slice} (h : body = body₀ ∨ body = bodyInR
   rcases h with h | h
   · exact h
   · subst h
-    simp [bodyInRef, Slice.readBits, Slice.ofCell, Cell.mkOrdinary] at h'
+    unfold bodyInRef at h' ⊢
+    split
+    · rfl
+    · rename_i h1
+      rw [if_neg h1] at h'
+      simp [Slice.readBits, Slice.ofCell, Cell.mkOrdinary] at h'
 
 theorem body_in {body body₀ : Slice} {b c : Bool} (h' : (b && c && !(body.readBits 1)[0]!) = true)
     (h : body = body₀ ∨ body = bodyInRef body₀) :
     Slice.ofCell (Cell.mkOrdinary #[true] #[(body.advanceBits 1).toCellRemaining]) = body₀ ∨
       Slice.ofCell (Cell.mkOrdinary #[true] #[(body.advanceBits 1).toCellRemaining]) = bodyInRef body₀ := by
-  rw [body_moved h h']; exact Or.inr rfl
+  have h1 : ¬(body₀.readBits 1)[0]! = true := by
+    rw [← body_moved h h']
+    simp only [Bool.and_eq_true, Bool.not_eq_true'] at h'
+    simp [h'.2]
+  rw [body_moved h h', bodyInRef, if_neg h1]; exact Or.inr rfl
 
 /-- The cell of an internal message, as it is written. -/
 theorem outCell_int {ihr bounce : Bool} {src dest : BitString} {grams : Nat} {extra : Option Cell} {x f lt now : Nat}

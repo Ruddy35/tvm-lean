@@ -717,7 +717,9 @@ def proveRule (args : Array Syntax) (names : Array Name) : (fuel : Nat) → MVar
   throwError "check_data_close: no hint closes the part"
 
 /-- `check_rule_prep [hints]`: what modules imported after this one do to a rule they know, before it is proved: they close
-it or write it out. None here (it fails). -/
+it or write it out, or leave `AsIs why p` where nothing else is to be tried. None here (it fails). -/
+def AsIs (_why : String) (p : Prop) : Prop := p
+
 syntax (name := checkRulePrep) "check_rule_prep" " [" Lean.Parser.Tactic.simpArg,* "]" : tactic
 macro_rules
   | `(tactic| check_rule_prep [$_args,*]) => `(tactic| fail)
@@ -749,7 +751,7 @@ parts not shown, their tags the names of their rules. -/
     if let some gs ← tryTac h (← `(tactic| check_rule_prep [$sargs,*])) then
       for g in gs do
         g.setTag name
-        left := left ++ (← proveRule args names 64 g)
+        left := left ++ (← if (← g.getType).isAppOf ``AsIs then pure [g] else proveRule args names 64 g)
       continue
     let ty' ← h.withContext do return (← unfoldDefinition? ty).getD ty
     left := left ++ (← proveRule args names 64 (← h.replaceTargetDefEq (← h.withContext do envReduce ty'.headBeta)))
