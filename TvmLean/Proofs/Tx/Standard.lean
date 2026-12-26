@@ -1,3 +1,4 @@
+import TvmLean.Proofs.DecEq
 import TvmLean.Proofs.Tx.Rules
 import TvmLean.Proofs.Exec.Spec.CellExt
 import TvmLean.Proofs.Exec.Spec.Crypto
@@ -132,6 +133,25 @@ inductive InitPart where
   | addr
   /-- `n` bits, whatever they are: the one who asks says them -/
   | any (n : Nat)
+  /-- what stands at the place `s` of the cell the references `path` lead to from the data of the contract that asks (`Who.senderIn`) -/
+  | fieldIn (path : List Nat) (s : Place)
+  /-- bits of which nothing is said, not even how many -/
+  | free
+  deriving DecidableEq, Repr
+
+/-- The references of a cell the contract that asks puts together, one after another, as far down as it puts them together. -/
+inductive InitCells where
+  | nil
+  /-- nothing is said of these, not even how many -/
+  | free
+  /-- a cell, whatever it is: the one who asks says it -/
+  | any (rest : InitCells)
+  /-- the `j`-th reference of the cell the references `path` lead to from the data of the contract that asks (the code of a third contract) -/
+  | data (path : List Nat) (j : Nat) (rest : InitCells)
+  /-- the references of the address of the contract that asks (`my_address`), put there with it: a slice carries its references along, and that this one has none is not said -/
+  | me (rest : InitCells)
+  /-- a cell made of these parts and these references -/
+  | cell (parts : List InitPart) (refs : InitCells) (rest : InitCells)
   deriving DecidableEq, Repr
 
 /-- Someone the data names. -/
@@ -149,9 +169,12 @@ inductive Who where
   `StateInit` (`code` and `data`, nothing else). **What is free in the data (`addr`, `any`, `none`) anybody may choose**: whoever
   deploys such a contract is it -/
   | sibling (i : Nat) (parts : List InitPart) (refs : List (Option Nat))
-  /-- as `sibling`, the code in the `i`-th reference of the cell the references `path` lead to from the data (`senderIn`), the references of its data
-  (`some j`) those of the same cell -/
-  | siblingIn (path : List Nat) (i : Nat) (parts : List InitPart) (refs : List (Option Nat))
+  /-- as `sibling`, the code in the `i`-th reference of the cell the references `path` lead to from the data (`senderIn`), and what is in the references of its
+  data said as far as the contract that asks puts them together. What is free (`addr`, `any`, `free`, `InitCells.any`, `InitCells.free`) anybody may choose -/
+  | siblingIn (path : List Nat) (i : Nat) (parts : List InitPart) (refs : InitCells)
+  /-- as `siblingIn`, of a code that is written here: the contract's own, for one that asks whether another of its kind wrote (`MYCODE`: a jetton wallet), or one that is a
+  constant of its code (`cellAt`) -/
+  | siblingOf (code : Cell) (parts : List InitPart) (refs : InitCells)
   /-- an address of a list the data keeps (the plugins or extensions of a wallet): the bit at the place `s` says that the
   `i`-th reference of the data is a dictionary, and the sender's address as the TVM reads it (`REWRITESTDADDR`) is a key of it:
   the account (`n = 256`), with the workchain before it (`n = 264`) -/
@@ -174,8 +197,18 @@ inductive Who where
   | anybody
   deriving DecidableEq, Repr
 
+/-- The cell the references `path` lead to from `c`: a constant of the code `c` (`Who.siblingOf`). -/
+def cellAt (c : Cell) : (path : List Nat) → Cell
+  | [] => c
+  | i :: path => cellAt c.refs[i]! path
+
 /-- The `StateInit` of a contract with this code and data: neither `split_depth` nor `special`, no library. -/
 def initCell (code data : Cell) : Cell := Cell.mkOrdinary #[false, false, true, true, false] #[code, data]
+
+/-- The cell the references `path` lead to from `c`, if they are ordinary cells. -/
+def reached (c : Cell) : (path : List Nat) → Option Cell
+  | [] => some c
+  | i :: path => if c.refs[i]!.special then none else reached c.refs[i]! path
 
 /-- The bits `x` are the part, by the environment `e` and the data `old` of the contract that asks. -/
 def InitPart.Is (e : Env) (old : Cell) : InitPart → BitString → Prop
@@ -184,6 +217,8 @@ def InitPart.Is (e : Env) (old : Cell) : InitPart → BitString → Prop
   | .field s, x => x = s.get old
   | .addr, x => ∃ gv, Slice.skipMessageAddr ⟨Cell.mkOrdinary x #[], 0, 0⟩ gv = .ok ⟨Cell.mkOrdinary x #[], x.size, 0⟩
   | .any n, x => x.size = n
+  | .fieldIn path s, x => ∀ c, reached old path = some c → x = s.get c
+  | .free, _ => True
 
 /-- The bits `b` are the parts, one after another. -/
 def InitBits (e : Env) (old : Cell) : List InitPart → BitString → Prop
@@ -197,10 +232,14 @@ def InitRefs (old : Cell) : List (Option Nat) → List Cell → Prop
   | none :: t, _ :: l => InitRefs old t l
   | some j :: t, c :: l => c = old.refs[j]! ∧ InitRefs old t l
 
-/-- The cell the references `path` lead to from `c`, if they are ordinary cells. -/
-def reached (c : Cell) : (path : List Nat) → Option Cell
-  | [] => some c
-  | i :: path => if c.refs[i]!.special then none else reached c.refs[i]! path
+/-- The references `l` are these. -/
+def InitCells.Are (e : Env) (old : Cell) : InitCells → List Cell → Prop
+  | .nil, l => l = []
+  | .free, _ => True
+  | .any t, l => ∃ c r, l = c :: r ∧ t.Are e old r
+  | .data path j t, l => ∃ c r, l = c :: r ∧ (∀ d, reached old path = some d → c = d.refs[j]!) ∧ t.Are e old r
+  | .me t, l => ∃ r, l = e.myAddr.refs.toList ++ r ∧ t.Are e old r
+  | .cell parts refs t, l => ∃ c r, l = c :: r ∧ InitBits e old parts c.bits ∧ refs.Are e old c.refs.toList ∧ t.Are e old r
 
 /-- The message of `e` comes from this one, by the data `old`. -/
 def Who.Is (e : Env) (old : Cell) : Who → Prop
@@ -211,7 +250,9 @@ def Who.Is (e : Env) (old : Cell) : Who → Prop
   | .sibling i parts refs => e.kind = .internal ∧ ∃ data : Cell, InitBits e old parts data.bits ∧ InitRefs old refs data.refs.toList ∧
       e.sender.extract 11 267 = natToBits (cellHash (initCell old.refs[i]! data)) 256
   | .siblingIn path i parts refs => e.kind = .internal ∧ ∀ c, reached old path = some c → ∃ data : Cell, InitBits e old parts data.bits ∧
-      InitRefs c refs data.refs.toList ∧ e.sender.extract 11 267 = natToBits (cellHash (initCell c.refs[i]! data)) 256
+      refs.Are e old data.refs.toList ∧ e.sender.extract 11 267 = natToBits (cellHash (initCell c.refs[i]! data)) 256
+  | .siblingOf code parts refs => e.kind = .internal ∧ ∃ data : Cell, InitBits e old parts data.bits ∧ refs.Are e old data.refs.toList ∧
+      e.sender.extract 11 267 = natToBits (cellHash (initCell code data)) 256
   | .listed s i n => e.kind = .internal ∧ s.get old = #[true] ∧ ∃ wc account,
       (Slice.ofCell (Cell.mkOrdinary e.sender #[])).stdAddr e.gv = some (wc, account) ∧
         Dict.value (some old.refs[i]!) (if n = 264 then twosBits wc 8 ++ natToBits account 256 else natToBits account 256) ≠ none

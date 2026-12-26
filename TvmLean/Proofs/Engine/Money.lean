@@ -96,6 +96,45 @@ theorem src_cut {m : Cell} {info : IntMsgInfo} (h : IntHeader m info) :
 theorem whole_cell (b : BitString) (rs : Array Cell) : (Slice.toCellRemaining ⟨Cell.mkOrdinary b rs, 0, 0⟩).bits = b := by
   simp [Slice.toCellRemaining, Cell.mkOrdinary]
 
+/-- Bits that begin as a standard address of the right length are one. -/
+theorem std_valid {a : BitString} (hn : a.size = 267) (h : a.extract 0 3 = #[true, false, false]) : Contracts.Storage.MsgAddr.Valid a := by
+  unfold Contracts.Storage.MsgAddr.Valid
+  have e : a.extract 0 (0 + 3) = #[true, false, false] := h
+  have hn' : 0 + 3 ≤ a.size := by omega
+  have b0 := Contracts.Storage.getElem!_of_extract (p := 0) (n := 3) (i := 0) e hn' (by omega)
+  have b1 := Contracts.Storage.getElem!_of_extract (p := 0) (n := 3) (i := 1) e hn' (by omega)
+  have b2 := Contracts.Storage.getElem!_of_extract (p := 0) (n := 3) (i := 2) e hn' (by omega)
+  rw [Contracts.Storage.addrLenAt_eq, hn]
+  simp only [Nat.zero_add] at b0 b1 b2 ⊢
+  rw [b0, b1, b2]
+  simp only [Bool.false_eq_true, if_true, if_false, show (#[true, false, false] : BitString)[0]! = true from rfl,
+    show (#[true, false, false] : BitString)[1]! = false from rfl,
+    show (#[true, false, false] : BitString)[2]! = false from rfl]
+
+theorem std_size {s : Slice} (h : StdAt s) : s.bitPos + 267 ≤ s.cell.bits.size := by
+  have h1 := h.1
+  unfold Slice.haveBits at h1
+  exact of_decide_eq_true h1
+
+/-- An address read as a standard one (`LDSTDADDR`) is one `LDMSGADDR` reads. -/
+theorem std_skips {s : Slice} (h : StdAt s) : s.skipMessageAddr 0 = .ok ⟨s.cell, s.bitPos + 267, s.refPos⟩ := by
+  have hb := std_size h
+  have hn : (s.readBits 267).size = 267 := by simp [Slice.readBits]; omega
+  have ht : (s.readBits 267).extract 0 3 = #[true, false, false] := by
+    rw [← h.2]
+    simp only [Slice.readBits, Array.extract_extract]
+    congr 1
+    omega
+  have := Layout.MsgAddrOk.of_valid (std_valid hn ht) 0 s.cell s.bitPos s.refPos (by rw [hn]; rfl) (by rw [hn]; exact hb)
+  rwa [hn] at this
+theorem std_skip {s : Slice} (h : StdAt s) : s.skipMessageAddr 0 = .ok (afterAddr s 0) := by
+  have h' := std_skips h
+  rw [← skip_afterAddr h']; exact h'
+/-- Cut out as so many bits it is what lies between where it starts and where it ends. -/
+theorem std_cut {s : Slice} (h : StdAt s) (rs : Array Cell) :
+    (Slice.toCellRemaining ⟨Cell.mkOrdinary (s.readBits 267) rs, 0, 0⟩).bits = s.cell.bits.extract s.bitPos (afterAddr s 0).bitPos := by
+  rw [whole_cell, ← skip_afterAddr (std_skips h)]; rfl
+
 /-! ## From the term of the message -/
 
 open Lean Meta
@@ -115,13 +154,19 @@ def written? (header? : Option (Expr × Expr × Expr)) (y : Expr) : MetaM (Optio
   if let some (s, gv) := cut? (mkApp2 (mkConst ``Slice.readBits) t (toExpr 0)) then
     let some hsk ← skipped? s gv | return none
     return some (s, gv, hsk, mkAppN (mkConst ``cut_bits) #[s, gv, hsk])
-  -- the sender's, as the parameters of the message give it
-  let some (m, info, h) := header? | return none
   let (``Slice.mk, #[c, _, _]) := t.getAppFnArgs | return none
   let c := match c.getAppFnArgs with
     | (``Slice.cell, #[t]) => match t.getAppFnArgs with | (``Slice.ofCell, #[c]) => c | _ => c
     | _ => c
   let (``Cell.mkOrdinary, #[b, rs]) := c.getAppFnArgs | return none
+  -- a standard one, as so many bits
+  if let (``Slice.readBits, #[s, n]) := b.getAppFnArgs then if n.nat? == some 267 then
+    if let some h ← hyp? (mkApp (mkConst ``StdAt) s) then
+      return some (s, toExpr 0, mkApp2 (mkConst ``std_skip) s h, mkExpectedPropHint (mkApp3 (mkConst ``std_cut) s h rs) (← mkEq y
+        (← mkAppM ``Array.extract #[mkApp (mkConst ``Cell.bits) (mkApp (mkConst ``Slice.cell) s), mkApp (mkConst ``Slice.bitPos) s,
+          mkApp (mkConst ``Slice.bitPos) (mkApp2 (mkConst ``afterAddr) s (toExpr 0))])))
+  -- the sender's, as the parameters of the message give it
+  let some (m, info, h) := header? | return none
   let src := mkApp (mkConst ``IntMsgInfo.src) info
   unless b == (← envReduce src) do return none
   let ty ← mkEq y src

@@ -28,6 +28,7 @@ deriving instance ToExpr for Tx.Part
 deriving instance ToExpr for Tx.Place
 deriving instance ToExpr for Tx.SigPlace
 deriving instance ToExpr for Tx.InitPart
+deriving instance ToExpr for Tx.InitCells
 deriving instance ToExpr for Tx.Who
 
 /-- The half of `CounterGuard` that the probe tries first: the message carries the counter. -/
@@ -811,6 +812,8 @@ def initPartJson : Tx.InitPart → Json
   | .field s => Json.mkObj [("field", placeJson s)]
   | .addr => "addr"
   | .any n => toJson n
+  | .fieldIn path s => Json.mkObj [("path", toJson path), ("field", placeJson s)]
+  | .free => "free"
 
 def sigJson : Tx.SigPlace → Json
   | .after q => Json.arr #["after", toJson q]
