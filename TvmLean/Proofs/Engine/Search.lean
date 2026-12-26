@@ -185,6 +185,8 @@ structure Cx where
   stays : Expr → Bool := fun _ => true
   /-- Nothing is asked of the data: a general state may forget all of its values. -/
   anyData : Bool := false
+  /-- How often the path came by a place of the code. -/
+  visits : PersistentHashMap Expr Nat := {}
 
 /-- What is left to show of a part of a run. -/
 inductive LeafKind
@@ -427,7 +429,16 @@ def sameHead (s t : Expr) : Bool := s.getArg! 8 == t.getArg! 8 && s.getArg! 1 ==
 /-- The instance of the variables `vars` for which `p` is `s`. -/
 def matchState (vars : Array Expr) (p s : Expr) (acc : Array (Option Expr)) : Option (Array (Option Expr)) := do
   let s := s.consumeMData
-  if p == s then return acc
+  if p == s then
+    -- (a variable met as itself is itself: at another place it cannot stand for something else)
+    if !p.hasFVar then return acc
+    let mut acc := acc
+    for x in (collectFVars {} p).fvarIds do
+      let some i := vars.idxOf? (.fvar x) | continue
+      match acc[i]! with
+      | none => acc := acc.set! i (some (.fvar x))
+      | some s' => unless s' == .fvar x do failure
+    return acc
   if let some i := vars.idxOf? p then
     match acc[i]! with
     | none => return acc.set! i (some s)
@@ -530,10 +541,13 @@ def pathStr (paths : Std.HashMap Name Expr) : Nat → Expr → String
       | (``Slice.ofCell, #[c]) => go c
       | (n, _) => n.toString
 
+def foreignCode : String := "a code read at run time"
+
 /-- Where a state is in the code, for the log. -/
 def placeStr (s : Expr) : MetaM String := do
   let cc := s.getArg! 8
   unless cc.isAppOfArity ``SCont.code 3 do return (toString cc.getAppFn).takeRight 20
+  if (cc.getArg! 0).hasFVar then return foreignCode
   return pathStr (← cellPaths.get) 60 (cc.getArg! 0)
 
 /-- A proof of `False` from the hypothesis `x`, if it is refuted at once: a closed condition, the negation of a
@@ -802,10 +816,31 @@ def segment (cx : Cx) (s : Expr) (good : Bool := false) : EM Expr := do
 
 /-! ## Loops -/
 
+/-- The states met while the turns of the loop at hand are tried (`loop?`), and how many they may be: the paths through a body with many forks are not put
+together there. -/
+initialize probed : IO.Ref Nat ← IO.mkRef 0
+def probeLimit : Nat := 1500
+def tooMany : String := "a loop whose body has too many paths"
+
+/-- The heads of loops, by their code and the kinds of the values, that have no family, and why (`loop?`): not tried again. -/
+initialize loopFails : IO.Ref (Std.HashMap Expr String) ← IO.mkRef {}
+
+/-- The code about to run, the kinds of the values on the stack. -/
+def loopKey (s : Expr) : Expr := Id.run do
+  let mut l := s.getArg! 0
+  let mut out := #[]
+  while l.isAppOfArity ``List.cons 3 do
+    out := out.push (l.getArg! 1).getAppFn
+    l := l.appArg!
+  let cc := s.getArg! 8
+  return mkAppN (if cc.isAppOfArity ``SCont.code 3 then cc.getArg! 0 else cc) out
+
 /-- The states of the head `h` reached from the state `s` in `fuel` evaluations on each path, without a proof; `found` is run at
 each, in its context. -/
 def probeStates (cx : Cx) (h s : Expr) (found : Expr → MetaM Unit) (fuel : Nat) : EM Unit := do
   let fuel + 1 := fuel | return
+  probed.modify (· + 1)
+  if (← probed.get) > probeLimit then throwBlocked tooMany
   let (s, _) ← decoded cx s
   walk (fun s' => do if sameHead h s' then found s' else probeStates cx h s' found fuel) 100000
     (mkAppN (mkConst ``run) #[mkConst ``table, cx.Γ, cx.n, mkNatLit cx.steps, s])
@@ -948,21 +983,30 @@ def byHead? (cx : Cx) (s : Expr) : EM (Option Expr) := do
 
 /-- A proof of `Later Γ n s` with what is left of it. `own`, `wide`: of a state generalized, as `loop?` takes them. -/
 def expand (cx : Cx) (s : Expr) (own : Array Expr) (wide : Bool) : EM Expr := do
+  if (s.getArg! 8).isAppOfArity ``SCont.code 3 && ((s.getArg! 8).getArg! 0).hasFVar then
+    return ← leaf cx (.blocked "the code that runs is not the contract's own: it comes out of the message or of the data") (mkApp3 (mkConst ``Later) cx.Γ cx.n s)
   if let some pf ← byHead? cx s then return pf
   if isHead s then
     -- a turn that comes back in another shape again and again
     if (cx.heads.filter (sameHead ·.state s)).length ≥ 3 then
       return ← leaf cx (.blocked "a loop whose turns change the kinds of the values again and again") (mkApp3 (mkConst ``Later) cx.Γ cx.n s)
     let t0 ← IO.monoMsNow
-    let r ← attempt (loop? cx s own wide)
-    trc s!"loop {(← IO.monoMsNow) - t0} ms"
+    let key := loopKey s
+    let r ← match (← loopFails.get)[key]? with
+      | some why => pure (.error why)
+      | none => do
+        probed.set 0
+        let r ← attempt (loop? cx s own wide)
+        if let .error why := r then loopFails.modify (·.insert key why)
+        pure r
+    trc s!"loop {(← IO.monoMsNow) - t0} ms, {← probed.get} states tried"
     -- (a loop whose first turn changes the kinds of its values, null and then a cell: the turn is run, the head comes back with the kinds that stay)
     match r with
     | .ok (some pf) => return pf
     | .ok none => pure ()
     | .error why =>
       trc s!"  no loop: {why}"
-      if (cx.unrolled.filter (sameHead · s)).length ≥ 8 then
+      if (cx.unrolled.filter (sameHead · s)).length ≥ 8 || why == tooMany then
         return ← leaf cx (.blocked s!"a loop whose turns change the kinds of the values, the depth of the stack or the continuations: {why}") (mkApp3 (mkConst ``Later) cx.Γ cx.n s)
       return ← segment { cx with unrolled := s :: cx.unrolled } s
   segment cx s
@@ -1102,6 +1146,50 @@ structure Left where
   /-- An instruction without a rule, or without one for such values: another form of the state would seldom help. -/
   noRule : Bool := false
 
+/-- The time (ms of the monotonic clock) when the search of the kind of runs at hand is over, before the end of all (`Check.deadlineOver`). -/
+initialize kindDeadline : IO.Ref (Option Nat) ← IO.mkRef none
+
+def timeOver : BaseIO Bool := do
+  if ← Check.deadlineOver then return true
+  let some d ← kindDeadline.get | return false
+  return d < (← IO.monoMsNow)
+
+/-- `mkAuxLemma`, checked by the kernel at once: an error is thrown here, about the state at hand, and not reported when all is over. -/
+def lemmaNow (levels : List Name) (type value : Expr) : MetaM Name := withOptions (Elab.async.set · false) do mkAuxLemma levels type value
+
+/-- How deep the search goes, by its fuel, how many forks and jumps one path may have, how often it may come by one place. -/
+def searchFuel : Nat := 100000
+def pathLimit : Nat := 1000
+def visitLimit : Nat := 100
+
+/-- How many returns to one place of the code wait one in another: of a function that calls itself. -/
+def nested (s : Expr) : Nat := Id.run do
+  let mut seen : Std.HashMap Expr Nat := {}
+  let mut most := 0
+  let mut k := s.getArg! 1
+  for _ in [0:1000] do
+    let (at?, r) := match k.getAppFnArgs with
+      | (``SCont.code, #[c, _, r]) => (some c, r)
+      | (``SCont.clo, #[c, _, r, _]) => (some c, r)
+      | (``SCont.env, #[_, r]) => (none, r)
+      | (``SCont.whileBody, #[_, _, a]) => (none, a)
+      | (``SCont.untilBody, #[_, a]) => (none, a)
+      | (``SCont.repeatBody, #[_, a, _]) => (none, a)
+      | _ => (none, k)
+    if let some c := at? then
+      let n := seen[c]?.getD 0 + 1
+      seen := seen.insert c n
+      most := max most n
+    -- (a loop waits with what comes after it)
+    if r.isAppOfArity ``SRegs.mk 7 then
+      let c0 := r.getArg! 0
+      unless c0.isAppOfArity ``Option.some 2 do break
+      k := c0.appArg!
+    else if r.getAppFn.constName?.any (·.getPrefix == ``SCont) && r != k then k := r
+    else break
+  return most
+def nestLimit : Nat := 8
+
 /-- When a search ends before everything is searched. -/
 inductive Stop
   | never
@@ -1132,6 +1220,10 @@ structure Solver where
   told : IO.Ref (Std.HashSet Expr)
   /-- What is not shown of a run may be let go of (`blocked`). -/
   free : Bool := false
+  /-- The places let go of in the search for the lists (`ENGINE_FREE`): not searched again, where that is allowed. -/
+  known : Std.HashSet String := {}
+  /-- Whether the state could be let go of: the run is told by one who may do anything. -/
+  letGo : String → Cx → MVarId → TacticM Bool := fun _ _ _ => return false
   /-- A blocked state: the reports of what is not proved of it. -/
   blocked : String → Cx → MVarId → TacticM (Array MessageData)
   reports : IO.Ref (Array Left)
@@ -1163,6 +1255,14 @@ def Solver.remember (S : Solver) (key : Expr) (e : Entry) : TacticM Unit :=
 def memoKey (s : Expr) (facts : Array Expr := #[]) : Expr := (mkAppN · facts) <|
   let cc := s.getArg! 8
   if cc.isAppOfArity ``SCont.code 3 then cc.getArg! 0 else cc
+
+/-- Why the path that comes to the state `s` after `depth` states (counted twice) is not followed, if so; the context with this one. -/
+def tooLong (cx : Cx) (s : Expr) (depth : Nat) : Option String × Cx :=
+  let met := (cx.visits.find? (memoKey s)).getD 0 + 1
+  (if depth > 2 * pathLimit then some s!"a path of more than {pathLimit} forks and jumps, a recursion?"
+    else if met > visitLimit then some s!"a path that comes by one place more than {visitLimit} times, a recursion?"
+    else if nested s > nestLimit then some "a function that calls itself"
+    else none, { cx with visits := cx.visits.insert (memoKey s) met })
 
 /-- What a state searched before says of another. -/
 inductive Met
@@ -1324,7 +1424,7 @@ def solveGeneral (S : Solver) (cx : Cx) (goal : MVarId) (s : Expr) (wide : Bool)
           let pf ← instantiateMVars goal'
           let pf ← if gs == [goal'.mvarId!] then pure pf else do
             let c ← Closure.mkValueTypeClosure (← instantiateMVars (← inferType goal')) pf true
-            pure <| mkAppN (mkConst (← mkAuxLemma c.levelParams.toList c.type c.value) c.levelArgs.toList) c.exprArgs
+            pure <| mkAppN (mkConst (← lemmaNow c.levelParams.toList c.type c.value) c.levelArgs.toList) c.exprArgs
           let args ← pf.getAppArgs.mapM fun x => do
             if let some k := ys.idxOf? x then return GenArg.val k
             if let some k := hs.idxOf? x then return GenArg.keep k
@@ -1355,7 +1455,7 @@ def solveState (S : Solver) (cx : Cx) (goal : MVarId) (own : Array Expr) (wide :
   let fuel + 1 := fuel | throwError "engine: a path too long"
   let t ← instantiateMVars (← goal.getType)
   let s := t.getArg! 2
-  if ← Check.deadlineOver then
+  if ← timeOver then
     S.reports.modify (·.push { msg := m!"  path: {Check.stoppedByBudget}the time is over, at {← placeStr s}" })
     return false
   let (pf, leaves) ← timed "expand" ((expand cx s own wide).run #[])
@@ -1363,7 +1463,7 @@ def solveState (S : Solver) (cx : Cx) (goal : MVarId) (own : Array Expr) (wide :
   let pf ← timed "proof" (instantiateMVars pf)
   if ok then
     let c ← timed "closure" (Closure.mkValueTypeClosure t pf true)
-    let thm := mkConst (← timed "lemma" (mkAuxLemma c.levelParams.toList c.type c.value)) c.levelArgs.toList
+    let thm := mkConst (← timed "lemma" (lemmaNow c.levelParams.toList c.type c.value)) c.levelArgs.toList
     goal.assign (mkAppN thm c.exprArgs)
     if own.isEmpty then S.remember (memoKey s (← S.facts)) { body := t, type := c.type, args := c.exprArgs, thm := some thm }
   else
@@ -1392,8 +1492,21 @@ def solveAll (S : Solver) (l : List Leaf) (fuel : Nat) : TacticM Bool := do
         if S.eager then timed "told" (S.tell l.cx l.goal)
         let mctx ← getMCtx
         let before := (← S.reports.get).size
+        -- a run let go of before, or for which there is no time: no look at it (the general states around give way as at any other place)
+        let over ← timeOver
+        let at' ← if S.free && (over || !S.known.isEmpty) then l.goal.withContext do placeStr ((← instantiateMVars (← l.goal.getType)).getArg! 2) else pure ""
+        let skipped ← if S.free && (over || S.known.contains at') then
+            S.letGo (if over then "the time is over" else "let go of in the search for the lists") l.cx l.goal
+          else pure false
+        if skipped then return ← solveAll S ls fuel
         -- (what the engine throws on the way is about a state after this one: of this run it is that it was not followed)
-        let ok ← tryCatchRuntimeEx (solve S l.cx l.goal fuel) fun e => do
+        -- (a function that calls itself is no loop: its path would go on until the stack of the search is full)
+        let (long, cx') := tooLong l.cx ((← instantiateMVars (← l.goal.getType)).getArg! 2) (searchFuel - fuel)
+        let ok ← if let some why := long then do
+            let rs ← S.blocked why l.cx l.goal
+            S.reports.modify (· ++ rs.map fun msg => { msg, noRule := true })
+            pure rs.isEmpty
+          else tryCatchRuntimeEx (solve S cx' l.goal fuel) fun e => do
           -- (too deep a term is one of this place too; the heartbeats are those of the whole)
           if e.isRuntime && !e.isMaxRecDepth then throw e
           S.reports.modify (·.push { msg := m!"  path: {Check.stoppedNoRule}(the engine: {e.toMessageData}), at {← l.goal.withContext do place.get}", noRule := true })

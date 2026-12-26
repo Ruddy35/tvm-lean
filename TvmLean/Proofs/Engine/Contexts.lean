@@ -126,6 +126,11 @@ theorem atCom_free {c4 c5 : Cell} (hP : ∀ d, P d) (hk : ∀ c, k c) (hM : ∀ 
     AtCom (keepsActsCtx P (GuardEnd k F M D S T K e old) gv lo libs mll) c4 c5 :=
   ⟨hP _, .any hk, fun _ => ⟨.inr hK, fun x hx => .inr (hM x hx), .inr hD, .any (fun _ _ _ => ⟨hS, .inl hT⟩) (fun _ => hK) hT⟩⟩
 
+/-- As `later_free`, of all the runs of a kind. -/
+theorem keeps_free {r : StepResult} (hP : ∀ d, P d) (hk : ∀ c, k c) (hM : ∀ x ∈ F, Tx.Authorised M e old) (hD : Tx.Authorised D e old)
+    (hS : Tx.Authorised S e old) (hT : Tx.Authorised T e old) (hK : Tx.Authorised K e old) : KeepsActs P (GuardEnd k F M D S T K e old) r :=
+  fun _ => ⟨hP _, .any hk, fun _ => ⟨.inr hK, fun x hx => .inr (hM x hx), .inr hD, .any (fun _ _ _ => ⟨hS, .inl hT⟩) (fun _ => hK) hT⟩⟩
+
 /-- Of data that are no ordinary cell nothing is asked. -/
 theorem guard_special (hP : ∀ d, P d) (hk : ∀ c, k c) (h : ¬old.special = false) (r : StepResult) :
     KeepsActs P (GuardEnd k F M D S T K e old) r := fun _ => ⟨hP _, .any hk, fun h' => absurd h' h⟩
