@@ -1,6 +1,7 @@
 import TvmLean.Proofs.Engine.Wp
 import TvmLean.Proofs.Exec.Spec.FlowRef
 import TvmLean.Proofs.Exec.Closure
+import TvmLean.Proofs.Exec.LibraryFree
 
 /-!
 # The engine: more primitives of the handlers
@@ -208,25 +209,11 @@ theorem Out.loadCellSlice (h : Here Γ x₀ R s x) {c : Cell} (hc : c.special = 
   rw [e]
   exact Out.iteRes (fun _ => (h.load c).err' (by decide)) (fun _ => k (h.load c))
 
-/-- What the libraries followed from a cell lead to does not depend on what is noted on the way, nor on the libraries refused, if it is a cell. -/
-theorem resolveAux_ok {libs : Array Cell} {gv : Nat} {R : Array BitString} {r : Cell} (fuel : Nat) (c : Cell) (l l' : Array LibraryLoadStep)
-    (h : (libraryResolveLoadsAux libs gv R fuel c l).2 = .ok r) : (libraryResolveLoadsAux libs gv #[] fuel c l').2 = .ok r := by
-  have fst : ∀ (ls : List Cell) (H : BitString) (x x' : Array LibraryLoadStep) (o : Option Cell),
-      (ls.foldl (fun p lib => match p.2 with
-        | some _ => (p.1, p.2)
-        | none => ((if gv < 4 then p.1 ++ (dictLookupVisitedCells (some lib) H).map .cell else p.1), lookupLibraryIn? H lib)) (x, o)).2 =
-      (ls.foldl (fun p lib => match p.2 with
-        | some _ => (p.1, p.2)
-        | none => ((if gv < 4 then p.1 ++ (dictLookupVisitedCells (some lib) H).map .cell else p.1), lookupLibraryIn? H lib)) (x', o)).2 := by
-    intro ls H
-    induction ls with
-    | nil => intros; rfl
-    | cons a ls ih =>
-      intro x x' o
-      simp only [List.foldl_cons]
-      cases o with
-      | some o => exact ih _ _ _
-      | none => exact ih _ _ _
+/-- From version 4 on what the libraries followed from a cell lead to does not depend on what is noted on the way, nor on the
+libraries refused, if it is a cell. -/
+theorem resolveAux_ok {libs : Array Cell} {gv : Nat} (hv : 4 ≤ gv) {R : Array BitString} {r : Cell} (fuel : Nat) (c : Cell)
+    (l l' : Array LibraryLoadStep) (h : (libraryResolveLoadsAux libs gv R fuel c l).2 = .ok r) :
+    (libraryResolveLoadsAux libs gv #[] fuel c l').2 = .ok r := by
   induction fuel generalizing c l l' with
   | zero => simp only [libraryResolveLoadsAux] at h; cases h
   | succ fuel ih =>
@@ -237,22 +224,49 @@ theorem resolveAux_ok {libs : Array Cell} {gv : Nat} {R : Array BitString} {r : 
     split at h
     · cases h
     rename_i hb; rw [if_neg hb]
-    simp only [← Array.foldl_toList] at h ⊢
+    dsimp only at h ⊢
     split at h
     · cases h
     rw [if_neg (by simp)]
-    have e := fst libs.toList (c.bits.extract 8 (8 + 256)) (l.push (.library (c.bits.extract 8 (8 + 256)))) (l'.push (.library (c.bits.extract 8 (8 + 256)))) none
+    rw [libraryFindLoads_free _ hv] at h ⊢
+    revert h
+    cases libs.toList.findSome? _ with
+    | none => exact id
+    | some root =>
+      dsimp only
+      split
+      · exact id
+      · exact ih _ _ _
+
+/-- What a cell loads as does not depend on the libraries refused, if it loads. -/
+theorem resolveLoads_ok {libs : Array Cell} {gv : Nat} {R : Array BitString} {c r : Cell}
+    (h : (libraryResolveLoads libs gv c R).2 = .ok r) : (libraryResolveLoads libs gv c).2 = .ok r := by
+  by_cases hv : 4 ≤ gv
+  · rw [libraryResolveLoads_ok hv] at h ⊢
+    exact resolveAux_ok hv _ _ _ _ h
+  · unfold libraryResolveLoads at h ⊢
     split at h
     · cases h
-    rename_i root h1
-    have h1' := e.symm.trans h1
-    split
-    · rename_i h2; cases h1'.symm.trans h2
-    rename_i root' h2
-    cases h1'.symm.trans h2
-    split at h
-    · rename_i hg; rw [if_pos hg]; exact h
-    · rename_i hg; rw [if_neg hg]; exact ih _ _ _ h
+    · cases h
+    · rename_i ls root hr
+      split at h
+      · split at h
+        · rename_i root' hr'
+          cases h
+          split
+          · rename_i hf; rw [hf] at hr'; cases hr'
+          · rename_i hf; rw [hf] at hr'; cases hr'
+          · rename_i hf; rw [hf] at hr'; cases hr'; simp
+        · cases h
+      · rename_i hR
+        cases h
+        have : R = #[] := by
+          have : decide (gv < 4) = true := by simp; omega
+          rw [this, Bool.true_and] at hR
+          simpa using hR
+        subst this
+        rw [hr]
+        simp
 
 /-- The cell `c` loads as, with these libraries: itself if it is ordinary. -/
 def resolvedCell (libs : Array Cell) (gv : Nat) (c : Cell) : Cell :=
@@ -300,9 +314,7 @@ theorem loadCellSlice_ofCell {c : Cell} {st y : VmState} {sl : Slice} (h : Excep
       refine ⟨r, h.symm, ?_⟩
       rw [h1, h2] at hr
       unfold resolvedCell
-      have := resolveAux_ok libraryChainBound c #[] #[] hr
-      unfold libraryResolveLoads
-      rw [this]
+      rw [resolveLoads_ok hr]
     · cases h
 
 /-- Any cell loaded (`VM.loadCellSlice`). -/

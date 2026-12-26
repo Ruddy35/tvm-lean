@@ -595,7 +595,7 @@ private theorem once_jmpRef {cs : CommittedState} {P : StepResult → Prop} (hP 
         rw [e]
         exact h root hroot g lc ll ck n hn
     · rename_i e he
-      rw [libraryResolveLoadsAux_error _ _ _ _ _ _ _ he]
+      rw [libraryResolveLoads_error _ _ _ _ _ he]
       exact once_raise hP h1 h2 h3 (by decide) h4
 
 /-- **The implicit `JMPREF` to any cell `c`**, a library cell too: the run goes on in what `c` loads as
