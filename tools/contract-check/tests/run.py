@@ -704,10 +704,9 @@ def standard_large_guarded():
     s = standard("GuardedLarge", str(STANDARD / "guarded.boc"), large=True)
     want = {"external": "shown", "data": "shown", "field0": "shown", "field1": "shown", "send": "shown", "code": "shown"}
     assert {k: s.get(k) for k in want} == want, s
-    # (what it sends back to whoever asks is no more than came)
-    # (that the answer to anybody goes back to him is not proved this way: the page says it as seen)
-    assert s["answers"] == {**ALL_PROVED, "orders": "open", "replay": "unseen", "gas": "open"}, s["answers"]
-    assert "goes back to whoever wrote. That is not proved" in first_screen("GuardedLarge"), first_screen("GuardedLarge")
+    # (what it sends back to whoever asks is no more than came, and goes back to him: that is proved)
+    assert s["answers"] == {**ALL_PROVED, "replay": "unseen", "gas": "open"}, s["answers"]
+    assert "By these operations it only answers: `0x10000005`." in first_screen("GuardedLarge"), first_screen("GuardedLarge")
     send = next(x for x in s["r"]["rules"] if x["topic"] == "send")
     assert sorted(k for k, _ in send["who"]) == ["op", "sender"] and send["paths"] == ["op10000005"], send
 
@@ -855,6 +854,75 @@ def standard_large_jetton():
     assert s["answers"]["code"] == s["answers"]["owner"] == "proved", s["answers"]
 
 
+def senders(s: dict) -> list:
+    """Whom the rule on what is sent names, of a result shown."""
+    return next(x["who"] for x in s["r"]["rules"] if x["topic"] == "send" and x["status"] == "shown")
+
+
+def kinds_of_parts(ps: list, refs: list) -> list[str]:
+    """The parts of the data of a contract known by what it is deployed with, by their kinds, those of the cells in it too."""
+    return [p[0] for p in ps] + [y for r in refs for y in (["(", *kinds_of_parts(r[1], r[2]), ")"] if r[0] == "cell" else [r[0] + " ref"])]
+
+
+@test(full=True)
+def standard_large_one_child():
+    # the sender is a contract with a code of the data, put together here with this contract's own address in its data (child.tolk)
+    s = standard("Child", str(STANDARD / "child.boc"), large=True)
+    who = senders(s)
+    assert len(who) == 1 and who[0][0] == "siblingIn" and who[0][1][0] == [0] and who[0][1][1][0] == 0 and (
+        kinds_of_parts(*who[0][1][1][1:]) == ["lit", "addr", "me", "me ref", "data ref"]), who
+    assert s["answers"]["code"] == s["answers"]["owner"] == "proved" and s["answers"]["ton"] == "open", s["answers"]
+    assert "Its data name this contract. Whoever deploys it chooses in them: one address." in first_screen("Child"), first_screen("Child")
+
+
+@test(full=True)
+def standard_large_children():
+    # children.tolk: the accounts and the pools it obeys, each by its code and by what of its data is free, also in a cell of the data; and what is none of them
+    s = standard("Children", str(STANDARD / "children.boc"), large=True)
+    who = senders(s)
+    # an address compared with one out of the message, a contract whose code the message brings, the hash of something else than a `StateInit`: these are anybody
+    assert sorted(x for k, x in who if k == "op") == [0x40000004, 0x40000007, 0x40000009] and not {"anyInternal", "anybody"} & {k for k, _ in who}, who
+    found = sorted([x[1][0], *kinds_of_parts(x[1][1], x[1][2])] for k, x in who if k == "siblingIn" and x[0] == [0])
+    assert found == [[0, "lit", "(", "me", "addr", "addr", "me ref", "data ref", ")"], [1, "addr", "lit"], [1, "field", "addr"], [1, "me", "addr", "addr", "lit", "me ref"]], found
+    # another contract of its own code, whose data hold its own owner and codes
+    twin = sorted([x for k, x in who if k == "siblingOf"], key=str)
+    assert len(twin) == 2 and twin[1][0] == "code" and kinds_of_parts(*twin[1][1:]) == ["lit", "addr", "field", "data ref"], who
+    # one whose code is a constant of this code
+    assert twin[0][0].startswith("(TvmLean.Tx.cellAt code [") and kinds_of_parts(*twin[0][1:]) == ["me", "addr", "me ref"], who
+    page = first_screen("Children").split("### Can a stranger give orders in its name")[1]
+    assert page.count("Its data name this contract. Whoever deploys it chooses in them: 2 addresses.") == 2 and (
+        page.count("The tool did not see that its data name this contract. Whoever deploys it chooses in them: one address.") == 3), page
+    assert "**A message from a contract with the same code as this one**, operation `0x40000006`" in page, page
+    assert all(f"**Operation `0x4000000{i}`**. The tool did not see the contract check who wrote." in page or i != 4 for i in (4, 7, 9)), page
+
+    # the same statement with a false claim in it is not proved: that the child of the owner's names this contract; that a contract of any code is an account; that
+    # the hash of the data alone is the address of one
+    sys.path[:0] = [str(HERE.parent), str(HERE.parent.parent / "contract-map")]
+    import standard as std
+    import standard_large as large
+    of = {x["topic"]: x["who"] for x in s["r"]["rules"] if x["topic"] != "field"}
+    account = ["siblingIn", [[0], [1, [["me"], ["addr"]], [["me"]]]]]
+    other = next(w for w in who if w[0] == "siblingIn" and w[1][1][1] and w[1][1][1][0][0] == "field")
+    for name, claim in (("FalseOwner", lambda w: ["siblingIn", [[0], [1, [["me"], ["addr"]], [["free"]]]]] if w == other else w),
+                        ("FalseCode", lambda w: account if w == ["op", 0x40000007] else w), ("FalseHash", lambda w: account if w == ["op", 0x40000009] else w)):
+        lists = [of["data"], *([claim(w) for w in of[t]] for t in ("send", "within")), of.get("code", []), [claim(w) for w in of["back"]]]
+        assert any(claim(w) != w for w in of["send"]), of
+        text = large.INV + "-- contract-check: rule Tx.Guarded [] [] " + " ".join(std.lean_list(l, std.lean_who) for l in lists) + "\n"
+        check(str(STANDARD / "children.boc"), inv(name, text), "--engine-only", "--name", name, "--timeout", "900", code=1, want=("NOT PROVED",), never=(r"^PROVED",))
+
+
+@test(full=True)
+def standard_large_answers():
+    # answers.tolk: only what is proved to change nothing and to send one message back, with no more than came, is a harmless answer
+    s = standard("Answers", str(STANDARD / "answers.boc"), large=True)
+    q = next(x for x in json.loads((WORK / "Answers" / "Answers.standard.json").read_text())["questions"] if x["topic"] == "orders")
+    assert q["verdict"] == "open" and sorted(q["answers"]) == ["op50000001", "op50000002"] and sorted(q["paths"]) == [f"op5000000{i}" for i in (3, 4, 5, 6)], q
+    assert lists(s)["back"] == {0x50000003} and {0x50000004} <= lists(s)["data"] and {0x50000005} <= lists(s)["once"], lists(s)
+    places, _, harmless = first_screen("Answers").partition("**Harmless answers.**")
+    assert "it answers with `0x50000011`. In the answer: what the message itself brought, bits written in the code, something the contract works out." in harmless, harmless
+    assert "**Operation `0x50000006`**" in places and "**this moves tokens**" in places and "**Operation `0x50000001`**" not in places, places
+
+
 def tokens_moved(name: str, s: dict, proved: str, op: str, to: str) -> None:
     """Of a contract that sends a TEP-74 `transfer` at anybody's word: what is proved of the rest stays proved, and the page says that tokens move, and that
     the message says how many and to whom."""
@@ -975,11 +1043,33 @@ def standard_answers_say_no_more_than_the_rules():
     assert large["ton"] == "proved" and large["orders"] == "open", large
     # as far as seen it goes back: not proved in the way for large codes
     assert verdicts({"send": anyone, "within": named, "once": named}, [tells], True)["orders"] == "open"
+    # the way for large codes: an operation that is in the list of the senders alone, and what it answers, is a harmless answer; not if it is in another list too, nor
+    # if the answer moves something by a standard, or was not seen
+    only = {"send": anyone, "within": named, "once": named, "back": named}
+    unseen, number = {"op": "?", "to": "sender", "words": ["?", ""]}, {"op": 9, "to": "sender", "words": ["an operation of no standard", ""]}
+    assert verdicts(only, [tells], True)["orders"] == "proved"
+    for rules, orders in ((only, [order]), (only, [unseen]), (only, [tells, order]), ({**only, "back": anyone}, [tells]), ({**only, "once": anyone}, [tells]), ({**only, "within": anyone}, [tells]), ({**only, "data": anyone}, [tells]),
+                          ({**only, "code": anyone}, [tells]), ({**only, "back": None}, [tells]), ({**only, "data": [["anyInternal", None]]}, [tells])):
+        a = next(x for x in standard_page.answers(result(rules, orders, True)) if x["topic"] == "orders")
+        assert a["verdict"] == "open" and not a["answers"] and a["paths"] == ["op00000007"], (rules, orders, a)
+    # an operation of no standard is no order by one, but what whoever wrote makes of it nobody knows: said apart, not `proved`
+    a = next(x for x in standard_page.answers(result(only, [number], True)) if x["topic"] == "orders")
+    assert a["verdict"] == "open" and a["answers"] == ["op00000007"] and not a["paths"], a
     # back to the sender, proved: but an order to a token wallet that wrote is one
     back = {"send": None, "back": [], "within": [], "once": []}
     assert verdicts(back, [tells])["orders"] == "proved" and verdicts(back, [order])["orders"] == "open" and verdicts(back, [])["orders"] == "open"
     for k in ("self", "bounced", "anyInternal", "anybody"):
         assert verdicts({"send": [["sender", owner], [k, None]] + ([["op", 7]] if k == "self" else [])}, [tells])["orders"] == "open", k
+    # another contract of the same code whose data hold a field of these: as safe as the field; one with a free part is whoever deploys it
+    twin = lambda *parts: [*named, ["siblingOf", ["code", [["lit", "0000"], *parts], []]]]
+    other = [[267], "coins"]
+    kept = {"topic": "field", "field": 1, "name": "Field1", "status": "shown", "who": named, "paths": []}
+    for parts, fields, verdict in (([["field", owner]], [], "proved"), ([["field", other]], [kept], "proved"), ([["field", other]], [{**kept, "who": anyone}], "open"),
+                                   ([["field", owner], ["addr"]], [], "open")):
+        r = result({"data": anyone if fields else named, "send": twin(*parts)}, [], True)
+        r["parts"][0]["rules"] += [*fields, {**kept, "field": 0, "name": "Field0"}]
+        a = next(x for x in standard_page.answers(r) if x["topic"] == "orders")
+        assert a["verdict"] == verdict, (parts, fields, a)
     # an owner in a reference of the data, which anybody may write anew, is no safe one because another address is
     inner = ["senderIn", [[0], [[], "msgAddr"]]]
     a = next(x for x in standard_page.answers(result({"data": anyone, "send": [*named, inner]}, [])) if x["topic"] == "owner")

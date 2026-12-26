@@ -1,8 +1,8 @@
 """The rules of `contract-check --standard` for a contract too large for its paths to be asked one by one (standard.py): who may do what.
 
-One statement, `Tx.Guarded F M D S T K` (TvmLean/Proofs/Tx/ActsBy.lean): the data change only by a message of one of `D`, a message leaves only by
-one of `S`, a code comes only by one of `K`, and the fields `F` of the data (where the addresses asked are) change only by one of `M`; and told by none of `T` the contract sends one message at most, which carries no more than came;
-whatever the data are; proved by the engine in one search, in which paths that come together are one. Two runs:
+One statement, `Tx.Guarded F M D S T K B` (TvmLean/Proofs/Tx/ActsBy.lean): the data change only by a message of one of `D`, a message leaves only by
+one of `S`, a code comes only by one of `K`, and the fields `F` of the data (where the addresses asked are) change only by one of `M`; and told by none of `T` the contract sends one message at most, which carries no more than came,
+and told by none of `B` it only answers whoever wrote; whatever the data are; proved by the engine in one search, in which paths that come together are one. Two runs:
 
 1. **the search for the lists**: `Tx.Guarded` with a mark in the place of each list, and at every place where the contract changes its data, sends or installs a code the engine writes
    in its log what the path knows of whom the message is (`[masters]`, TvmLean/Proofs/Engine/Master.lean) instead of a proof: the sender an address of the
@@ -45,9 +45,10 @@ def AnyCode (_ : Option Slice) (_ : Cell) : Prop := True
 KINDS = ("ext", "int", "tt")
 WHAT = {"data": ("changes the data", "меняет данные"), "send": ("makes the contract send", "заставляет контракт отправлять"),
         "code": ("installs a new code", "ставит новый код"),
-        "more": ("makes it send more than came, or several messages", "заставляет отправить больше, чем пришло, или несколько сообщений")}
+        "more": ("makes it send more than came, or several messages", "заставляет отправить больше, чем пришло, или несколько сообщений"),
+        "back": ("makes it send to somebody else than whoever wrote", "заставляет отправить не тому, кто написал")}
 # in the order of the lists of `Tx.Guarded`
-LISTS = ("data", "send", "more", "code")
+LISTS = ("data", "send", "more", "code", "back")
 
 
 def whose(w) -> tuple:
@@ -59,9 +60,9 @@ def whose(w) -> tuple:
     if "key" in w:
         return ("signer", ((tuple(w["key"]["after"]), w["key"]["part"]), tuple(w["sig"])))
     if "sibling" in w:
-        from standard import sibling_of
-        x = sibling_of(w["sibling"])
-        return "siblingIn", (tuple(w["sibling"]["path"]), x)
+        from standard import sibling_in
+        x = sibling_in(w["sibling"])
+        return ("siblingOf", x) if "own" in w["sibling"] else ("siblingIn", (tuple(w["sibling"]["path"]), x))
     s = (tuple(w["sender"]["after"]), w["sender"]["part"])
     return ("senderIn", (tuple(w["path"]), s)) if w.get("path") else ("sender", s)
 
@@ -89,7 +90,7 @@ class Record:
         return part == "msgAddr" and after in self.stays["addrs"] or [after, part] in self.stays["nums"] or rest is not None and after[:len(rest)] == rest
 
 
-NAMED = ("sender", "senderIn", "signer", "listed", "sibling", "siblingIn", "self")
+NAMED = ("sender", "senderIn", "signer", "listed", *standard_orders.SIBLINGS, "self")
 
 
 def records(log: Path) -> list[Record]:
@@ -177,7 +178,7 @@ def what_words(mine: list[Record], what: list[str], places: list) -> tuple[str, 
         return (f"**the tool could not follow what it does** ({why}): take it that it can do anything", f"**инструмент не смог проследить, что она делает** ({why}): считайте, что она может всё")
     where = lambda l: next((r.place for r in l if "SCont" not in r.place), None)
     for k in what:
-        if k == "more":  # (said of each message)
+        if k in ("more", "back"):  # (said of each message)
             continue
         l = [r for r in mine if r.what == k]
         groups: dict = {}
@@ -211,7 +212,7 @@ def order_of(r: Record, places: list) -> dict:
         tuple(x["place"]["after"]), x["place"]["part"]) in places else None
     seen = standard_orders.pieces_seen(op, j.get("fields") or [], field)
     said = [standard_orders.said(op, seen, i) for i in (0, 1)]
-    return {"op": op, "to": j["to"] if j.get("to") == "sender" else "?", "said": tuple(standard_orders.says(op, seen, i) for i in (0, 1)), "words": tuple(standard_orders.meaning(op, i) + (f" ({said[i]})" if said[i] else "") for i in (0, 1))}
+    return {"op": op, "to": j["to"] if j.get("to") == "sender" else "?", "made": standard_orders.made(j.get("fields")), "said": tuple(standard_orders.says(op, seen, i) for i in (0, 1)), "words": tuple(standard_orders.meaning(op, i) + (f" ({said[i]})" if said[i] else "") for i in (0, 1))}
 
 
 def asks_words(rs: list[Record]) -> tuple[str, str]:
@@ -263,6 +264,9 @@ def words_of(head: tuple[str, str], mine: list[Record], places: list, said: tupl
             groups.setdefault((d, order_of(r, places)["op"]), []).append(r)
         order = sorted(groups.items(), key=lambda g: (g[0][1] not in standard_orders.MOVES, g[0][1] != "?", str(g[0])))
         out["orders"] = [top(sends, ("Then the contract sends:", "Тогда контракт отправляет:")), *(order_line(d, op, rs) for (d, op), rs in order)]
+        # as an answer to whoever wrote (standard_answers.py): what is in it
+        out["answers"] = [tuple(f"{head[i]}: " + ("it answers with ", "отвечает операцией ")[i] + " ".join(dict.fromkeys(f"`{op_words(op)}`" if isinstance(op, int) else ("a message", "сообщением")[i] for (_, op), _ in order)) +
+                                (f". {('In the answer', 'В ответе')[i]}: {', '.join(x)}" if (x := list(dict.fromkeys(y[i] for r in sends for y in order_of(r, places).get('made', [])))) else "") + "." for i in (0, 1))]
     more = [r for r in sends if not r.carries]
     if more:
         out["ton"] = [top(more, ("Then the contract sends:", "Тогда контракт отправляет:")), *dict.fromkeys(
@@ -283,6 +287,19 @@ def changed(r: Record, places: list) -> list[tuple[str, str]]:
     return [tuple(place_words((after, part), places)[i] + fixed(b, i) for i in (0, 1)) for after, part, b in standard_orders.rewritten(r.new)] if r.new else []
 
 
+def made_of(who: tuple, places: list) -> list[tuple[str, str]]:
+    """What is known of the data of a contract named by what it is deployed with (`standard_orders.SIBLINGS`), in sentences: whether they name this contract, and what of
+    them anybody may choose."""
+    _, _, parts, refs = standard_orders.sibling(*who)
+    free = standard_orders.free_parts(parts, refs)
+    me = standard_orders.names_me(parts, refs)
+    out = [("Its data name this contract.", "В его данных записан адрес этого контракта.") if me else
+           ("The tool did not see that its data name this contract.", "Что в его данных записан адрес этого контракта, инструмент не увидел.")]
+    out.append(("Nothing in them is free to choose.", "Выбрать в них ничего нельзя.") if not free else
+               ("Whoever deploys it chooses in them: " + ", ".join(x[0] for x in free) + ".", "Кто его разворачивает, тот сам выбирает в них: " + ", ".join(x[1] for x in free) + "."))
+    return out
+
+
 def stranger_paths(rs: list[Record], lists: dict[str, list], places: list) -> tuple[list[dict], dict[str, set]]:
     """What everybody can do: a path for every operation in the lists, for every place where nothing is known of the message, for a message of its own
     that came back, for one the data name who writes at the word of others, and for every contract that is one of the named by what it is deployed with (which anybody may do); and which records each speaks of."""
@@ -292,7 +309,7 @@ def stranger_paths(rs: list[Record], lists: dict[str, list], places: list) -> tu
         what = [k for k in WHAT if any(r.what == k for r in mine)]
         first = {k: next((r.place for r in mine if r.what == k and "SCont" not in r.place), "?") for k in what}
         orders = list({json.dumps(o, sort_keys=True): o for r in mine if r.what == "send" for o in [
-            {"op": "?", "to": "?", "words": standard_orders.ANYTHING} if r.free else {k: x for k, x in order_of(r, places).items() if k != "said"}]}.values())
+            {"op": "?", "to": "?", "words": standard_orders.ANYTHING} if r.free else {k: x for k, x in order_of(r, places).items() if k not in ("said", "made")}]}.values())
         sets = [changed(r, places) for r in mine if r.what == "data"]
         of[id] = {r.n for r in mine}
         out.append({"id": id, "kind": kind, "quiet": "send" not in what, "what": what, "places": first, **more, "orders": orders,
@@ -304,18 +321,16 @@ def stranger_paths(rs: list[Record], lists: dict[str, list], places: list) -> tu
         mine = [r for r in rs if ("op", n) in r.who and not others(r)]
         if mine:
             add(f"op{n:08x}", mine, (f"**Operation `{op_words(n)}`**", f"**Операция `{op_words(n)}`**"), op=n)
-    for x in dict.fromkeys(w for l in lists.values() for w in l if w[0] in ("sibling", "siblingIn")):
+    for x in dict.fromkeys(w for l in lists.values() for w in l if w[0] in standard_orders.SIBLINGS):
         mine = [r for r in rs if x in r.who and x in lists[r.what] and not any(w != x and w[0] in ("sender", "senderIn", "signer", "listed", "self") and w in lists[r.what] for w in r.who)]
         if not mine:
             continue
         ops = sorted({w[1] for r in mine for w in r.who if w[0] == "op"})
-        path = [*(x[1][0] if x[0] == "siblingIn" else ()), (x[1][1] if x[0] == "siblingIn" else x[1])[0]]
-        at = ".".join(map(str, path))
+        code = standard_orders.code_words(*x)
         by = [(f", operation{'s' if len(ops) > 1 else ''} ", f", операци{'и' if len(ops) > 1 else 'я'} ")[i] + ", ".join(f"`{op_words(n)}`" for n in ops) if ops else "" for i in (0, 1)]
-        add(f"sib{len(out)}", mine, (f"**A message from a contract with the code in reference {at} of the data**{by[0]}",
-                                     f"**Сообщение от контракта с кодом из ссылки {at} данных**{by[1]}"),
-            said=("That the sender is such a contract is checked. What it asks for is up to its code, which the tool did not check.",
-                  "Что отправитель — такой контракт, проверяется. Чего он требует, решает его код, а его инструмент не проверял."), sibling=True)
+        add(f"sib{len(out)}", mine, (f"**A message from a contract with {code[0]}**{by[0]}", f"**Сообщение от контракта с {code[1]}**{by[1]}"),
+            said=tuple(" ".join(l) for l in zip(("That the sender is such a contract is checked.", "Что отправитель — такой контракт, проверяется."), *made_of(x, places),
+                                                ("What it asks for is up to its code, which the tool did not check.", "Чего он требует, решает его код, а его инструмент не проверял."))), sibling=True)
     # by way of one the data name: a token wallet writes to the contract whenever somebody sends it tokens
     for n, (en, ru) in standard_orders.PASSED_ON.items():
         for x in dict.fromkeys(w for l in lists.values() for w in l if w[0] in ("sender", "senderIn")):
@@ -367,7 +382,7 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         return ok, printed
 
-    _, printed = ask(("[]", "[]", "[.op 1]", "[.op 2]", "[.op 4]", "[.op 3]"), name + "Masters", [], {"ENGINE_MASTERS": "1", "ENGINE_LOG": str(log)}, 0.4)
+    _, printed = ask(("[]", "[]", "[.op 1]", "[.op 2]", "[.op 4]", "[.op 3]", "[.op 5]"), name + "Masters", [], {"ENGINE_MASTERS": "1", "ENGINE_LOG": str(log)}, 0.4)
     rs, stopped = records(log), stops(printed)
     for i, r in enumerate(rs):
         r.n = i
@@ -415,7 +430,7 @@ def explore(code: str, work: Path, name: str, extra: list[str], left, say, run_c
             r = Rule(f"Guarded.field{i}", "field", f"Tx.FieldKept {lean_place(s)} {lean_list(masters, lean_who)}", masters, field=i, place=s)
             r.status = "shown" if proved and s in kept else "NOT shown"
             made.append(r.json() | {"paths": list(dict.fromkeys(x for q in lost[s] for x in of_place(q)))})
-        for what, topic, lean in (("data", "data", "Tx.DataKept"), ("send", "send", "Tx.SendsBy"), ("more", "within", "Tx.SendsWithin"), ("more", "once", "Tx.SendsOnce"),
+        for what, topic, lean in (("data", "data", "Tx.DataKept"), ("send", "send", "Tx.SendsBy"), ("more", "within", "Tx.SendsWithin"), ("more", "once", "Tx.SendsOnce"), ("back", "back", "Tx.AnswersBy"),
                                   ("code", "code", "Tx.CodeBy")):
             who = lists[what]
             if what == "code" and not who and proved:  # (`codeFixed` says it)

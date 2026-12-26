@@ -65,7 +65,7 @@ def lean_place(s: Place) -> str:
 
 def lean_who(w) -> str:
     """A `Tx.Who`: `("signer", (key's place, signature))`, `("sender", place)`, `("listed", (place, reference, bits))`,
-    `("sibling", (reference of the code, parts of the data, its references))`, `("siblingIn", (the references that lead to the cell with the code, the same))`, `("op", number)`, `("bounced", None)`, ..."""
+    `("sibling", (reference of the code, parts of the data, its references))`, `("siblingIn", (the references that lead to the cell with the code, `sibling_in`))`, `("siblingOf", (the contract's own code or a cell of it as Lean writes it, parts, references))`, `("op", number)`, `("bounced", None)`, ..."""
     kind, x = w
     if kind in ("self", "bounced", "clock", "anybody", "anyExternal", "anyInternal"):
         return f".{kind}"
@@ -85,20 +85,50 @@ def lean_who(w) -> str:
     def part(p) -> str:
         if p[0] == "lit":
             return ".lit [" + ", ".join("true" if c == "1" else "false" for c in p[1]) + "]"
-        return f".field {lean_place(p[1])}" if p[0] == "field" else f".any {p[1]}" if p[0] == "any" else f".{p[0]}"
-    return f".sibling{'' if kind == 'sibling' else 'In ' + lean_list(path, str)} {code} {lean_list(parts, part)} {lean_list(refs, lambda r: 'none' if r is None else f'some {r}')}"
+        return (f".field {lean_place(p[1])}" if p[0] == "field" else f".fieldIn {lean_list(p[1], str)} {lean_place(p[2])}" if p[0] == "fieldIn" else
+                f".any {p[1]}" if p[0] == "any" else f".{p[0]}")
+
+    def cells(l) -> str:
+        """An `InitCells`."""
+        if not l:
+            return ".nil"
+        (k, *y), rest = l[0], cells(l[1:])
+        if k == "free":
+            return ".free"
+        return f"({f'.{k}' if k in ('any', 'me') else f'.data {lean_list(y[0], str)} {y[1]}' if k == 'data' else f'.cell {lean_list(y[0], part)} {cells(y[1])}'} {rest})"
+    if kind == "sibling":
+        return f".sibling {code} {lean_list(parts, part)} {lean_list(refs, lambda r: 'none' if r is None else f'some {r}')}"
+    if kind == "siblingOf":
+        return f".siblingOf {code} {lean_list(parts, part)} {cells(refs)}"
+    return f".siblingIn {lean_list(path, str)} {code} {lean_list(parts, part)} {cells(refs)}"
+
+
+def init_part(p) -> tuple:
+    """A part of the data of a contract by which it is known (`Tx.InitPart`): `("lit", bits)`, `("me",)`, `("field", place)`, `("addr",)`, `("any", bits)`,
+    `("fieldIn", path, place)`, `("free",)`."""
+    if isinstance(p, str):
+        return (p,)
+    if isinstance(p, int):
+        return "any", p
+    return ("lit", p["lit"]) if "lit" in p else ("fieldIn", tuple(p["path"]), place_of(p["field"])) if "path" in p else ("field", place_of(p["field"]))
 
 
 def sibling_of(j: dict) -> tuple:
-    """What the probe says of a contract with a code of the data: `(reference, parts, references)`, a part `("lit", bits)`,
-    `("me",)`, `("field", place)`, `("addr",)`, `("any", bits)`."""
-    def part(p):
-        if isinstance(p, str):
-            return (p,)
-        if isinstance(p, int):
-            return "any", p
-        return ("lit", p["lit"]) if "lit" in p else ("field", place_of(p["field"]))
-    return j["code"], tuple(map(part, j["parts"])), tuple(j["refs"])
+    """What the probe says of a contract with a code of the data: `(reference, parts, references)`."""
+    return j["code"], tuple(map(init_part, j["parts"])), tuple(j["refs"])
+
+
+def sibling_in(j: dict) -> tuple:
+    """`sibling_of`, of what the engine says (`Who.siblingIn`; `Who.siblingOf`: instead of the reference the contract's own code or a cell of it, as Lean writes it): its references (`Tx.InitCells`) `("any",)`, `("data", path, reference)`, `("cell", parts, references)`,
+    `("me",)` (those of its own address: none in a transaction), `("free",)`."""
+    def cell(x) -> tuple:
+        if x is None or isinstance(x, str):
+            return ("any",) if x is None else (x,)
+        if isinstance(x, int):
+            return "data", tuple(j["path"]), x
+        return ("data", tuple(x["path"]), x["ref"]) if "ref" in x else ("cell", tuple(map(init_part, x["parts"])), tuple(map(cell, x["refs"])))
+    code = j["code"] if "own" not in j else f"(TvmLean.Tx.cellAt {j['own']} {lean_list(j['at'], str)})" if "at" in j else j["own"]
+    return code, tuple(map(init_part, j["parts"])), tuple(map(cell, j["refs"]))
 
 
 def lean_list(xs, f) -> str:

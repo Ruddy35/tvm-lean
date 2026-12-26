@@ -724,10 +724,25 @@ def initPartsJson (l : Expr) : (fuel : Nat := 200) → Option (List Json)
         | (``InitPart.me, _) => some (Json.str "me")
         | (``InitPart.addr, _) => some (Json.str "addr")
         | (``InitPart.any, #[n]) => n.nat?.map toJson
+        | (``InitPart.free, _) => some (Json.str "free")
+        | (``InitPart.fieldIn, #[path, pl]) => (natsOf path).bind fun l => (placeOf pl).map fun pl => Json.mkObj [("path", toJson l), ("field", placeJson pl)]
         | (``InitPart.field, #[pl]) => (placeOf pl).map fun pl => Json.mkObj [("field", placeJson pl)]
         | (``InitPart.lit, #[b]) => b.listLit?.map fun (_, bs) => Json.mkObj [("lit", Json.str (String.mk (bs.map fun x => if x.isConstOf ``Bool.true then '1' else '0')))]
         | _ => none
       return j :: (← initPartsJson l fuel)
+    | _ => none
+
+/-- The references of its data (`InitCells`): any (`null`), a reference of a cell of the data, a cell by what is in it; `free`: of the rest nothing is said. -/
+def initCellsJson (t : Expr) : (fuel : Nat := 100) → Option (List Json)
+  | 0 => none
+  | fuel + 1 => match t.getAppFnArgs with
+    | (``InitCells.nil, _) => some []
+    | (``InitCells.free, _) => some [Json.str "free"]
+    | (``InitCells.me, #[t]) => do return Json.str "me" :: (← initCellsJson t fuel)
+    | (``InitCells.any, #[t]) => do return Json.null :: (← initCellsJson t fuel)
+    | (``InitCells.data, #[path, j, t]) => do return Json.mkObj [("path", toJson (← natsOf path)), ("ref", toJson (← j.nat?))] :: (← initCellsJson t fuel)
+    | (``InitCells.cell, #[parts, refs, t]) => do
+      return Json.mkObj [("parts", Json.arr (← initPartsJson parts).toArray), ("refs", Json.arr (← initCellsJson refs fuel).toArray)] :: (← initCellsJson t fuel)
     | _ => none
 
 /-- `w` for the log. -/
@@ -747,13 +762,14 @@ def whoJson (w : Expr) : Option Json := do
     return Json.mkObj [("key", placeJson ⟨after, .bits 256⟩), ("sig", sigJson sig)]
   | (``Who.op, #[n]) => return Json.mkObj [("op", toJson (← n.nat?))]
   | (``Who.siblingIn, #[path, i, parts, refs]) =>
-    let (_, refs) ← refs.listLit?
-    let refs ← refs.mapM fun r => match r.getAppFnArgs with
-      | (``Option.some, #[_, j]) => do return toJson (← j.nat?)
-      | (``Option.none, _) => some Json.null
-      | _ => none
+    let refs ← initCellsJson refs
     return Json.mkObj [("sibling", Json.mkObj [("path", toJson (← natsOf path)), ("code", toJson (← i.nat?)), ("parts", Json.arr (← initPartsJson parts).toArray),
       ("refs", Json.arr refs.toArray)])]
+  | (``Who.siblingOf, #[code, parts, refs]) =>
+    let own : List (String × Json) ← match code.getAppFnArgs with
+      | (``Tx.cellAt, #[c, path]) => (c.constName?).bind fun n => (natsOf path).map fun l => [("own", toJson n.getString!), ("at", toJson l)]
+      | _ => code.constName?.map fun n => [("own", toJson n.getString!)]
+    return Json.mkObj [("sibling", Json.mkObj <| own ++ [("parts", Json.arr (← initPartsJson parts).toArray), ("refs", Json.arr (← initCellsJson refs).toArray)])]
   | (``Who.bounced, _) => return "bounced"
   | (``Who.self, _) => return "self"
   | (``Who.clock, _) => return "clock"

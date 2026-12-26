@@ -96,6 +96,45 @@ theorem src_cut {m : Cell} {info : IntMsgInfo} (h : IntHeader m info) :
 theorem whole_cell (b : BitString) (rs : Array Cell) : (Slice.toCellRemaining ⟨Cell.mkOrdinary b rs, 0, 0⟩).bits = b := by
   simp [Slice.toCellRemaining, Cell.mkOrdinary]
 
+/-- Bits that begin as a standard address of the right length are one. -/
+theorem std_valid {a : BitString} (hn : a.size = 267) (h : a.extract 0 3 = #[true, false, false]) : Contracts.Storage.MsgAddr.Valid a := by
+  unfold Contracts.Storage.MsgAddr.Valid
+  have e : a.extract 0 (0 + 3) = #[true, false, false] := h
+  have hn' : 0 + 3 ≤ a.size := by omega
+  have b0 := Contracts.Storage.getElem!_of_extract (p := 0) (n := 3) (i := 0) e hn' (by omega)
+  have b1 := Contracts.Storage.getElem!_of_extract (p := 0) (n := 3) (i := 1) e hn' (by omega)
+  have b2 := Contracts.Storage.getElem!_of_extract (p := 0) (n := 3) (i := 2) e hn' (by omega)
+  rw [Contracts.Storage.addrLenAt_eq, hn]
+  simp only [Nat.zero_add] at b0 b1 b2 ⊢
+  rw [b0, b1, b2]
+  simp only [Bool.false_eq_true, if_true, if_false, show (#[true, false, false] : BitString)[0]! = true from rfl,
+    show (#[true, false, false] : BitString)[1]! = false from rfl,
+    show (#[true, false, false] : BitString)[2]! = false from rfl]
+
+theorem std_size {s : Slice} (h : StdAt s) : s.bitPos + 267 ≤ s.cell.bits.size := by
+  have h1 := h.1
+  unfold Slice.haveBits at h1
+  exact of_decide_eq_true h1
+
+/-- An address read as a standard one (`LDSTDADDR`) is one `LDMSGADDR` reads. -/
+theorem std_skips {s : Slice} (h : StdAt s) : s.skipMessageAddr 0 = .ok ⟨s.cell, s.bitPos + 267, s.refPos⟩ := by
+  have hb := std_size h
+  have hn : (s.readBits 267).size = 267 := by simp [Slice.readBits]; omega
+  have ht : (s.readBits 267).extract 0 3 = #[true, false, false] := by
+    rw [← h.2]
+    simp only [Slice.readBits, Array.extract_extract]
+    congr 1
+    omega
+  have := Layout.MsgAddrOk.of_valid (std_valid hn ht) 0 s.cell s.bitPos s.refPos (by rw [hn]; rfl) (by rw [hn]; exact hb)
+  rwa [hn] at this
+theorem std_skip {s : Slice} (h : StdAt s) : s.skipMessageAddr 0 = .ok (afterAddr s 0) := by
+  have h' := std_skips h
+  rw [← skip_afterAddr h']; exact h'
+/-- Cut out as so many bits it is what lies between where it starts and where it ends. -/
+theorem std_cut {s : Slice} (h : StdAt s) (rs : Array Cell) :
+    (Slice.toCellRemaining ⟨Cell.mkOrdinary (s.readBits 267) rs, 0, 0⟩).bits = s.cell.bits.extract s.bitPos (afterAddr s 0).bitPos := by
+  rw [whole_cell, ← skip_afterAddr (std_skips h)]; rfl
+
 /-! ## From the term of the message -/
 
 open Lean Meta
@@ -115,13 +154,19 @@ def written? (header? : Option (Expr × Expr × Expr)) (y : Expr) : MetaM (Optio
   if let some (s, gv) := cut? (mkApp2 (mkConst ``Slice.readBits) t (toExpr 0)) then
     let some hsk ← skipped? s gv | return none
     return some (s, gv, hsk, mkAppN (mkConst ``cut_bits) #[s, gv, hsk])
-  -- the sender's, as the parameters of the message give it
-  let some (m, info, h) := header? | return none
   let (``Slice.mk, #[c, _, _]) := t.getAppFnArgs | return none
   let c := match c.getAppFnArgs with
     | (``Slice.cell, #[t]) => match t.getAppFnArgs with | (``Slice.ofCell, #[c]) => c | _ => c
     | _ => c
   let (``Cell.mkOrdinary, #[b, rs]) := c.getAppFnArgs | return none
+  -- a standard one, as so many bits
+  if let (``Slice.readBits, #[s, n]) := b.getAppFnArgs then if n.nat? == some 267 then
+    if let some h ← hyp? (mkApp (mkConst ``StdAt) s) then
+      return some (s, toExpr 0, mkApp2 (mkConst ``std_skip) s h, mkExpectedPropHint (mkApp3 (mkConst ``std_cut) s h rs) (← mkEq y
+        (← mkAppM ``Array.extract #[mkApp (mkConst ``Cell.bits) (mkApp (mkConst ``Slice.cell) s), mkApp (mkConst ``Slice.bitPos) s,
+          mkApp (mkConst ``Slice.bitPos) (mkApp2 (mkConst ``afterAddr) s (toExpr 0))])))
+  -- the sender's, as the parameters of the message give it
+  let some (m, info, h) := header? | return none
   let src := mkApp (mkConst ``IntMsgInfo.src) info
   unless b == (← envReduce src) do return none
   let ty ← mkEq y src
@@ -131,10 +176,23 @@ def written? (header? : Option (Expr × Expr × Expr)) (y : Expr) : MetaM (Optio
   return some (mkApp3 (mkConst ``Slice.mk) m (toExpr 4) zero, zero, mkApp3 (mkConst ``src_skip) m info h,
     ← mkEqTrans (mkExpectedPropHint hy ty) (mkApp3 (mkConst ``src_cut) m info h))
 
-/-- A proof of `Carries e mode msg`; `value`: what the message brought, as the run has it; `header?`: of the message that came (`About`). -/
-def carriesBy (header? : Option (Expr × Expr × Expr)) (e value mode msg : Expr) : MetaM (Option Expr) := do
-  let some m := (match ← kwhnf mode with | .lit (.natVal m) => some m | v => v.nat?) | return none
-  unless m &&& 0x80 == 0 do return none
+/-- What a message the run has put together begins with: a header without a source, then an address the run read. -/
+structure MsgHead where
+  /-- `msg.bits.extract 0 1 = #[false]`, `msg.bits.extract 4 6 = #[false, false]` -/
+  internal : Expr
+  noSource : Expr
+  /-- `∃ r, Slice.skipMessageAddr ⟨msg, 6, 0⟩ 0 = .ok r` -/
+  read : Expr
+  /-- the bits of the destination, and what follows them -/
+  dest : Expr
+  rest : Expr
+  /-- the slice the address was cut out of, by which version, that it was read there, that the bits are its -/
+  cut : Expr × Expr × Expr × Expr
+  /-- `Rem msg [.bits 6] (dest ++ rest)` -/
+  at6 : Expr
+
+/-- The head of the message `msg`. -/
+def headOf (header? : Option (Expr × Expr × Expr)) (msg : Expr) : MetaM (Option MsgHead) := do
   let (``Builder.finalize, #[b]) := msg.getAppFnArgs | return none
   let empty ← mkAppOptM ``List.toArray #[mkConst ``Bool, ← mkAppOptM ``List.nil #[mkConst ``Bool]]
   let some (T, h) ← pieces msg b empty (mkApp3 (mkConst ``pieces_start) msg b (← mkEqRefl msg)) 1000 | return none
@@ -143,22 +201,31 @@ def carriesBy (header? : Option (Expr × Expr × Expr)) (e value mode msg : Expr
   if x.hasFVar then return none
   let size ← mkAppM ``Array.size #[x]
   let .lit (.natVal 6) ← kwhnf size | return none
-  let same (a b : Expr) : MetaM (Option Expr) := do
-    let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) a b | return none
-    return some (mkExpectedPropHint (← mkEqRefl b) (← mkEq a b))
-  let some hz ← same size (toExpr 6) | return none
-  let some h0 ← same (← mkAppM ``Array.extract #[x, toExpr 0, toExpr 1]) (← mkAppM ``List.toArray #[toExpr [false]]) | return none
-  let some hs ← same (← mkAppM ``Array.extract #[x, toExpr 4, toExpr 6]) (← mkAppM ``List.toArray #[toExpr [false, false]]) | return none
+  let some hz ← sameBy? size (toExpr 6) | return none
+  let some h0 ← sameBy? (← mkAppM ``Array.extract #[x, toExpr 0, toExpr 1]) (← mkAppM ``List.toArray #[toExpr [false]]) | return none
+  let some hs ← sameBy? (← mkAppM ``Array.extract #[x, toExpr 4, toExpr 6]) (← mkAppM ``List.toArray #[toExpr [false, false]]) | return none
   let hhead := mkAppN (mkConst ``head_of) #[msg, T₁, x, h, hz, h0, hs]
-  let l₁ := toExpr [Part.bits 6]
   let r₁ := mkExpectedPropHint (mkAppN (mkConst ``Rem.bits) #[msg, toExpr ([] : List Part), T₁, x, toExpr 6, mkAppN (mkConst ``rem_start) #[msg, T, h], hz])
-    (mkApp3 (mkConst ``Rem) msg l₁ T₁)
+    (mkApp3 (mkConst ``Rem) msg (toExpr [Part.bits 6]) T₁)
   -- the destination: an address the run read
   let (``HAppend.hAppend, #[_, _, _, _, y, T₂]) := T₁.getAppFnArgs | return none
   let some (s, gv, hsk, hX) ← written? header? y | return none
-  let hd := mkAppN (mkConst ``skip_ok) #[msg, T₂, y, s, gv, r₁, hsk, hX]
+  return some { internal := ← mkAppM ``And.left #[hhead], noSource := ← mkAppM ``And.right #[hhead], read := mkAppN (mkConst ``skip_ok) #[msg, T₂, y, s, gv, r₁, hsk, hX],
+                dest := y, rest := T₂, cut := (s, gv, hsk, hX), at6 := r₁ }
+where
+  sameBy? (a b : Expr) : MetaM (Option Expr) := do
+    let .ok true := Kernel.isDefEq (← getEnv) (← getLCtx) a b | return none
+    return some (mkExpectedPropHint (← mkEqRefl b) (← mkEq a b))
+
+/-- A proof of `Carries e mode msg`; `value`: what the message brought, as the run has it; `header?`: of the message that came (`About`). -/
+def carriesBy (header? : Option (Expr × Expr × Expr)) (e value mode msg : Expr) : MetaM (Option Expr) := do
+  let some m := (match ← kwhnf mode with | .lit (.natVal m) => some m | v => v.nat?) | return none
+  unless m &&& 0x80 == 0 do return none
+  let some H ← headOf header? msg | return none
+  let same := headOf.sameBy?
+  let (y, T₂, (s, gv, hsk, hX)) := (H.dest, H.rest, H.cut)
   let l₂ := toExpr [Part.bits 6, Part.msgAddr]
-  let r₂ := mkExpectedPropHint (mkAppN (mkConst ``Rem.addr) #[msg, l₁, T₂, y, s, gv, r₁, hsk, hX]) (mkApp3 (mkConst ``Rem) msg l₂ T₂)
+  let r₂ := mkExpectedPropHint (mkAppN (mkConst ``Rem.addr) #[msg, toExpr [Part.bits 6], T₂, y, s, gv, H.at6, hsk, hX]) (mkApp3 (mkConst ``Rem) msg l₂ T₂)
   -- the amount
   let (``HAppend.hAppend, #[_, _, _, _, z, T₃]) := T₂.getAppFnArgs | return none
   let (``natToBits, #[a, k]) := z.getAppFnArgs | return none
@@ -195,6 +262,6 @@ def carriesBy (header? : Option (Expr × Expr × Expr)) (e value mode msg : Expr
       pure (mkApp3 (mkConst ``Or.inr) amount0 right (mkApp4 (mkConst ``And.intro) (← and' 0xc0) le hc (mkExpectedPropHint hle le)))
   let some h80 ← same (← mkAppM ``HAnd.hAnd #[mode, toExpr 0x80]) (toExpr 0) | return none
   let hall := mkApp4 (mkConst ``And.intro) (← and' 0x80) (mkOr amount0 right) h80 hm
-  return some (mkAppN (mkConst ``Tx.carries_of) #[e, mode, msg, ← mkAppM ``And.left #[hhead], ← mkAppM ``And.right #[hhead], hd, hall])
+  return some (mkAppN (mkConst ``Tx.carries_of) #[e, mode, msg, H.internal, H.noSource, H.read, hall])
 
 end TvmLean.Engine

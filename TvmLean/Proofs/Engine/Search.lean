@@ -702,6 +702,14 @@ def valueOf? (v : Expr) (fuel : Nat := 1000) : MetaM (Option (Expr × Expr)) := 
       if let some h := h? then return some (q, mkApp d.toExpr h)
   return none
 
+/-- As `again_cell`, of a value taken for an optional cell (`STDICT` of a parameter of the environment: `MYCODE`). -/
+theorem again_maybe {v : Value} {a : Option Cell} {P : Option Cell → Prop} (h : v = (SVal.maybe a).den) (p : P a) : ∀ b, v = (SVal.maybe b).den → P b := by
+  intro b hb
+  have : b = a := by
+    rw [h] at hb
+    cases a <;> cases b <;> simp_all [SVal.den]
+  exact this ▸ p
+
 /-- `b` = `v = F x → …`, `x` its loose variable, `F` one of the constructors of values: a proof of `v = F a`, `a`, the theorem that
 goes on with `a` in the place of `x`. -/
 def again? (cx : Cx) (b : Expr) : MetaM (Option (Expr × Expr × Name)) := do
@@ -715,6 +723,7 @@ def again? (cx : Cx) (b : Expr) : MetaM (Option (Expr × Expr × Name)) := do
     | (``Value.cell, #[.bvar 0]) => some ``again_cell
     | (``Value.slice, #[.bvar 0]) => some ``again_slice
     | (``Value.builder, #[.bvar 0]) => some ``again_builder
+    | (``SVal.den, #[m]) => if m.isAppOfArity ``SVal.maybe 1 && m.appArg! == .bvar 0 then some ``again_maybe else none
     | (``Value.int, #[i]) => if i.isAppOfArity ``IntVal.num 1 && i.appArg! == .bvar 0 then some ``again_num else none
     | _ => none) | return none
   let v ← normTerm v
@@ -722,6 +731,12 @@ def again? (cx : Cx) (b : Expr) : MetaM (Option (Expr × Expr × Name)) := do
     | some r => pure (some r)
     | none => if lem == ``again_ok then cx.read v else pure none
   let some (q, h) := known? | return none
+  if lem == ``again_maybe then
+    let cell := mkConst ``Cell
+    return match q.getAppFnArgs with
+      | (``Value.cell, #[c]) => some (h, mkApp2 (mkConst ``Option.some [0]) cell c, lem)
+      | (``Value.null, _) => some (h, mkApp (mkConst ``Option.none [0]) cell, lem)
+      | _ => none
   unless q.getAppFn == r.getAppFn do return none
   if lem == ``again_num then
     unless q.appArg!.isAppOfArity ``IntVal.num 1 do return none

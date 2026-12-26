@@ -5,6 +5,7 @@ A reading of what the tool saw of the messages: nothing here is proved."""
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -171,6 +172,17 @@ class Pieces:
         return None
 
 
+def made(l: list | None) -> list[tuple[str, str]]:
+    """What a body is made of after its operation: where its pieces come from, in words, each once; one that says nothing if the tool did not see it."""
+    words = {"body": ("what the message itself brought", "то, что пришло в самом сообщении"), "sender": ("the address of whoever wrote", "адрес написавшего"),
+             "data": ("something of its data", "что-то из его данных"), "computed": ("something the contract works out", "то, что контракт вычислил"),
+             "none": ("no address", "пустой адрес"), "constant": ("bits written in the code", "биты, записанные в коде")}
+    if l is None:
+        return [("the tool did not see what", "что именно, инструмент не увидел")]
+    of = ["constant" if isinstance(x, str) else "data" if isinstance(x["of"], dict) else x["of"] for x in l if x != ""]
+    return list(dict.fromkeys(words.get(x, ("something from an unknown place", "что-то неизвестно откуда")) for x in of))
+
+
 def pieces_seen(op, l: list, field) -> list:
     """`pieces_of`, of what the engine wrote down."""
     out, p = [], Pieces(l)
@@ -223,6 +235,52 @@ def rewritten(new: list) -> list[tuple[tuple, object, str | None]]:
         there = tuple(of["place"]["after"])
         return there == after if part != "coins" else there in (after, (*after, 4)) or bool(after) and isinstance(after[-1], int) and there == (*after[:-1], after[-1] + 4)
     return [(after, part, of[0] if isinstance(of, tuple) and isinstance(of[0], str) else None) for after, part, of in written(new) if not same(after, part, of)]
+
+
+# ---- a contract known by what it is deployed with (`Tx.InitPart`, `Tx.InitCells`)
+
+SIBLINGS = ("sibling", "siblingIn", "siblingOf")
+
+
+def sibling(kind: str, x) -> tuple[list, object, list, list]:
+    """Of one of `SIBLINGS`: the references that lead to the cell with its code, which reference of that it is (`siblingOf`: the contract's own code, `code` or `codeCell`, or a cell of it, as Lean writes it), the parts and
+    the references of its data."""
+    path, (code, parts, refs) = x if kind == "siblingIn" else ((), x)
+    return list(path), code, parts, refs
+
+
+def code_words(kind: str, x) -> tuple[str, str]:
+    """Which code it has."""
+    path, code, _, _ = sibling(kind, x)
+    at = ".".join(map(str, [*path, code]))
+    if kind == "siblingOf" and code not in ("code", "codeCell"):
+        at = ".".join(re.findall(r"\d+", code.split("[")[-1]))
+        return f"the code written in the code of this one (reference {at})", f"кодом, записанным в коде этого (ссылка {at})"
+    return ("the same code as this one", "тем же кодом, что у этого") if kind == "siblingOf" else (f"the code in reference {at} of the data", f"кодом из ссылки {at} данных")
+
+
+def init_parts(parts, refs) -> list[tuple]:
+    """The parts of its data, those of the cells in it too; a reference of which nothing is said as `("ref",)`."""
+    out = list(parts)
+    for x in refs:
+        x = ("any",) if x is None else ("data", (), x) if isinstance(x, int) else tuple(x)
+        out += init_parts(x[1], x[2]) if x[0] == "cell" else [("ref",)] if x[0] == "any" else [] if x[0] == "me" else [x]
+    return out
+
+
+def names_me(parts, refs) -> bool:
+    return any(p[0] == "me" for p in init_parts(parts, refs))
+
+
+def free_parts(parts, refs) -> list[tuple[str, str]]:
+    """What of its data whoever deploys it may choose, as far as the tool saw, in words."""
+    l = init_parts(parts, refs)
+    n = {k: sum(p[0] == k for p in l) for k in ("addr", "ref")}
+    bits = [p[1] for p in l if p[0] == "any"]
+    some = lambda k, en, ru: [] if not n[k] else [(f"one {en[0]}", ru[0])] if n[k] == 1 else [(f"{n[k]} {en[1]}", f"{ru[1]} ({n[k]})")]
+    return (some("addr", ("address", "addresses"), ("один адрес", "адреса")) + some("ref", ("cell", "cells"), ("одну ячейку", "ячейки")) +
+            [(f"a number of {b} bits", f"число ({b} бит)") for b in dict.fromkeys(bits)] +
+            [("something the tool could not name", "то, чего инструмент не разобрал")] * any(p[0] == "free" for p in l))
 
 
 # ---- of a path followed step by step (standard.py), by the trees of tools/contract-map
